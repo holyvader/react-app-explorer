@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
+import { accessSync, constants, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { query as sdkQuery, type CanUseTool, type HookCallback, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentEvent, AgentStatus } from "@rae/schema";
-import type { RefreshResult } from "./refresh.ts";
+import type { AgentEvent, AgentStatus, Snapshot } from "@rae/schema";
+import { pickSnapshot, type RefreshResult } from "./refresh.ts";
+import { createBaseline, getBaseline, sessionDiff, type Baseline } from "./sessionDiff.ts";
 
 export type { AgentEvent, AgentStatus };
 
@@ -77,10 +78,12 @@ export interface AgentRequest {
   model?: string;
   /** The snapshot open in the viewer (a file name): refreshed while Claude edits (needs `AgentRunOptions.refresh`). */
   snapshot?: string;
+  /** The conversation's baseline (a `baseline` event's id): refreshes carry Claude's changes since then. */
+  baseline?: string;
 }
 
 /** Reads the open snapshot's project again (the host's way: in-process, or the scanner CLI). */
-export type Refresher = (types: boolean) => Promise<RefreshResult>;
+export type Refresher = (types: boolean) => Promise<RefreshResult & { diff?: Snapshot["diff"] }>;
 
 /** A file whose change can change the diagram: source files, package.json, tsconfigs. */
 const WATCHED = /\.(tsx?|jsx?|mjs|cjs|mts|cts)$|(^|\/)(package\.json|tsconfig[^/]*\.json|jsconfig\.json)$/;
@@ -254,6 +257,8 @@ export interface AgentRunOptions {
   follow?: { debounceMs?: number; maxWaitMs?: number };
   /** Watch the folder for edits made outside Claude's edit tools (default on). */
   watch?: boolean;
+  /** Where snapshots are: with it, a conversation gets a baseline and refreshes carry the diff since then. */
+  snapshotsDir?: string;
 }
 
 /** Runs one turn of a session (a new one, or `resume`d), emitting events; resolves after `done`. Never throws. */
@@ -313,13 +318,36 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
   // The open snapshot, read again as files change. Followed by name: when the viewer replaces it
   // (its own refresh), the refresh names the new one and the next ones follow that.
   let snapshot = req.snapshot;
+  // Claude's changes as a comparison: the conversation's baseline (taken before its first edit), and
+  // with every refresh the diff since then
+  let baseline: Baseline | undefined;
+  if (snapshot && opts.refresh && opts.snapshotsDir) {
+    baseline = req.baseline ? getBaseline(req.baseline, dir) : undefined;
+    if (!baseline) {
+      try {
+        const path = join(opts.snapshotsDir, pickSnapshot(opts.snapshotsDir, snapshot, dir));
+        baseline = await createBaseline(dir, path, (m) => log(`agent: ${m}`));
+        log(`agent: baseline ${baseline.id}${baseline.sha ? ` at ${baseline.sha.slice(0, 10)}` : " (no git: no code diffs)"}`);
+      } catch (e) {
+        log(`agent: no baseline: ${(e as Error).message}`);
+      }
+    }
+    if (baseline) emit({ type: "baseline", id: baseline.id, at: baseline.at, ...(baseline.sha ? { sha: baseline.sha } : {}) });
+  }
   const follower =
     snapshot && opts.refresh
       ? createFollower(
           async (types) => {
             const r = await opts.refresh!(snapshot!, types, dir);
             snapshot = r.file;
-            return r;
+            if (!baseline || !opts.snapshotsDir) return r;
+            try {
+              const head = JSON.parse(readFileSync(join(opts.snapshotsDir, r.file), "utf8")) as Snapshot;
+              return { ...r, diff: await sessionDiff(baseline, head) };
+            } catch (e) {
+              log(`agent: no diff for this refresh: ${(e as Error).message}`);
+              return r;
+            }
           },
           emit,
           opts.follow,
@@ -432,5 +460,13 @@ export function parseAgentRequest(body: unknown): AgentRequest | { error: string
   if (b.resume !== undefined && (typeof b.resume !== "string" || !/^[0-9a-f][0-9a-f-]{7,63}$/i.test(b.resume))) return { error: "resume must be a session id" };
   if (b.model !== undefined && (typeof b.model !== "string" || !/^\w[\w.[\]-]{0,99}$/.test(b.model))) return { error: "model must be a model name" };
   if (b.snapshot !== undefined && (typeof b.snapshot !== "string" || !/^[\w.-]+\.json$/.test(b.snapshot) || b.snapshot === "index.json")) return { error: "snapshot must be a snapshot file name" };
-  return { path: b.path, prompt: b.prompt, ...(b.resume ? { resume: b.resume as string } : {}), ...(b.model ? { model: b.model as string } : {}), ...(b.snapshot ? { snapshot: b.snapshot as string } : {}) };
+  if (b.baseline !== undefined && (typeof b.baseline !== "string" || !/^[0-9a-f-]{36}$/.test(b.baseline))) return { error: "baseline must be a baseline id" };
+  return {
+    path: b.path,
+    prompt: b.prompt,
+    ...(b.resume ? { resume: b.resume as string } : {}),
+    ...(b.model ? { model: b.model as string } : {}),
+    ...(b.snapshot ? { snapshot: b.snapshot as string } : {}),
+    ...(b.baseline ? { baseline: b.baseline as string } : {}),
+  };
 }

@@ -7,6 +7,7 @@ import type { SnapshotList } from "../lib/api.ts";
 import { expandHome, looksLikePath, scannedFolders } from "../lib/folders.ts";
 import { projectName, shortPath } from "../lib/paths.ts";
 import { useExplorer } from "../store.ts";
+import { isComparison } from "../lib/diff.ts";
 
 /** "today 14:02", else "3 Nov 14:02": a snapshot's moment, short. */
 
@@ -176,7 +177,7 @@ export function FolderSwitcher({ list, onScanPath, onBrowse, onManage }: FolderS
                 onClick={() => {
                   close();
                   // the view on screen, read again in the background: a comparison compared again
-                  if (snapshot?.diff) void read(currentDir, { diff: diffRequestOf(snapshot.diff) }, true);
+                  if (isComparison(snapshot) && snapshot?.diff) void read(currentDir, { diff: diffRequestOf(snapshot.diff) }, true);
                   else void read(currentDir, { latest: snapshot?.commit?.ref }, true);
                 }}
               >

@@ -50,8 +50,8 @@ export function sidesOf(snapshot: Snapshot, node: GraphNode, wholeFile = false):
   const was = change === "changed" ? diff.before[node.id] : change === "removed" ? node : undefined;
   return {
     whole,
-    before: was ? { sha: diff.compared, label: sideLabel(diff.base.ref, diff.compared), node: was, whole } : undefined,
-    after: change === "removed" ? undefined : { sha: diff.head.worktree ? "worktree" : diff.head.sha, label: sideLabel(diff.head.ref, diff.head.sha, diff.head.worktree), node, whole },
+    before: was ? { sha: diff.compared, label: diff.session ? "Before Claude" : sideLabel(diff.base.ref, diff.compared), node: was, whole } : undefined,
+    after: change === "removed" ? undefined : { sha: diff.head.worktree ? "worktree" : diff.head.sha, label: diff.session ? "Now" : sideLabel(diff.head.ref, diff.head.sha, diff.head.worktree), node, whole },
   };
 }
 

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -235,6 +235,41 @@ describe("following edits", () => {
       }),
     });
     expect(asked).toEqual(["old.json", "new.json"]);
+  });
+
+  test("a conversation's baseline comes first; refreshes carry Claude's changes since then", async () => {
+    const out = join(dir, ".snaps");
+    mkdirSync(out, { recursive: true });
+    const snap = (ids: string[]) => ({ schemaVersion: 3, createdAt: "2026-01-01T00:00:00.000Z", rootDir: dir, stats: { files: 1, durationMs: 1, phases: {}, cacheHits: 0, types: false }, nodes: Object.fromEntries(ids.map((id) => [id, { id, kind: "component", name: id, filePath: id, hash: id }])), edges: [] });
+    writeFileSync(join(out, "s.json"), JSON.stringify(snap(["a.tsx"])));
+    const events: AgentEvent[] = [];
+    const turn = (baseline?: string) =>
+      runAgent({ path: dir, prompt: "go", snapshot: "s.json", ...(baseline ? { baseline } : {}) }, (e) => events.push(e), {
+        watch: false,
+        follow,
+        snapshotsDir: out,
+        refresh: async (file, types) => {
+          writeFileSync(join(out, file), JSON.stringify(snap(["a.tsx", "b.tsx"])));
+          return { file, ms: 1, typed: types, nodeCount: 2 };
+        },
+        query: fakeQuery(async function* (o) {
+          yield init;
+          const hook = o.hooks!.PostToolUse![0]!.hooks[0]!;
+          await hook({ hook_event_name: "PostToolUse", tool_name: "Write", tool_input: { file_path: join(dir, "b.tsx") } } as never, "t", { signal: new AbortController().signal });
+          await Bun.sleep(60);
+          yield result;
+        }),
+      });
+    await turn();
+    const first = events.find((e) => e.type === "baseline") as Extract<AgentEvent, { type: "baseline" }>;
+    expect(events.findIndex((e) => e.type === "baseline")).toBeLessThan(events.findIndex((e) => e.type === "session"));
+    const refresh = events.find((e) => e.type === "refresh") as Extract<AgentEvent, { type: "refresh" }>;
+    expect(refresh.diff?.nodes).toEqual({ "b.tsx": "added" });
+    expect(refresh.diff?.session?.at).toBe(first.at);
+    // the next turn of the conversation compares with the same baseline
+    events.length = 0;
+    await turn(first.id);
+    expect(events.find((e) => e.type === "baseline")).toMatchObject({ id: first.id });
   });
 
   test("a long run of edits still refreshes (max wait); none without edits", async () => {

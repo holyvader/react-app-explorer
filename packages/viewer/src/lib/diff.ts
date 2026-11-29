@@ -39,6 +39,9 @@ export function applyDiff(s: Snapshot): Snapshot {
   return s;
 }
 
+/** The open snapshot is a comparison view (two commits), not the working tree with Claude's changes on it. */
+export const isComparison = (s: Pick<Snapshot, "diff"> | undefined): boolean => !!s?.diff && !s.diff.session;
+
 /** A node only the base had: drawn as a ghost (dashed, faded) while the diff overlay is on. */
 export const isGhost = (n: GraphNode | undefined) => !!n && ghostNodes.has(n);
 /** An asset (CSS, image…) the diff added, changed or removed. */

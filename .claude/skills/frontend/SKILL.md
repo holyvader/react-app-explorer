@@ -21,6 +21,10 @@ src/components/agent/   the Claude panel (AgentPanel: docked right like Settings
                         the conversation lives in `useAgent` (lib/agent.ts; `reduceAgent` turns AgentEvents into
                         items, tested in test/agent.test.ts). A question's card shows while it waits, then the
                         tool call's line says the answer. A new project starts a new conversation.
+                        Claude's changes arrive as `snapshot.diff` with `session` (in memory, on the working tree):
+                        the usual overlay / Changes / What it affects / code diffs ("Before Claude" → "Now").
+                        Use `isComparison(snapshot)` (lib/diff.ts), not `!!snapshot.diff`, wherever "is this a
+                        compare view" matters (Compare button, Refresh, saved diagram key, views).
 src/components/picker/  adding: ExplorationPicker (the tree picker: Space, ⌘K, a right-click on empty space), ElementTree
 src/store.ts            zustand store (single source of UI state)
 src/graph/              pure graph logic (drawn graph, relations, square layout by relations, placement engine, library filter), no React; tests in test/

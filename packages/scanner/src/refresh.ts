@@ -24,7 +24,7 @@ export interface RefreshResult {
  */
 export async function refreshSnapshot(outDir: string, file: string, opts: { types?: boolean; rootDir?: string; signal?: AbortSignal; onWarn?: (m: string) => void } = {}): Promise<RefreshResult> {
   const t0 = performance.now();
-  const name = pick(outDir, basename(file), opts.rootDir);
+  const name = pickSnapshot(outDir, basename(file), opts.rootDir);
   const path = join(outDir, name);
   const old = JSON.parse(readFileSync(path, "utf8")) as Snapshot;
   if (old.diff || old.commit) throw new Error("Only the working tree can follow edits (this snapshot is a branch or a comparison)");
@@ -45,7 +45,7 @@ const real = (p: string) => {
 };
 
 /** `file` if it is there, else the newest working-tree snapshot of `rootDir` (index order: newest first). */
-function pick(outDir: string, file: string, rootDir?: string): string {
+export function pickSnapshot(outDir: string, file: string, rootDir?: string): string {
   if (file.endsWith(".json") && file !== "index.json" && existsSync(join(outDir, file))) return file;
   if (rootDir) {
     try {

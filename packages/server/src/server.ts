@@ -374,7 +374,7 @@ async function api(req: Request, url: URL): Promise<Response> {
           if (scanning) throw new Error("A project is opening: the diagram catches up after it");
           return refreshSnapshot(snapshotsDir, snapshot, { types, rootDir, onWarn: (m) => log(`warn: ${m}`) });
         };
-        void runAgent({ ...parsed, path: resolve(parsed.path) }, send, { signal: abort.signal, onLog: log, refresh }).finally(() => {
+        void runAgent({ ...parsed, path: resolve(parsed.path) }, send, { signal: abort.signal, onLog: log, refresh, snapshotsDir }).finally(() => {
           try {
             controller?.close();
           } catch {

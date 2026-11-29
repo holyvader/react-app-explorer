@@ -8,6 +8,7 @@ import { openView, read, type View } from "../../lib/projects.ts";
 import { readSetting, writeSetting } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
 import "./git.css";
+import { isComparison } from "../../lib/diff.ts";
 
 /*
  * Git, in the top bar after the project's name (the open dialog has none of it):
@@ -67,11 +68,11 @@ export function GitControls() {
 
   if (!dir || !git?.repo) return null;
   // what's on screen: a comparison, a branch's newest commit, or the working tree
-  const shown: View | undefined = snapshot?.diff ? undefined : snapshot?.commit ? { kind: "branch", branch: snapshot.commit.ref } : { kind: "worktree" };
+  const shown: View | undefined = isComparison(snapshot) ? undefined : snapshot?.commit ? { kind: "branch", branch: snapshot.commit.ref } : { kind: "worktree" };
   return (
     <>
       <BranchChip dir={dir} git={git} shown={shown} onRepo={(g) => setLoaded({ dir, git: g })} />
-      <ComparePanel git={git} repo={git.repo} comparing={!!snapshot?.diff} onCompare={(diff) => void read(dir, { diff })} onStop={() => void openView(dir, { kind: "worktree" })} />
+      <ComparePanel git={git} repo={git.repo} comparing={isComparison(snapshot)} onCompare={(diff) => void read(dir, { diff })} onStop={() => void openView(dir, { kind: "worktree" })} />
     </>
   );
 }

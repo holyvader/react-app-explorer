@@ -1,5 +1,5 @@
 import { ActionIconButton, Box, Button, Flex, SegmentedControl, Text, textPx, Tooltip } from "@rae/design-system";
-import { IconBranch, IconOpen, IconRouteChain, IconComment } from "@rae/design-system/icons";
+import { IconAgent, IconBranch, IconOpen, IconRouteChain, IconComment } from "@rae/design-system/icons";
 import type { SnapshotDiff } from "@rae/schema";
 import { useMemo } from "react";
 import { sideLabel } from "../lib/diff.ts";
@@ -33,7 +33,7 @@ export function DiffBar({ diff }: { diff: SnapshotDiff }) {
   return (
     <Flex
       role="region"
-      aria-label="Comparison"
+      aria-label={diff.session ? "Claude's changes" : "Comparison"}
       align="center"
       gap="3"
       pl="3.5"
@@ -46,7 +46,7 @@ export function DiffBar({ diff }: { diff: SnapshotDiff }) {
       borderColor="border"
       color="diff.changed.fg"
     >
-      <DiffRefs diff={diff} />
+      {diff.session ? <SessionRefs at={diff.session.at} files={diff.files.length} /> : <DiffRefs diff={diff} />}
       <Flex align="center" gap="2.5" flexShrink={0} fontFamily="mono" fontSize={textPx(12)}>
         <Count n={counts.added} sign="+" what="added" color="diff.added.fg" />
         <Count n={counts.changed} sign="~" what="changed" color="diff.changed.fg" />
@@ -85,6 +85,26 @@ function Count({ n, sign, what, color }: { n: number; sign: string; what: string
       {sign}
       {n} {what}
     </Text>
+  );
+}
+
+/** Claude's changes in the conversation: since when, against what. */
+function SessionRefs({ at, files }: { at: string; files: number }) {
+  const time = new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return (
+    <Tooltip content={`Compared with the project as it was when this conversation with Claude started (${time}). ${files} ${files === 1 ? "file" : "files"} changed since. A new conversation in the Claude panel starts over.`}>
+      <Flex align="center" gap="1.5" minW="0" fontSize={textPx(12.5)} flexShrink={1}>
+        <IconAgent size={13} style={{ flexShrink: 0 }} />
+        <Text as="span" truncate>
+          <Text as="span" fontWeight="medium">
+            Claude's changes
+          </Text>{" "}
+          <Text as="span" opacity={0.8}>
+            since {time}
+          </Text>
+        </Text>
+      </Flex>
+    </Tooltip>
   );
 }
 

@@ -2,6 +2,7 @@ import type { AgentEvent, AgentStatus } from "@rae/schema";
 import { create } from "zustand";
 import { useExplorer } from "../store.ts";
 import { fetchSnapshot, readNdjson } from "./api.ts";
+import { applyDiff, isComparison } from "./diff.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 
 /**
@@ -53,19 +54,23 @@ export const stopAgent = () => post("/api/agent/stop", {}).then((d) => (d as { s
 // Refreshes are loaded in order; while one loads, newer ones wait and are merged: only the newest
 // snapshot is shown, with every changed file since the last one shown (new elements come from those).
 let loading: Promise<void> | undefined;
-let queued: { file: string; files: Set<string> } | undefined;
+let queued: { file: string; files: Set<string>; diff?: Extract<AgentEvent, { type: "refresh" }>["diff"] } | undefined;
 
 /** Puts a `refresh` event's snapshot under the open diagram (ignored if another snapshot is open by then). */
 export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Promise<void> {
-  if (queued && queued.file === e.file) for (const f of e.files) queued.files.add(f);
-  else queued = { file: e.file, files: new Set(e.files) };
+  if (queued && queued.file === e.file) {
+    for (const f of e.files) queued.files.add(f);
+    queued.diff = e.diff;
+  } else queued = { file: e.file, files: new Set(e.files), diff: e.diff };
   if (!loading)
     loading = (async () => {
       while (queued) {
-        const { file, files } = queued;
+        const { file, files, diff } = queued;
         queued = undefined;
         try {
+          // Claude's changes since the conversation started, on the working tree (in memory only)
           const snapshot = await fetchSnapshot(file);
+          if (diff) applyDiff(Object.assign(snapshot, { diff }));
           useExplorer.getState().followSnapshot(snapshot, file, [...files]);
         } catch (err) {
           useExplorer.getState().notify(`Couldn't show Claude's changes: ${(err as Error).message}`);
@@ -101,6 +106,8 @@ export interface Conversation {
   changed: string[];
   /** Why the diagram couldn't follow the last edits (cleared by the next refresh). */
   followError?: string;
+  /** The project before Claude's first edit: later turns compare with it too. */
+  baseline?: { id: string; at: string; sha?: string };
 }
 
 export const EMPTY_CONVERSATION: Conversation = { items: [], draft: "", changed: [] };
@@ -134,6 +141,8 @@ export function reduceAgent(c: Conversation, e: AgentEvent): Conversation {
       return c.followError ? { ...c, followError: undefined } : c;
     case "refresh_error":
       return { ...c, followError: e.message };
+    case "baseline":
+      return { ...c, baseline: { id: e.id, at: e.at, ...(e.sha ? { sha: e.sha } : {}) } };
     case "result":
       // a finished turn's text is already in the conversation; a failed one says why
       return { ...c, draft: "", items: [...c.items, { kind: "end", ok: e.ok, ...(e.ok ? {} : { text: e.text }), costUsd: e.costUsd, ms: e.ms }] };
@@ -195,12 +204,12 @@ export const useAgent = create<AgentState>((set, get) => ({
     // another project: another conversation
     if (get().project !== snapshot.rootDir) set({ ...EMPTY_CONVERSATION, project: snapshot.rootDir });
     // the diagram follows the edits in the working tree only (a branch or a comparison is read from commits)
-    const follow = !snapshot.diff && !snapshot.commit;
+    const follow = !isComparison(snapshot) && !snapshot.commit;
     turn = new AbortController();
     set((s) => ({ running: true, items: [...s.items, { kind: "user", text }] }));
     try {
       await runAgentTurn(
-        { path: snapshot.rootDir, prompt: text, resume: get().sessionId, ...(follow && snapshotName ? { snapshot: snapshotName } : {}) },
+        { path: snapshot.rootDir, prompt: text, resume: get().sessionId, ...(follow && snapshotName ? { snapshot: snapshotName, baseline: get().baseline?.id } : {}) },
         (e) => {
           if (e.type === "refresh") void followRefresh(e);
           set((s) => reduceAgent(s, e));
@@ -233,6 +242,19 @@ export const useAgent = create<AgentState>((set, get) => ({
   },
 
   reset: () => {
-    if (!get().running) set({ ...EMPTY_CONVERSATION, project: useExplorer.getState().snapshot?.rootDir });
+    if (get().running) return;
+    set({ ...EMPTY_CONVERSATION, project: useExplorer.getState().snapshot?.rootDir });
+    void clearChanges();
   },
 }));
+
+/** A new conversation: the open working tree without the last one's changes on it (read again, no diff). */
+async function clearChanges() {
+  const { snapshot, snapshotName } = useExplorer.getState();
+  if (!snapshot?.diff?.session || !snapshotName) return;
+  try {
+    useExplorer.getState().followSnapshot(await fetchSnapshot(snapshotName), snapshotName, []);
+  } catch {
+    /* the next refresh or open replaces it anyway */
+  }
+}

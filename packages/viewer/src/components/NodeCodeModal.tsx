@@ -16,6 +16,7 @@ const COLOUR_LIMIT = 400_000;
 
 /** Which version of the file the snapshot describes: a diff's head, a scanned commit, else the working tree. */
 function sourceOf(s: Snapshot): { sha: string; label: string } {
+  if (s.diff?.session) return { sha: "worktree", label: "working tree" };
   if (s.diff) return { sha: s.diff.head.worktree ? "worktree" : s.diff.head.sha, label: sideLabel(s.diff.head.ref, s.diff.head.sha, s.diff.head.worktree) };
   if (s.commit) return { sha: s.commit.sha, label: sideLabel(s.commit.ref, s.commit.sha) };
   return { sha: "worktree", label: "working tree" };

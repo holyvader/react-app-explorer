@@ -2,6 +2,7 @@ import { ActionIconButton, Box, Button, EmptyState, Flex, Panel, PanelBar, Spinn
 import { IconAgent, IconArrowUp, IconCheck, IconClose, IconFile, IconNewChat, IconPermission, IconRescan, IconScripts, IconSearch, IconStop, IconWarning } from "@rae/design-system/icons";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { type AgentItem, useAgent } from "../../lib/agent.ts";
+import { isComparison } from "../../lib/diff.ts";
 import { reveal } from "../../lib/reveal.ts";
 import { readSetting, writeSetting } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
@@ -338,7 +339,7 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
 function Composer() {
   const running = useAgent((s) => s.running);
   const followError = useAgent((s) => s.followError);
-  const follows = useExplorer((s) => !!s.snapshot && !s.snapshot.diff && !s.snapshot.commit);
+  const follows = useExplorer((s) => !!s.snapshot && !isComparison(s.snapshot) && !s.snapshot.commit);
   const { send, stop } = useAgent.getState();
   const [text, setText] = useState("");
   const submit = () => {

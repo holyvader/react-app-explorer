@@ -3,6 +3,7 @@ import { deleteSnapshots, fetchSnapshotList, type ScanSettings, type SnapshotLis
 import { readMergeSetting, SCAN_PATH_KEY, startScan } from "./scanJob.ts";
 import { writeSetting } from "./settings.ts";
 import { useExplorer } from "../store.ts";
+import { isComparison } from "./diff.ts";
 
 /*
  * Projects, the way an IDE keeps them: opening one shows what was last read of it at once (its
@@ -89,9 +90,9 @@ export async function read(dir: string, settings: Pick<ScanSettings, "latest" | 
 function stillShowing(dir: string, settings: Pick<ScanSettings, "latest" | "diff">): boolean {
   const s = useExplorer.getState().snapshot;
   if (!s || s.rootDir !== dir) return false;
-  if (settings.diff) return !!s.diff && s.diff.base.ref === settings.diff.base;
-  if (settings.latest) return !s.diff && !!s.commit && (settings.latest === true || branchName(s.commit.ref) === branchName(settings.latest));
-  return !s.diff && !s.commit;
+  if (settings.diff) return isComparison(s) && s.diff!.base.ref === settings.diff.base;
+  if (settings.latest) return !isComparison(s) && !!s.commit && (settings.latest === true || branchName(s.commit.ref) === branchName(settings.latest));
+  return !isComparison(s) && !s.commit;
 }
 
 /** The request that reads a comparison again (Refresh while comparing). */

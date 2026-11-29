@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { GraphNode, Snapshot } from "@rae/schema";
+import { isComparison } from "../src/lib/diff.ts";
 import { useExplorer } from "../src/store.ts";
 
 // A snapshot with files as merged single-declaration nodes, like the scanner writes for small files.
@@ -58,5 +59,20 @@ describe("followSnapshot (the diagram while Claude edits)", () => {
     const s = useExplorer.getState();
     expect(s.visible).toEqual(["src/App.tsx", "src/Old.tsx", "src/N0.tsx", "src/N1.tsx"]);
     expect(s.notice).toContain("Claude added 5 elements: 2 are on the diagram");
+  });
+});
+
+describe("Claude's changes (a session diff on the working tree)", () => {
+  test("changed elements in the touched files come onto the diagram too; it isn't a comparison view", () => {
+    useExplorer.getState().setSnapshot(snap(["src/App.tsx", "src/Old.tsx", "src/Card.tsx"]), "s.json");
+    useExplorer.getState().addNodes(["src/App.tsx"]);
+    place();
+    useExplorer.setState({ diffOverlay: true });
+    const next = snap(["src/App.tsx", "src/Old.tsx", "src/Card.tsx"]);
+    next.diff = { session: { at: "t" }, nodes: { "src/Card.tsx": "changed" } } as unknown as Snapshot["diff"];
+    useExplorer.getState().followSnapshot(next, "s.json", ["src/Card.tsx"]);
+    expect(useExplorer.getState().visible).toEqual(["src/App.tsx", "src/Card.tsx"]);
+    expect(isComparison(next)).toBe(false);
+    expect(isComparison({ diff: { nodes: {} } as unknown as Snapshot["diff"] })).toBe(true);
   });
 });

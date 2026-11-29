@@ -44,6 +44,10 @@ describe("reduceAgent (the Claude panel's conversation)", () => {
     expect(play([{ type: "permission_done", id: "t3", allowed: false }], c).items[1]).toMatchObject({ state: "denied" });
   });
 
+  test("the baseline is kept for the next turns", () => {
+    expect(play([{ type: "baseline", id: "b1", at: "2026-11-29T10:00:00.000Z", sha: "abc" }]).baseline).toEqual({ id: "b1", at: "2026-11-29T10:00:00.000Z", sha: "abc" });
+  });
+
   test("failures, stops, and the diagram not following", () => {
     const c = play([
       { type: "delta", text: "half a sen" },

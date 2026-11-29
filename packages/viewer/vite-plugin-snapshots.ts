@@ -278,7 +278,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
         res.on("close", () => abort.abort());
         await runAgent({ ...parsed, path: resolve(parsed.path) }, (e) => {
           if (!res.writableEnded) res.write(JSON.stringify(e) + "\n");
-        }, { signal: abort.signal, onLog: (m) => server.config.logger.info(m), refresh: refreshSnapshot });
+        }, { signal: abort.signal, onLog: (m) => server.config.logger.info(m), refresh: refreshSnapshot, snapshotsDir: dir });
         if (!res.writableEnded) res.end();
       });
 

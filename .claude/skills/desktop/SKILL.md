@@ -81,6 +81,10 @@ description: Build, run or change the desktop app (Electron, packages/desktop) a
   file, debounced, typed once per turn); the sidecar refreshes in-process, the Vite plugin through
   `cli.ts --refresh`. The viewer's own refresh deletes older snapshots, so a refresh whose file is gone
   takes the project's newest working-tree snapshot (`--root`) and the session follows that one.
+  Claude's changes are a comparison (`scanner/src/sessionDiff.ts`): a conversation's first turn takes a
+  baseline (the open snapshot + the working tree as a commit written through a temporary index, `.explorer/`
+  left out: no ref, the checkout untouched), sent back as `baseline` by later turns (kept in the server's
+  memory, 8 at most); every refresh event carries `diff` (with `session`), computed in the agent's process.
 - **Diagnosing a user's machine:** the app's server logs to `~/Library/Logs/dev.rae.explorer/server.log`
   (the previous run is kept as `.1`). It records startup facts (macOS version, CPU, temp folder, the
   TypeScript binary and its lib files) and every scan step. Ask for this file first.

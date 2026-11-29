@@ -372,6 +372,12 @@ export interface SnapshotDiff {
   edges: { added: Edge[]; removed: Edge[] };
   /** Changed files under the scanned folder (paths relative to it). */
   files: { path: string; status: "added" | "modified" | "deleted" | "renamed"; from?: string; additions: number; deletions: number }[];
+  /**
+   * Claude's changes in a conversation (the Claude panel): the working tree against the project as it
+   * was when the conversation started (`at`). Shown like a comparison, but the view is still the
+   * working tree (never saved; not a "compare" view). `compared` is a commit no ref points to.
+   */
+  session?: { at: string };
 }
 
 export interface SnapshotIndexEntry {
@@ -437,7 +443,13 @@ export type AgentEvent =
    * `files`: what changed since the last refresh (paths relative to the project). `typed`: with the
    * type pass (the last refresh of a turn); otherwise unchanged files keep their cached types.
    */
-  | { type: "refresh"; file: string; files: string[]; typed: boolean; ms: number; nodeCount: number }
+  | { type: "refresh"; file: string; files: string[]; typed: boolean; ms: number; nodeCount: number; diff?: SnapshotDiff }
+  /**
+   * The conversation's baseline (the project as it was before Claude's first edit): send its `id` as
+   * `baseline` with the next turns, and every refresh carries Claude's changes since then (`diff`).
+   * `sha`: the working tree then, as a commit (absent outside git: no code diffs).
+   */
+  | { type: "baseline"; id: string; at: string; sha?: string }
   | { type: "refresh_error"; message: string }
   /** The turn ended: Claude's final text, and what it cost. */
   | { type: "result"; ok: boolean; text: string; sessionId: string; turns: number; costUsd: number; ms: number }

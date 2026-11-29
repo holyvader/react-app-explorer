@@ -10,7 +10,7 @@ import { folderExpansion, folderPath, foldersAbove } from "./graph/folder.ts";
 import { DEFAULT_EXCLUDED } from "./graph/packages.ts";
 import { absoluteRect, arrangeWithin, autoPlaceSoleChildren, type CanvasPoint, movedTo, type PlaceOptions, placeLocally } from "./graph/placement.ts";
 import { ALL_GROUPS, buildIndex, type EdgeGroup, type EdgeKinds, type EnabledGroups, type GraphIndex, reachable, type RelationFilter } from "./graph/relations.ts";
-import { changesToShow, withFiles, withFilesOfChanges } from "./lib/diff.ts";
+import { changesToShow, isComparison, withFiles, withFilesOfChanges } from "./lib/diff.ts";
 import { hasCode } from "./lib/nodeDiff.ts";
 import { readSetting, writeSetting } from "./lib/settings.ts";
 import type { EditorKind } from "./lib/editor.ts";
@@ -415,12 +415,14 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       const changed = new Set(files);
       const index = buildIndex(snapshot);
       const kept = s.visible.filter((id) => isKnown(snapshot, id));
-      // what the edits brought: new elements in the files Claude touched
+      // what the edits brought: new elements in the files Claude touched, and with Claude's changes
+      // shown (a session diff, the overlay on), the ones it changed there too
+      const shownChanges = snapshot.diff?.session && s.diffOverlay ? snapshot.diff.nodes : undefined;
       const fresh = Object.values(snapshot.nodes)
-        .filter((n) => n.kind !== "external" && changed.has(n.filePath) && !before.nodes[n.id])
+        .filter((n) => n.kind !== "external" && changed.has(n.filePath) && (!before.nodes[n.id] || shownChanges?.[n.id] === "changed"))
         .map((n) => n.id);
       const present = new Set(kept);
-      const toAdd = (s.addWithFile ? withFiles(snapshot, fresh) : fresh).filter((id) => !present.has(id) && isKnown(snapshot, id));
+      const toAdd = (s.addWithFile ? withFiles(snapshot, fresh) : withFilesOfChanges(snapshot, fresh)).filter((id) => !present.has(id) && isKnown(snapshot, id));
       const added = toAdd.slice(0, s.confirmAbove);
       const selection = s.selection.filter((id) => isKnown(snapshot, id));
       const selectedId = s.selectedId && isKnown(snapshot, s.selectedId) ? s.selectedId : selection.at(-1);
@@ -784,7 +786,7 @@ useExplorer.subscribe((s, prev) => {
 
 /** Per project; a diff (base → head) keeps a diagram of its own. */
 /** Which saved diagram a snapshot shows: its project, or its comparison. */
-export const diagramKey = (s: Snapshot) => `rae.diagram:${s.rootDir}${s.diff ? `@${s.diff.compared.slice(0, 12)}..${s.diff.head.sha.slice(0, 12)}${s.diff.head.worktree ? "+wt" : ""}` : ""}`;
+export const diagramKey = (s: Snapshot) => `rae.diagram:${s.rootDir}${isComparison(s) && s.diff ? `@${s.diff.compared.slice(0, 12)}..${s.diff.head.sha.slice(0, 12)}${s.diff.head.worktree ? "+wt" : ""}` : ""}`;
 
 function loadDiagram(key: string): DiagramState | undefined {
   const saved = readSetting<DiagramState | null>(key, null);
