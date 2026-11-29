@@ -86,7 +86,7 @@ export type AgentItem =
   | { kind: "tool"; id: string; name: string; summary: string; status: "running" | "done" | "failed" }
   /** A file changed outside Claude's edit tools (Bash: a codegen, sed…), seen by the server's watcher. */
   | { kind: "file"; path: string }
-  | { kind: "permission"; id: string; tool: string; summary: string; state: "waiting" | "allowed" | "denied" }
+  | { kind: "permission"; id: string; tool: string; summary: string; input: string; truncated?: number; blockedPath?: string; state: "waiting" | "allowed" | "denied" }
   /** A turn ended: finished (`ok`), failed (`text` says why) or stopped. */
   | { kind: "end"; ok: boolean; stopped?: boolean; text?: string; costUsd?: number; ms?: number }
   | { kind: "error"; text: string };
@@ -127,7 +127,7 @@ export function reduceAgent(c: Conversation, e: AgentEvent): Conversation {
       return e.tool === "watch" ? { ...c, changed, items: [...c.items, { kind: "file", path: e.path }] } : { ...c, changed };
     }
     case "permission":
-      return { ...c, items: [...c.items, { kind: "permission", id: e.id, tool: e.tool, summary: e.summary, state: "waiting" }] };
+      return { ...c, items: [...c.items, { kind: "permission", id: e.id, tool: e.tool, summary: e.summary, input: e.input, ...(e.truncated ? { truncated: e.truncated } : {}), ...(e.blockedPath ? { blockedPath: e.blockedPath } : {}), state: "waiting" }] };
     case "permission_done":
       return update("permission", e.id, { state: e.allowed ? "allowed" : "denied" });
     case "refresh":

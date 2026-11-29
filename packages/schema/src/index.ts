@@ -424,8 +424,12 @@ export type AgentEvent =
   | { type: "tool_result"; id: string; error: boolean }
   /** A file Claude created or changed (`path` relative to the project folder; `absPath` as is). */
   | { type: "file"; path: string; absPath: string; tool: string }
-  /** Claude asks to run a tool the permission mode doesn't allow by itself: answer with POST /api/agent/permission. */
-  | { type: "permission"; id: string; tool: string; summary: string; blockedPath?: string }
+  /**
+   * Claude asks to run a tool the permission mode doesn't allow by itself: answer with POST
+   * /api/agent/permission. `input` is the whole call (a Bash command as is, else its JSON) so the user
+   * sees everything they allow; `truncated`: chars left out past `PERMISSION_INPUT_MAX` (very rare).
+   */
+  | { type: "permission"; id: string; tool: string; summary: string; input: string; truncated?: number; blockedPath?: string }
   /** The permission was answered (here or elsewhere), or the session ended while it was waiting. */
   | { type: "permission_done"; id: string; allowed: boolean }
   /**

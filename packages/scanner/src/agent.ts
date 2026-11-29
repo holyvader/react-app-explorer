@@ -174,6 +174,20 @@ export function stopAgent(): boolean {
   return true;
 }
 
+/** The most of a tool call's input a permission question carries (whole commands are far shorter). */
+export const PERMISSION_INPUT_MAX = 50_000;
+
+/** A tool call's whole input, as the user should see it before allowing it: a Bash command as written, else JSON. */
+export function fullInput(tool: string, input: unknown): string {
+  const i = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  if (tool === "Bash" && typeof i.command === "string") return i.command;
+  try {
+    return JSON.stringify(input, null, 2) ?? "";
+  } catch {
+    return String(input);
+  }
+}
+
 const clip = (s: string, n = 160) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
 /** A path for display: relative to the project when inside it. */
@@ -283,7 +297,17 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
       const onAbort = () => settle(false, "Stopped");
       session.pending.set(id, { tool: toolName, settle });
       signal.addEventListener("abort", onAbort);
-      emit({ type: "permission", id, tool: toolName, summary: title ?? summarize(dir, toolName, input), ...(blockedPath ? { blockedPath } : {}) });
+      const whole = fullInput(toolName, input);
+      const extra = whole.length - PERMISSION_INPUT_MAX;
+      emit({
+        type: "permission",
+        id,
+        tool: toolName,
+        summary: title ?? summarize(dir, toolName, input),
+        input: extra > 0 ? whole.slice(0, PERMISSION_INPUT_MAX) : whole,
+        ...(extra > 0 ? { truncated: extra } : {}),
+        ...(blockedPath ? { blockedPath } : {}),
+      });
     });
 
   // The open snapshot, read again as files change. Followed by name: when the viewer replaces it

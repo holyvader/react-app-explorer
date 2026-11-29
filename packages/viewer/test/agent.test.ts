@@ -34,11 +34,11 @@ describe("reduceAgent (the Claude panel's conversation)", () => {
   test("edits seen by the watcher are listed; permissions wait, then show the answer", () => {
     const c = play([
       { type: "file", path: "src/gen.ts", absPath: "/p/src/gen.ts", tool: "watch" },
-      { type: "permission", id: "t3", tool: "Bash", summary: "rm -rf build" },
+      { type: "permission", id: "t3", tool: "Bash", summary: "rm -rf build", input: "rm -rf build" },
     ]);
     expect(c.items).toEqual([
       { kind: "file", path: "src/gen.ts" },
-      { kind: "permission", id: "t3", tool: "Bash", summary: "rm -rf build", state: "waiting" },
+      { kind: "permission", id: "t3", tool: "Bash", summary: "rm -rf build", input: "rm -rf build", state: "waiting" },
     ]);
     expect(play([{ type: "permission_done", id: "t3", allowed: false }], c).items[1]).toMatchObject({ state: "denied" });
   });

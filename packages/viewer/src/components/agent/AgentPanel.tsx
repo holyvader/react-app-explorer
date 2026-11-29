@@ -264,9 +264,41 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
         <IconPermission size={14} />
         <Text fontWeight="medium">{waiting ? `Claude wants to use ${item.tool}` : `${item.tool}: ${item.state === "allowed" ? "allowed" : "denied"}`}</Text>
       </Flex>
-      <Text fontFamily="mono" fontSize={textPx(11.5)} color="fg.muted" whiteSpace="pre-wrap" css={{ overflowWrap: "anywhere" }} lineClamp={waiting ? 8 : 2}>
-        {item.summary}
-      </Text>
+      {/* everything that would run, never clipped: scrolls when long */}
+      {waiting && item.summary !== item.input && (
+        <Text color="fg.muted" mb="1.5" css={{ overflowWrap: "anywhere" }}>
+          {item.summary}
+        </Text>
+      )}
+      <Box
+        as="pre"
+        fontFamily="mono"
+        fontSize={textPx(11.5)}
+        color={waiting ? "fg" : "fg.muted"}
+        whiteSpace="pre-wrap"
+        css={{ overflowWrap: "anywhere" }}
+        maxH={waiting ? "240px" : "3lh"}
+        overflowY={waiting ? "auto" : "hidden"}
+        bg={waiting ? "bg" : undefined}
+        borderWidth={waiting ? "1px" : undefined}
+        borderColor="border.muted"
+        rounded="l2"
+        px={waiting ? "2" : undefined}
+        py={waiting ? "1.5" : undefined}
+        aria-label={`What ${item.tool} would run`}
+      >
+        {item.input}
+      </Box>
+      {item.blockedPath && waiting && (
+        <Text fontSize={textPx(11)} color="fg.subtle" mt="1.5">
+          Outside the project: {item.blockedPath}
+        </Text>
+      )}
+      {!!item.truncated && waiting && (
+        <Text fontSize={textPx(11)} color="diff.removed.fg" mt="1.5">
+          {item.truncated.toLocaleString()} more characters aren't shown. Deny unless you know what this is.
+        </Text>
+      )}
       {waiting && (
         <Flex gap="2" mt="2.5" justify="flex-end">
           <Button size="xs" variant="outline" onClick={() => void answer(item.id, false)}>
