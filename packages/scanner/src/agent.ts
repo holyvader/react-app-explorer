@@ -317,7 +317,16 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
 
   // The open snapshot, read again as files change. Followed by name: when the viewer replaces it
   // (its own refresh), the refresh names the new one and the next ones follow that.
+  // the snapshot to follow: the one named, else (none named: the view on screen wasn't the working
+  // tree) the project's newest working-tree snapshot, so the diagram can still follow when it's opened
   let snapshot = req.snapshot;
+  if (!snapshot && opts.refresh && opts.snapshotsDir) {
+    try {
+      snapshot = pickSnapshot(opts.snapshotsDir, "", dir);
+    } catch {
+      /* the project has no working-tree snapshot yet: edits are only reported */
+    }
+  }
   // Claude's changes as a comparison: the conversation's baseline (taken before its first edit), and
   // with every refresh the diff since then
   let baseline: Baseline | undefined;

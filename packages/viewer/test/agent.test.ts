@@ -3,7 +3,7 @@ import type { AgentEvent } from "@rae/schema";
 import { type Conversation, EMPTY_CONVERSATION, reduceAgent } from "../src/lib/agent.ts";
 import { parseBlocks } from "../src/lib/markdown.ts";
 import { reveal } from "../src/lib/reveal.ts";
-import { refsOf, withRefs } from "../src/lib/agentRefs.ts";
+import { elementForPath, refsOf, selectionKey, selectionRefs, withRefs } from "../src/lib/agentRefs.ts";
 
 const play = (events: AgentEvent[], from: Conversation = EMPTY_CONVERSATION) => events.reduce(reduceAgent, from);
 
@@ -127,5 +127,58 @@ describe("Ask Claude about this (references to diagram elements)", () => {
       "Make it faster\n\nThe user pointed at these parts of the project in React App Explorer's diagram:\n- component `App` in src/App.tsx:3-9\n- file src/App.tsx\n- folder src/hooks/",
     );
     expect(withRefs("Hi", [])).toBe("Hi");
+  });
+});
+
+describe("elementForPath (mentions in the panel as links)", () => {
+  const s = {
+    rootDir: "/p",
+    nodes: {
+      "src/App.tsx": { id: "src/App.tsx", kind: "module", name: "App.tsx", filePath: "src/App.tsx" },
+      "src/App.tsx#App": { id: "src/App.tsx#App", kind: "component", name: "App", filePath: "src/App.tsx" },
+      "src/Card.tsx": { id: "src/Card.tsx", kind: "component", name: "Card", filePath: "src/Card.tsx", file: true },
+      "src/Old.tsx": { id: "src/Old.tsx", kind: "module", name: "Old.tsx", filePath: "src/Old.tsx" },
+    },
+    edges: [],
+    diff: { nodes: { "src/Old.tsx": "removed" } },
+  } as unknown as import("@rae/schema").Snapshot;
+  test("files by relative or absolute path, with or without a line; merged files too", () => {
+    expect(elementForPath(s, "src/App.tsx")).toBe("src/App.tsx");
+    expect(elementForPath(s, "./src/App.tsx:12")).toBe("src/App.tsx");
+    expect(elementForPath(s, "/p/src/App.tsx:3-9")).toBe("src/App.tsx");
+    expect(elementForPath(s, "src/Card.tsx")).toBe("src/Card.tsx");
+  });
+  test("not a link: deleted files, unknown files, outside the project, commands", () => {
+    expect(elementForPath(s, "src/Old.tsx")).toBeUndefined();
+    expect(elementForPath(s, "README.md")).toBeUndefined();
+    expect(elementForPath(s, "/etc/hosts")).toBeUndefined();
+    expect(elementForPath(s, "npm test")).toBeUndefined();
+  });
+});
+
+describe("the selection as context", () => {
+  const s = {
+    rootDir: "/p",
+    nodes: {
+      "src/App.tsx": { id: "src/App.tsx", kind: "module", name: "App.tsx", filePath: "src/App.tsx" },
+      "src/Card.tsx": { id: "src/Card.tsx", kind: "component", name: "Card", filePath: "src/Card.tsx", file: true, loc: { line: 1, col: 1 }, endLine: 4 },
+      react: { id: "react", kind: "external", name: "react", filePath: "react" },
+    },
+    edges: [],
+  } as unknown as import("@rae/schema").Snapshot;
+  test("what's selected, minus what's attached and what Claude can't open", () => {
+    const attached = refsOf(s, ["src/App.tsx"]);
+    expect(selectionRefs(s, ["src/App.tsx", "src/Card.tsx", "react"], attached).map((r) => r.id)).toEqual(["src/Card.tsx"]);
+    expect(selectionKey(["b", "a"])).toBe(selectionKey(["a", "b"]));
+  });
+});
+
+describe("a new conversation starts clean", () => {
+  test("reset clears the session, the baseline and the rest (a zustand set merges: nothing may linger)", async () => {
+    const { useAgent } = await import("../src/lib/agent.ts");
+    useAgent.setState({ sessionId: "s1", baseline: { id: "b1", at: "t" }, model: "m", followError: "x", items: [{ kind: "note", text: "hi" }], changed: ["a.ts"] });
+    useAgent.getState().reset();
+    const s = useAgent.getState();
+    expect([s.sessionId, s.baseline, s.model, s.followError, s.items.length, s.changed.length]).toEqual([undefined, undefined, undefined, undefined, 0, 0]);
   });
 });

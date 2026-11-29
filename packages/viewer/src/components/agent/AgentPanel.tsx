@@ -1,13 +1,26 @@
 import { ActionIconButton, Box, Button, EmptyState, Flex, Panel, PanelBar, Spinner, Text, Textarea, textPx } from "@rae/design-system";
 import { IconAgent, IconArrowUp, IconCheck, IconClose, IconFile, IconNewChat, IconPermission, IconRescan, IconScripts, IconSearch, IconStop, IconWarning } from "@rae/design-system/icons";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AgentRef } from "../../lib/agentRefs.ts";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type AgentRef, elementForPath, SELECTION_MAX, selectionKey, selectionRefs } from "../../lib/agentRefs.ts";
 import { type AgentItem, useAgent } from "../../lib/agent.ts";
 import { isComparison } from "../../lib/diff.ts";
 import { reveal } from "../../lib/reveal.ts";
 import { readSetting, writeSetting } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
-import { Markdown } from "./Markdown.tsx";
+import { type LinkOf, Markdown } from "./Markdown.tsx";
+import { Mention } from "./Mention.tsx";
+
+/** Mentions of files as links to their elements on the diagram, for the open snapshot (none without one). */
+function useLinkOf(): LinkOf | undefined {
+  const snapshot = useExplorer((s) => s.snapshot);
+  return useMemo(() => (snapshot ? (mention: string) => elementForPath(snapshot, mention) : undefined), [snapshot]);
+}
+
+/** A path, as a link when the diagram has its element. */
+function PathText({ path, linkOf }: { path: string; linkOf?: LinkOf }) {
+  const id = linkOf?.(path);
+  return id ? <Mention id={id}>{path}</Mention> : <>{path}</>;
+}
 
 /*
  * The Claude panel: Claude Code working on the open project (lib/agent.ts, the servers' /api/agent).
@@ -110,6 +123,7 @@ function Conversation() {
   const project = useExplorer((s) => s.snapshot?.rootDir.split(/[\\/]/).filter(Boolean).at(-1));
   const box = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  const linkOf = useLinkOf();
   useLayoutEffect(() => {
     const el = box.current;
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
@@ -149,12 +163,13 @@ function Conversation() {
       {items.map((it, i) => {
         if (it.kind === "tool" && asked.get(it.id) === "waiting") return null;
         if (it.kind === "permission" && it.state !== "waiting" && toolIds.has(it.id)) return null;
-        return <Item key={i} item={it} answer={it.kind === "tool" ? asked.get(it.id) : undefined} />;
+        return <Item key={i} item={it} answer={it.kind === "tool" ? asked.get(it.id) : undefined} linkOf={linkOf} />;
       })}
-      {draft && <Markdown text={draft} />}
+      {draft && <Markdown text={draft} linkOf={linkOf} />}
       {running && !draft && !waiting && (
         <Flex align="center" gap="2" color="fg.subtle" role="status">
-          <Spinner size="xs" /> Working…
+          {/* after Claude's last word, the diagram's final (typed) refresh still runs */}
+          <Spinner size="xs" /> {items.at(-1)?.kind === "end" ? "Updating the diagram…" : "Working…"}
         </Flex>
       )}
     </Box>
@@ -186,7 +201,7 @@ const TOOL_WORDS: Record<string, [string, string]> = {
   WebSearch: ["Searching the web for", "Searched the web for"],
 };
 
-function Item({ item, answer }: { item: AgentItem; answer?: "waiting" | "allowed" | "denied" }) {
+function Item({ item, answer, linkOf }: { item: AgentItem; answer?: "waiting" | "allowed" | "denied"; linkOf?: LinkOf }) {
   switch (item.kind) {
     case "user":
       return (
@@ -195,7 +210,7 @@ function Item({ item, answer }: { item: AgentItem; answer?: "waiting" | "allowed
           {item.refs && (
             <Flex gap="1" wrap="wrap" mt="1.5">
               {item.refs.map((r) => (
-                <RefChip key={r.id} r={r} />
+                <RefChip key={r.id} r={r} linkable />
               ))}
             </Flex>
           )}
@@ -208,7 +223,7 @@ function Item({ item, answer }: { item: AgentItem; answer?: "waiting" | "allowed
         </Text>
       );
     case "text":
-      return <Markdown text={item.text} />;
+      return <Markdown text={item.text} linkOf={linkOf} />;
     case "tool": {
       const words = TOOL_WORDS[item.name];
       const verb = answer === "denied" ? "Skipped" : words ? words[item.status === "running" ? 0 : 1] : item.name;
@@ -221,7 +236,7 @@ function Item({ item, answer }: { item: AgentItem; answer?: "waiting" | "allowed
             {verb}
           </Text>
           <Text as="span" fontFamily="mono" fontSize={textPx(11.5)} truncate minW="0">
-            {item.summary}
+            {item.name === "Bash" ? item.summary : <PathText path={item.summary} linkOf={linkOf} />}
           </Text>
           {(answer === "allowed" || answer === "denied" || item.status === "failed") && (
             <Text as="span" flexShrink={0} color={answer === "denied" ? "diff.removed.fg" : undefined}>
@@ -239,7 +254,7 @@ function Item({ item, answer }: { item: AgentItem; answer?: "waiting" | "allowed
             Changed
           </Text>
           <Text as="span" fontFamily="mono" fontSize={textPx(11.5)} truncate minW="0">
-            {item.path}
+            <PathText path={item.path} linkOf={linkOf} />
           </Text>
         </Flex>
       );
@@ -350,14 +365,72 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
 }
 
 /** An element of the diagram attached to a message: its name, and where (hover: file and lines). */
-function RefChip({ r, onRemove }: { r: AgentRef; onRemove?: () => void }) {
+function RefChip({ r, onRemove, linkable, dashed, strike }: { r: AgentRef; onRemove?: () => void; linkable?: boolean; dashed?: boolean; strike?: boolean }) {
   const where = r.lines ? `${r.path}:${r.lines[0]}${r.lines[1] !== r.lines[0] ? `-${r.lines[1]}` : ""}` : r.path;
+  // still on the diagram's snapshot (not deleted since): a click shows it
+  const live = useExplorer((s) => !!s.snapshot && (r.id.startsWith("dir:") || !!s.snapshot.nodes[r.id]) && s.snapshot.diff?.nodes[r.id] !== "removed");
   return (
-    <Flex as="span" align="center" gap="1" maxW="100%" h="22px" pl="2" pr={onRemove ? "0.5" : "2"} rounded="l1" bg="bg.subtle" borderWidth="1px" borderColor="border.muted" fontSize={textPx(11.5)} title={`${r.kind}: ${where}`}>
-      <Text as="span" fontFamily="mono" truncate minW="0">
-        {r.label}
+    <Flex
+      as="span"
+      align="center"
+      gap="1"
+      maxW="100%"
+      h="22px"
+      pl="2"
+      pr={onRemove ? "0.5" : "2"}
+      rounded="l1"
+      bg="bg.subtle"
+      borderWidth="1px"
+      borderStyle={dashed ? "dashed" : "solid"}
+      borderColor={dashed ? "border.emphasized" : "border.muted"}
+      fontSize={textPx(11.5)}
+      title={`${r.kind}: ${where}`}
+    >
+      <Text as="span" fontFamily="mono" truncate minW="0" textDecoration={strike ? "line-through" : undefined}>
+        {linkable && live ? <Mention id={r.id}>{r.label}</Mention> : r.label}
       </Text>
       {onRemove && <ActionIconButton label={`Don't attach ${r.label}`} icon={<IconClose />} size="2xs" minW="18px" h="18px" color="fg.subtle" onClick={onRemove} />}
+    </Flex>
+  );
+}
+
+/**
+ * What's selected on the diagram, shown as the next message's context (dashed: it follows the
+ * selection, unlike what was attached). × leaves this selection out; selecting something else brings
+ * the new one in.
+ */
+function SelectionChips() {
+  const snapshot = useExplorer((s) => s.snapshot);
+  const selection = useExplorer((s) => s.selection);
+  const attached = useAgent((s) => s.refs);
+  const off = useAgent((s) => s.selectionOff);
+  const refs = useMemo(() => (snapshot ? selectionRefs(snapshot, selection, attached) : []), [snapshot, selection, attached]);
+  if (!refs.length) return null;
+  const left = off === selectionKey(selection);
+  const shown = refs.slice(0, 4);
+  const more = Math.min(refs.length, SELECTION_MAX) - shown.length;
+  return (
+    <Flex align="center" gap="1" wrap="wrap" mb="2" aria-label="Selected on the diagram" opacity={left ? 0.55 : 1}>
+      <Text as="span" fontSize={textPx(11)} color="fg.subtle" mr="0.5">
+        {left ? "Not sending the selection:" : "With the selection:"}
+      </Text>
+      {shown.map((r) => (
+        <RefChip key={r.id} r={r} linkable dashed strike={left} />
+      ))}
+      {more > 0 && (
+        <Text as="span" fontSize={textPx(11)} color="fg.subtle" title={refs.length > SELECTION_MAX ? `The first ${SELECTION_MAX} selected go with the message` : undefined}>
+          +{more} more
+        </Text>
+      )}
+      <ActionIconButton
+        label={left ? "Send the selection with the message" : "Don't send the selection with the message"}
+        icon={left ? <IconCheck /> : <IconClose />}
+        size="2xs"
+        minW="18px"
+        h="18px"
+        color="fg.subtle"
+        onClick={() => useAgent.getState().toggleSelection()}
+      />
     </Flex>
   );
 }
@@ -417,6 +490,8 @@ function Composer() {
   const followError = useAgent((s) => s.followError);
   const follows = useExplorer((s) => !!s.snapshot && !isComparison(s.snapshot) && !s.snapshot.commit);
   const refs = useAgent((s) => s.refs);
+  const selected = useExplorer((s) => s.selection.length);
+  const selectionOff = useAgent((s) => !!s.selectionOff);
   const focusToken = useAgent((s) => s.focusToken);
   const { send, stop, detach } = useAgent.getState();
   const [text, setText] = useState("");
@@ -433,6 +508,7 @@ function Composer() {
   return (
     <Box flexShrink={0} borderTopWidth="1px" borderColor="border.muted" px="3" pt="2.5" pb="3">
       <ChangesBar />
+      <SelectionChips />
       {(followError || !follows) && (
         <Text fontSize={textPx(11)} color="fg.subtle" mb="2">
           {followError ? `The diagram couldn't follow the last edits: ${followError}` : "The diagram follows Claude's edits in the working tree; open it to watch them land."}
@@ -441,7 +517,7 @@ function Composer() {
       {refs.length > 0 && (
         <Flex gap="1" wrap="wrap" mb="2" aria-label="Attached from the diagram">
           {refs.map((r) => (
-            <RefChip key={r.id} r={r} onRemove={() => detach(r.id)} />
+            <RefChip key={r.id} r={r} linkable onRemove={() => detach(r.id)} />
           ))}
         </Flex>
       )}
@@ -456,7 +532,7 @@ function Composer() {
               submit();
             }
           }}
-          placeholder={running ? "Claude is working…" : refs.length ? "What should Claude do with these?" : "Ask Claude to change the project"}
+          placeholder={running ? "Claude is working…" : refs.length || (selected && !selectionOff) ? "What should Claude do with these?" : "Ask Claude to change the project"}
           aria-label="Message to Claude"
           rows={3}
           resize="none"

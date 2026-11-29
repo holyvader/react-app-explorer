@@ -39,6 +39,14 @@ describe("followSnapshot (the diagram while Claude edits)", () => {
     expect([app.x, app.y]).toEqual([appBefore.x, appBefore.y]);
     expect(s.placed.some((p) => p.element.id === "src/Hello.tsx")).toBe(true);
     expect(s.past.length).toBe(1); // only the addNodes step: following isn't an undo step
+    // the view goes to what the edit touched: the new element and the changed file on the diagram
+    expect(s.fitIds).toEqual(["src/App.tsx", "src/Hello.tsx"]);
+  });
+
+  test("an edit to nothing on the diagram doesn't move the view", () => {
+    useExplorer.getState().consumeFocus();
+    useExplorer.getState().followSnapshot(snap(["src/App.tsx", "src/Old.tsx", "src/Other.tsx"]), "s.json", ["src/Unshown.tsx"]);
+    expect(useExplorer.getState().fitIds).toBeUndefined();
   });
 
   test("deleted elements leave the diagram and the selection", () => {

@@ -57,3 +57,33 @@ export function withRefs(text: string, refs: readonly AgentRef[]): string {
   const list = refs.map((r) => `- ${r.kind === "file" || r.kind === "folder" ? `${r.kind} ${where(r)}` : `${r.kind} \`${r.label}\` in ${where(r)}`}`).join("\n");
   return `${text}\n\nThe user pointed at these parts of the project in React App Explorer's diagram:\n${list}`;
 }
+
+/**
+ * The diagram element a path Claude mentions stands for: the file (a module, or a declaration standing
+ * for its file), by its project-relative path, an absolute one inside the project, or `path:line`.
+ * Undefined for what the diagram doesn't have (a deleted file, a README, a path outside the project).
+ */
+export function elementForPath(s: Snapshot, mention: string): string | undefined {
+  let path = mention.trim().replace(/^\.\//, "").replace(/:\d+(?:[-:]\d+)?$/, "");
+  const root = s.rootDir.endsWith("/") ? s.rootDir : `${s.rootDir}/`;
+  if (path.startsWith(root)) path = path.slice(root.length);
+  if (!path || path.startsWith("/") || path.includes(" ")) return undefined;
+  for (const n of Object.values(s.nodes)) {
+    if (n.filePath !== path || (n.kind !== "module" && !n.file)) continue;
+    if (s.diff?.nodes[n.id] === "removed") return undefined;
+    return n.id;
+  }
+  return undefined;
+}
+
+/** The most selected elements sent along as context (a marquee can select hundreds). */
+export const SELECTION_MAX = 20;
+
+/** A selection as one key: what "leave this selection out" remembers. */
+export const selectionKey = (ids: readonly string[]) => [...ids].sort().join("\n");
+
+/** The selection's references, minus those already attached: what goes with the next message. */
+export function selectionRefs(s: Snapshot, selection: readonly string[], attached: readonly AgentRef[]): AgentRef[] {
+  const have = new Set(attached.map((r) => r.id));
+  return refsOf(s, selection).filter((r) => !have.has(r.id));
+}

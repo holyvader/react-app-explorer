@@ -168,7 +168,8 @@ interface ExplorerState {
   /**
    * Same snapshot, read again while Claude edits the project (`files`: the paths it changed): the
    * diagram keeps its places, drops what no longer exists, and draws what the changed files newly
-   * declare beside it (up to the confirmation limit). Not an undo step.
+   * declare beside it (up to the confirmation limit), and the view glides to what they touched. Not an
+   * undo step.
    */
   followSnapshot: (snapshot: Snapshot, name: string, files: string[]) => void;
   setScan: (scan: ScanState | undefined) => void;
@@ -427,7 +428,10 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       const selection = s.selection.filter((id) => isKnown(snapshot, id));
       const selectedId = s.selectedId && isKnown(snapshot, s.selectedId) ? s.selectedId : selection.at(-1);
       // the drawn graph is derived again (changed props, relations), its elements keep their places
-      redraw({ snapshot, index, visible: [...kept, ...added], selection, selectedId }, added[0] ?? null);
+      const visible = [...kept, ...added];
+      // the view glides to what this edit touched (only as far as needed: it stays when that's in view)
+      const touched = visible.filter((id) => !isFolder(id) && changed.has(snapshot.nodes[id]?.filePath ?? ""));
+      redraw({ snapshot, index, visible, selection, selectedId, ...(touched.length && !s.focusId ? { fitIds: touched } : {}) }, added[0] ?? null);
       if (added.length < toAdd.length) get().notify(`Claude added ${toAdd.length} elements: ${added.length} are on the diagram. Add the rest from the picker.`);
     },
 

@@ -4,8 +4,8 @@ import { useExplorer } from "../store.ts";
 import { fetchSnapshot, readNdjson } from "./api.ts";
 import { applyDiff, isComparison } from "./diff.ts";
 import { readSetting, writeSetting } from "./settings.ts";
-import { type AgentRef, refsOf, withRefs } from "./agentRefs.ts";
-import { read } from "./projects.ts";
+import { type AgentRef, refsOf, SELECTION_MAX, selectionKey, selectionRefs, withRefs } from "./agentRefs.ts";
+import { openView, read } from "./projects.ts";
 
 /**
  * Claude Code on the open project (both servers' /api/agent, scanner/src/agent.ts): a turn streams
@@ -114,7 +114,16 @@ export interface Conversation {
   baseline?: { id: string; at: string; sha?: string };
 }
 
-export const EMPTY_CONVERSATION: Conversation = { items: [], draft: "", changed: [] };
+/** A conversation with nothing in it. Every field is listed (undefined too): zustand merges a `set`, so a field left out would keep the last conversation's value. */
+export const EMPTY_CONVERSATION: Required<Pick<Conversation, "items" | "draft" | "changed">> & { [K in "sessionId" | "model" | "followError" | "baseline"]: undefined } = {
+  items: [],
+  draft: "",
+  changed: [],
+  sessionId: undefined,
+  model: undefined,
+  followError: undefined,
+  baseline: undefined,
+};
 
 /** A conversation after one event (pure: the store and the tests use it). */
 export function reduceAgent(c: Conversation, e: AgentEvent): Conversation {
@@ -191,6 +200,10 @@ interface AgentState extends Conversation {
   discard: () => Promise<void>;
   /** A discard is in progress. */
   discarding: boolean;
+  /** The selection the user left out of the next message (its key): a new selection comes back in. */
+  selectionOff?: string;
+  /** Leaves the current selection out of the next message (or takes it back in). */
+  toggleSelection: () => void;
 }
 
 let turn: AbortController | undefined;
@@ -219,15 +232,25 @@ export const useAgent = create<AgentState>((set, get) => ({
 
   send: async (prompt) => {
     const text = prompt.trim();
-    const { snapshot, snapshotName } = useExplorer.getState();
-    if (!text || !snapshot || get().running) return;
+    const first = useExplorer.getState().snapshot;
+    if (!text || !first || get().running) return;
     // another project: another conversation
-    if (get().project !== snapshot.rootDir) set({ ...EMPTY_CONVERSATION, project: snapshot.rootDir });
-    // the diagram follows the edits in the working tree only (a branch or a comparison is read from commits)
+    if (get().project !== first.rootDir) set({ ...EMPTY_CONVERSATION, project: first.rootDir });
+    // Claude edits the working tree: a branch or a comparison on screen can't show its edits, so the
+    // working tree opens first (its cached snapshot at once) and the diagram follows from there
+    if (isComparison(first) || first.commit) {
+      set((s) => ({ items: [...s.items, { kind: "note", text: "Opened the working tree: Claude edits it, and the diagram follows its edits there." }] }));
+      await openView(first.rootDir, { kind: "worktree" }, { refresh: false }).catch(() => {});
+    }
+    const { snapshot, snapshotName } = useExplorer.getState();
+    if (!snapshot) return;
     const follow = !isComparison(snapshot) && !snapshot.commit;
     turn = new AbortController();
-    const refs = get().refs;
-    set((s) => ({ running: true, refs: [], items: [...s.items, { kind: "user", text, ...(refs.length ? { refs } : {}) }] }));
+    // what's attached, then what's selected on the diagram (unless left out), each once
+    const selection = useExplorer.getState().selection;
+    const selected = get().selectionOff === selectionKey(selection) ? [] : selectionRefs(snapshot, selection, get().refs).slice(0, SELECTION_MAX);
+    const refs = [...get().refs, ...selected];
+    set((s) => ({ running: true, refs: [], selectionOff: undefined, items: [...s.items, { kind: "user", text, ...(refs.length ? { refs } : {}) }] }));
     try {
       await runAgentTurn(
         { path: snapshot.rootDir, prompt: withRefs(text, refs), resume: get().sessionId, ...(follow && snapshotName ? { snapshot: snapshotName, baseline: get().baseline?.id } : {}) },
@@ -274,6 +297,11 @@ export const useAgent = create<AgentState>((set, get) => ({
 
   detach: (id) => set((s) => ({ refs: s.refs.filter((r) => r.id !== id) })),
 
+  toggleSelection: () => {
+    const key = selectionKey(useExplorer.getState().selection);
+    set((s) => ({ selectionOff: s.selectionOff === key ? undefined : key }));
+  },
+
   keep: () => {
     const n = get().changed.length;
     set((s) => ({ baseline: undefined, changed: [], items: [...s.items, { kind: "note", text: `Kept Claude's changes to ${n} ${n === 1 ? "file" : "files"}. The diagram compares with the project as it is now from the next message on.` }] }));
@@ -317,4 +345,11 @@ async function clearChanges() {
   } catch {
     /* the next refresh or open replaces it anyway */
   }
+}
+
+/** A mention in the panel clicked: the element on the diagram (added if it isn't), selected and centred. */
+export function showOnDiagram(id: string) {
+  const st = useExplorer.getState();
+  if (!st.snapshot?.nodes[id] && !id.startsWith("dir:")) return;
+  st.addNodes([id], { select: id, focus: id });
 }

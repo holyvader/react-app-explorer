@@ -272,6 +272,31 @@ describe("following edits", () => {
     expect(events.find((e) => e.type === "baseline")).toMatchObject({ id: first.id });
   });
 
+  test("no snapshot named (a branch was on screen): the project's newest working-tree snapshot is followed", async () => {
+    const out = join(dir, ".snaps2");
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, "wt.json"), JSON.stringify({ schemaVersion: 3, createdAt: "2026-01-02T00:00:00.000Z", rootDir: dir, stats: { files: 0, durationMs: 1, phases: {}, cacheHits: 0, types: false }, nodes: {}, edges: [] }));
+    writeFileSync(join(out, "index.json"), JSON.stringify([{ file: "wt.json", createdAt: "2026-01-02T00:00:00.000Z", rootDir: dir, kind: "worktree" }]));
+    const asked: string[] = [];
+    await runAgent({ path: dir, prompt: "go" }, () => {}, {
+      watch: false,
+      follow,
+      snapshotsDir: out,
+      refresh: async (file, types) => {
+        asked.push(file);
+        return { file, ms: 1, typed: types, nodeCount: 0 };
+      },
+      query: fakeQuery(async function* (o) {
+        yield init;
+        const hook = o.hooks!.PostToolUse![0]!.hooks[0]!;
+        await hook({ hook_event_name: "PostToolUse", tool_name: "Write", tool_input: { file_path: join(dir, "new.tsx") } } as never, "t", { signal: new AbortController().signal });
+        await Bun.sleep(60);
+        yield result;
+      }),
+    });
+    expect(asked[0]).toBe("wt.json");
+  });
+
   test("a long run of edits still refreshes (max wait); none without edits", async () => {
     const calls: { snapshot: string; types: boolean }[] = [];
     const events: AgentEvent[] = [];
