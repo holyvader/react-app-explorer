@@ -41,6 +41,9 @@ export interface DiagramState {
 
 const HISTORY_LIMIT = 100;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+let appearTimer: ReturnType<typeof setTimeout> | undefined;
+/** How long an element a Claude edit adds takes to fade in (canvas.css `rae-appear`). */
+export const APPEAR_MS = 500;
 /** The details sidebar's default width (px). */
 export const SIDEBAR_WIDTH = 440;
 /** The file tree panel on the left. */
@@ -148,6 +151,8 @@ interface ExplorerState {
   pending?: PendingExpansion;
   focusId?: string;
   fitIds?: string[];
+  /** Elements a Claude edit just brought onto the diagram: they fade in (canvas.css `.rae-appear`), then this clears. */
+  appearing: string[];
 
   /** What is drawn, and where (container-relative positions, containers first). */
   graph: DrawnGraph;
@@ -325,6 +330,7 @@ export const useExplorer = create<ExplorerState>((set, get) => {
   return {
     visible: [],
     selection: [],
+    appearing: [],
     menu: null,
     past: [],
     future: [],
@@ -429,6 +435,12 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       const selectedId = s.selectedId && isKnown(snapshot, s.selectedId) ? s.selectedId : selection.at(-1);
       // the drawn graph is derived again (changed props, relations), its elements keep their places
       const visible = [...kept, ...added];
+      // what this edit brought onto the diagram fades in (with the ones still fading from the last)
+      if (added.length) {
+        set({ appearing: [...new Set([...get().appearing, ...added])] });
+        clearTimeout(appearTimer);
+        appearTimer = setTimeout(() => set({ appearing: [] }), APPEAR_MS + 200);
+      }
       // the view glides to what this edit touched (only as far as needed: it stays when that's in view)
       const touched = visible.filter((id) => !isFolder(id) && changed.has(snapshot.nodes[id]?.filePath ?? ""));
       redraw({ snapshot, index, visible, selection, selectedId, ...(touched.length && !s.focusId ? { fitIds: touched } : {}) }, added[0] ?? null);

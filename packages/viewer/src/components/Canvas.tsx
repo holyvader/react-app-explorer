@@ -230,8 +230,10 @@ export function Canvas() {
   // Zoomed far out, frames are blocks: what's inside is hidden (React Flow keeps the nodes and their
   // measurements), the frame says how many it holds.
   const collapse = useMemo(() => collapseFrames(placed, collapseLevelOf(lod, placed.length)), [placed, lod]);
-  const selectedNodes = useCanvasNodes({ snapshot, index, placed, filter, showDiff, collapse, selection, related, bigFile, review });
-  const edges = useCanvasEdges({ graph, placed, showDiff, collapse, related, lod });
+  const appearingIds = useExplorer((s) => s.appearing);
+  const appearing = useMemo(() => new Set(appearingIds), [appearingIds]);
+  const selectedNodes = useCanvasNodes({ snapshot, index, placed, filter, showDiff, collapse, selection, related, bigFile, review, appearing });
+  const edges = useCanvasEdges({ graph, placed, showDiff, collapse, related, lod, appearing });
   // which flowing relations: recounted once the edges are drawn
   useEffect(() => {
     const raf = requestAnimationFrame(updateAnimate);

@@ -772,3 +772,23 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
 }
 /* far out a border is a fraction of a pixel: blocks read by their fill */
 .rae-canvas[data-lod="far"] .rae-frame[data-collapsed] { background: var(--chakra-colors-bg-emphasized); }
+
+/* An element a Claude edit just added (store.appearing): it fades in where it lands, its relations
+   just after it. APPEAR_MS (store.ts) is this duration. */
+@keyframes rae-appear-in {
+  from { opacity: 0; transform: scale(0.96); }
+}
+@keyframes rae-appear-fade {
+  from { opacity: 0; }
+}
+.react-flow__node.rae-appear > :is(.rae-card, .rae-frame) {
+  animation: rae-appear-in 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-origin: center;
+}
+.react-flow__edge.rae-appear {
+  animation: rae-appear-fade 400ms ease-out 150ms both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .react-flow__node.rae-appear > :is(.rae-card, .rae-frame),
+  .react-flow__edge.rae-appear { animation: none; }
+}

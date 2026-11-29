@@ -76,9 +76,11 @@ export interface CanvasNodesInput {
   review: Map<string, ReviewThread[]>;
   /** Settings → Code health: files past these limits wear a red badge. */
   bigFile: { lines: number; functions: number };
+  /** Elements fading in (a Claude edit just added them). */
+  appearing: ReadonlySet<string>;
 }
 
-export function useCanvasNodes({ snapshot, index, placed, filter, showDiff, collapse, selection, related, bigFile, review }: CanvasNodesInput): ElementFlowNode[] {
+export function useCanvasNodes({ snapshot, index, placed, filter, showDiff, collapse, selection, related, bigFile, review, appearing }: CanvasNodesInput): ElementFlowNode[] {
   // Scanned elements (files + declarations) under each folder, for folder headers.
   const scannedUnder = useMemo(() => {
     const counts = new Map<string, number>();
@@ -222,5 +224,11 @@ export function useCanvasNodes({ snapshot, index, placed, filter, showDiff, coll
           : n,
     );
   }, [shownNodes, selection, related, collapse]);
-  return selectedNodes;
+
+  // What a Claude edit just added fades in: only those nodes are re-created, and again once it's done
+  const appearingNodes = useMemo(
+    () => (appearing.size ? selectedNodes.map((n) => (appearing.has(n.id) ? ({ ...n, className: n.className ? `${n.className} rae-appear` : "rae-appear" } as ElementFlowNode) : n)) : selectedNodes),
+    [selectedNodes, appearing],
+  );
+  return appearingNodes;
 }

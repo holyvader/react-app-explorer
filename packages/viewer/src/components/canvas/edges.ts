@@ -55,7 +55,7 @@ function edgeLook(e: GraphEdge): { className: string; color: string } {
 /** Room (px) between relations drawn side by side between the same two nodes. */
 const EDGE_LANE = 10;
 
-export function useCanvasEdges({ graph, placed, showDiff, collapse, related, lod }: { graph: DrawnGraph; placed: PlacedElement[]; showDiff: boolean; collapse: Collapse; related: Related; lod: Lod }): ConditionFlowEdge[] {
+export function useCanvasEdges({ graph, placed, showDiff, collapse, related, lod, appearing }: { graph: DrawnGraph; placed: PlacedElement[]; showDiff: boolean; collapse: Collapse; related: Related; lod: Lod; appearing: ReadonlySet<string> }): ConditionFlowEdge[] {
   const baseEdges = useMemo<ConditionFlowEdge[]>(() => {
     const drawn = new Set(placed.map((p) => p.element.id));
     // Relations between two rows of one file aren't drawn: inside a file they're noise (the details
@@ -127,5 +127,10 @@ export function useCanvasEdges({ graph, placed, showDiff, collapse, related, lod
     if (mapOnly) return shownEdges.filter(isRelated).map(mark);
     return related.edges.size ? shownEdges.map((e) => (isRelated(e) ? mark(e) : e)) : shownEdges;
   }, [shownEdges, related, mapOnly]);
-  return edges;
+
+  // relations to or from what a Claude edit just added fade in with it
+  return useMemo(
+    () => (appearing.size ? edges.map((e) => (appearing.has(e.source) || appearing.has(e.target) ? { ...e, className: `${e.className ?? ""} rae-appear` } : e)) : edges),
+    [edges, appearing],
+  );
 }

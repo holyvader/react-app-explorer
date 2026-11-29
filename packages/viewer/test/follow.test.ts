@@ -41,6 +41,8 @@ describe("followSnapshot (the diagram while Claude edits)", () => {
     expect(s.past.length).toBe(1); // only the addNodes step: following isn't an undo step
     // the view goes to what the edit touched: the new element and the changed file on the diagram
     expect(s.fitIds).toEqual(["src/App.tsx", "src/Hello.tsx"]);
+    // what the edit brought onto the diagram fades in; what was already there doesn't
+    expect(s.appearing).toEqual(["src/Hello.tsx"]);
   });
 
   test("an edit to nothing on the diagram doesn't move the view", () => {
