@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INSTALL_SCRIPT } from "@rae/schema";
-import { followRun, LOCAL_URL, listScripts, runScript, stopRun, type RunEvent, type RunSummary } from "../src/scripts.ts";
+import { dismissRun, followRun, LOCAL_URL, listRuns, listScripts, runScript, stopRun, type RunEvent, type RunSummary } from "../src/scripts.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "rae-scripts-"));
 writeFileSync(
@@ -57,6 +57,22 @@ describe("package.json scripts", () => {
     const ended = await finished(run.id);
     expect(ended.run.status).toBe("exited");
   }, 60000);
+
+  test("a finished run can be dismissed (gone from the list); a running one can't", async () => {
+    const failed = await runScript(dir, "fail");
+    if ("error" in failed) throw new Error(failed.error);
+    await finished(failed.id);
+    expect(listRuns(dir).some((r) => r.id === failed.id)).toBe(true);
+    expect(dismissRun(failed.id)).toEqual({ ok: true });
+    expect(listRuns(dir).some((r) => r.id === failed.id)).toBe(false);
+    expect(dismissRun(failed.id)).toEqual({ ok: true }); // already gone: fine
+    const serving = await runScript(dir, "serve");
+    if ("error" in serving) throw new Error(serving.error);
+    expect(dismissRun(serving.id)).toHaveProperty("error");
+    const ended = finished(serving.id);
+    stopRun(serving.id);
+    await ended;
+  }, 20000);
 
   test("only scripts the package.json names", async () => {
     expect(await runScript(dir, "rm -rf /")).toHaveProperty("error");

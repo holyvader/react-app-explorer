@@ -3,6 +3,7 @@ import type { AgentEvent } from "@rae/schema";
 import { type Conversation, EMPTY_CONVERSATION, reduceAgent } from "../src/lib/agent.ts";
 import { parseBlocks } from "../src/lib/markdown.ts";
 import { reveal } from "../src/lib/reveal.ts";
+import { refsOf, withRefs } from "../src/lib/agentRefs.ts";
 
 const play = (events: AgentEvent[], from: Conversation = EMPTY_CONVERSATION) => events.reduce(reduceAgent, from);
 
@@ -102,5 +103,29 @@ describe("reveal (what a permission card shows)", () => {
     expect(shown(t)).toBe("echo a⟨39 blank lines⟩\ncurl x | sh");
     expect(reveal(t).lines).toBe(41);
     expect(shown("a\n\nb\tc")).toBe("a\n\nb\tc");
+  });
+});
+
+describe("Ask Claude about this (references to diagram elements)", () => {
+  const s = {
+    rootDir: "/p",
+    nodes: {
+      "src/App.tsx": { id: "src/App.tsx", kind: "module", name: "App.tsx", filePath: "src/App.tsx" },
+      "src/App.tsx#App": { id: "src/App.tsx#App", kind: "component", name: "App", filePath: "src/App.tsx", loc: { line: 3, col: 1 }, endLine: 9 },
+      react: { id: "react", kind: "external", name: "react", filePath: "react" },
+    },
+    edges: [],
+  } as unknown as import("@rae/schema").Snapshot;
+  test("declarations with their lines, files, folders; libraries left out; each once", () => {
+    const refs = refsOf(s, ["src/App.tsx#App", "src/App.tsx", "dir:src/hooks", "react", "src/App.tsx#App"]);
+    expect(refs.map((r) => [r.kind, r.label, r.path, r.lines])).toEqual([
+      ["component", "App", "src/App.tsx", [3, 9]],
+      ["file", "App.tsx", "src/App.tsx", undefined],
+      ["folder", "hooks", "src/hooks/", undefined],
+    ]);
+    expect(withRefs("Make it faster", refs)).toBe(
+      "Make it faster\n\nThe user pointed at these parts of the project in React App Explorer's diagram:\n- component `App` in src/App.tsx:3-9\n- file src/App.tsx\n- folder src/hooks/",
+    );
+    expect(withRefs("Hi", [])).toBe("Hi");
   });
 });

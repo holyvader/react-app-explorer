@@ -2,6 +2,7 @@ import type { Edge, EdgeKind, Snapshot } from "@rae/schema";
 import type { MenuEntry } from "@rae/design-system";
 import type { ReactNode } from "react";
 import {
+  IconAgent,
   IconArrowDown,
   IconArrowUp,
   IconChevronsDown,
@@ -33,6 +34,7 @@ import { canOpenEditor, editorUrl, openInEditor } from "../lib/editor.ts";
 import { KIND_META } from "../lib/kinds.tsx";
 import { displayName } from "../lib/displayName.ts";
 import { relationFilterOf, useExplorer } from "../store.ts";
+import { useAgent } from "../lib/agent.ts";
 
 /** Each relation, read both ways: what the node points at, and what points at it. */
 const RELATIONS: { kinds: EdgeKind[]; out: string; in: string }[] = [
@@ -50,6 +52,12 @@ const RELATIONS: { kinds: EdgeKind[]; out: string; in: string }[] = [
   { kinds: ["routeFile"], out: "Route files", in: "Route" },
   { kinds: ["routeChild"], out: "Nested routes", in: "Parent route" },
 ];
+
+/** "Ask Claude about this": the element (or the whole selection it's part of) attached to the next message. */
+function askClaude(id: string, selection: string[]): MenuEntry {
+  const ids = selection.length > 1 && selection.includes(id) ? selection : [id];
+  return { type: "item", value: "ask-claude", label: ids.length > 1 ? `Ask Claude about ${ids.length} selected` : "Ask Claude about this", icon: <IconAgent size={I} />, onSelect: () => useAgent.getState().attach(ids) };
+}
 
 /** Items listed per submenu before "Show all" is the way to get the rest. */
 const MAX_ITEMS = 60;
@@ -110,6 +118,7 @@ export function nodeMenuEntries(id: string): MenuEntry[] {
     return [
       { type: "item", value: "select", label: "Select", icon: <IconSelect size={I} />, onSelect: () => st.selectMany([id]) },
       { type: "item", value: "center", label: "Center on canvas", icon: <IconFocus size={I} />, onSelect: () => addNodes([], { focus: id }) },
+      askClaude(id, st.selection),
       { type: "separator" },
       {
         type: "item",
@@ -160,6 +169,7 @@ export function nodeMenuEntries(id: string): MenuEntry[] {
     });
   }
   entries.push({ type: "item", value: "center", label: "Center on canvas", icon: <IconFocus size={I} />, onSelect: () => addNodes([id], { focus: id }) });
+  if (node.kind !== "external") entries.push(askClaude(id, st.selection));
 
   // Expand actions that would add nothing (no parents/children, or all drawn) are disabled.
   const drawnNow = new Set(st.graph.elements.map((e) => e.id));

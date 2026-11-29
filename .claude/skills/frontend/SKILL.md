@@ -25,6 +25,11 @@ src/components/agent/   the Claude panel (AgentPanel: docked right like Settings
                         the usual overlay / Changes / What it affects / code diffs ("Before Claude" → "Now").
                         Use `isComparison(snapshot)` (lib/diff.ts), not `!!snapshot.diff`, wherever "is this a
                         compare view" matters (Compare button, Refresh, saved diagram key, views).
+                        "Ask Claude about this" (node menu, folders too; the whole selection when it's part of it)
+                        attaches `AgentRef`s (lib/agentRefs.ts: kind, name, path, lines) as chips; `withRefs` puts
+                        them under the message Claude gets. Keep (comparison starts over) / Discard (POST
+                        /api/agent/discard: the server puts back what changed since the baseline commit, inside the
+                        project, then the project is read again) show after a turn that changed files.
 src/components/picker/  adding: ExplorationPicker (the tree picker: Space, ⌘K, a right-click on empty space), ElementTree
 src/store.ts            zustand store (single source of UI state)
 src/graph/              pure graph logic (drawn graph, relations, square layout by relations, placement engine, library filter), no React; tests in test/

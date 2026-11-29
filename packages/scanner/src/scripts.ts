@@ -189,6 +189,17 @@ async function startRun(dir: string, script: string): Promise<RunSummary | { err
   return summary;
 }
 
+/** Forgets a finished run (its chip and output go): a running one is refused (stop it first). */
+export function dismissRun(id: string): { ok: true } | { error: string } {
+  const run = runs.get(id);
+  if (!run) return { ok: true }; // already gone: nothing to do
+  if (run.summary.status === "running") return { error: "It's still running: stop it first" };
+  for (const l of run.listeners) l({ type: "exit", run: run.summary });
+  run.listeners.clear();
+  runs.delete(id);
+  return { ok: true };
+}
+
 /** Stops a run: its whole process group, gently, then for good after 3 s. */
 export function stopRun(id: string): RunSummary | { error: string } {
   const run = runs.get(id);

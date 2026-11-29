@@ -13,12 +13,13 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { gitFetch, gitOverview, gitPath, gitPull, gitRequests, gitReviewThreads, gitSource, gitTools, isRequestUrl, parseDiffRequest, refreshTools } from "@rae/scanner/git";
 import { installedEditors } from "@rae/scanner/editors";
-import { followRun, listRuns, listScripts, runScript, stopAllRuns, stopRun, type RunEvent } from "@rae/scanner/scripts";
+import { dismissRun, followRun, listRuns, listScripts, runScript, stopAllRuns, stopRun, type RunEvent } from "@rae/scanner/scripts";
 import { runScanJob, type ScanEvent } from "@rae/scanner/job";
 import { upgradeIndex } from "@rae/scanner/snapshot-index";
 import { isBranchName } from "@rae/scanner/git";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent, type AgentEvent } from "@rae/scanner/agent";
 import { refreshSnapshot } from "@rae/scanner/refresh";
+import { discardChanges, getBaseline } from "@rae/scanner/session-diff";
 
 const { values } = parseArgs({
   options: {
@@ -291,7 +292,7 @@ async function api(req: Request, url: URL): Promise<Response> {
     const info = listScripts(resolve(q));
     return json({ ...info, runs: "error" in info ? [] : listRuns(info.dir) }, "error" in info ? 404 : 200);
   }
-  if (path === "/api/scripts/run" || path === "/api/scripts/stop") {
+  if (path === "/api/scripts/run" || path === "/api/scripts/stop" || path === "/api/scripts/dismiss") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
     let body: { path?: unknown; script?: unknown; id?: unknown };
@@ -299,6 +300,10 @@ async function api(req: Request, url: URL): Promise<Response> {
       body = await req.json();
     } catch {
       return json({ error: "Invalid JSON body" }, 400);
+    }
+    if (path === "/api/scripts/dismiss") {
+      const d = typeof body.id === "string" ? dismissRun(body.id) : { error: "id is required" };
+      return json(d, "error" in d ? 400 : 200);
     }
     const r =
       path === "/api/scripts/run"
@@ -388,6 +393,24 @@ async function api(req: Request, url: URL): Promise<Response> {
       },
     });
     return new Response(stream, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
+  }
+  // Discard: the files Claude changed in a conversation put back as they were (its baseline, in this server's memory)
+  if (path === "/api/agent/discard") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown; baseline?: unknown };
+    if (typeof body.path !== "string" || typeof body.baseline !== "string") return json({ error: "path and baseline are required" }, 400);
+    if (agentRunning()) return json({ error: "Claude is still working: stop it first" }, 409);
+    if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
+    const baseline = getBaseline(body.baseline, resolve(body.path));
+    if (!baseline) return json({ error: "That conversation's starting point is gone (the app restarted): nothing to discard against" }, 404);
+    try {
+      const restored = await discardChanges(baseline);
+      log(`agent: discarded ${restored.length} file(s) in ${baseline.dir}`);
+      return json({ restored });
+    } catch (e) {
+      return json({ error: (e as Error).message }, 400);
+    }
   }
   if (path === "/api/agent/permission" || path === "/api/agent/stop") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);

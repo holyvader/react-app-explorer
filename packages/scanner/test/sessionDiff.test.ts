@@ -94,3 +94,53 @@ describe("what isn't Claude's change", () => {
     expect(d.files.map((f) => f.path)).toEqual(["src/New.tsx"]);
   });
 });
+
+describe("discardChanges", () => {
+  test("puts back what changed since the baseline, inside the project only", async () => {
+    // the project is a folder inside a bigger repository
+    const repo = join(root, "mono");
+    mkdirSync(join(repo, "other"), { recursive: true });
+    put(repo, "other/keep.ts", "export const a = 1;\n");
+    const { dir: proj } = await (async () => {
+      const dir = join(repo, "web");
+      mkdirSync(join(dir, "src"), { recursive: true });
+      put(dir, "package.json", "{}");
+      put(dir, "src/App.tsx", component("App"));
+      put(dir, "src/Old.tsx", component("Old"));
+      writeFileSync(join(dir, "src/logo.bin"), Buffer.from([0, 255, 1, 254, 10, 13, 0]));
+      sh(repo, "init", "-q");
+      sh(repo, "add", "-A");
+      sh(repo, "commit", "-qm", "init");
+      return { dir };
+    })();
+    const out = join(proj, ".snapshots");
+    const file = writeSnapshot(await scan(proj, { types: false, cache: false }), out);
+    const b = await createBaseline(proj, file);
+
+    // Claude's changes, and one outside the project
+    put(proj, "src/App.tsx", component("App", "<main>changed</main>"));
+    mkdirSync(join(proj, "src/widgets/deep"), { recursive: true });
+    put(proj, "src/widgets/deep/New.tsx", component("New"));
+    rmSync(join(proj, "src/Old.tsx"));
+    writeFileSync(join(proj, "src/logo.bin"), Buffer.from([1, 2, 3]));
+    put(repo, "other/keep.ts", "export const a = 2;\n");
+
+    const { discardChanges } = await import("../src/sessionDiff.ts");
+    const restored = await discardChanges(b);
+    expect(restored.sort()).toEqual(["src/App.tsx", "src/Old.tsx", "src/logo.bin", "src/widgets/deep/New.tsx"]);
+    const { existsSync, readFileSync } = await import("node:fs");
+    expect(readFileSync(join(proj, "src/App.tsx"), "utf8")).toBe(component("App"));
+    expect(readFileSync(join(proj, "src/Old.tsx"), "utf8")).toBe(component("Old"));
+    expect([...readFileSync(join(proj, "src/logo.bin"))]).toEqual([0, 255, 1, 254, 10, 13, 0]);
+    expect(existsSync(join(proj, "src/widgets"))).toBe(false); // the folders Claude made go too
+    expect(readFileSync(join(repo, "other/keep.ts"), "utf8")).toBe("export const a = 2;\n"); // outside the project: untouched
+    expect(sh(repo, "status", "--porcelain")).toBe(" M other/keep.ts\n?? web/.snapshots/\n");
+  });
+
+  test("outside git there is nothing to discard against", async () => {
+    const { dir, file } = await project("plain-discard", false);
+    const b = await createBaseline(dir, file);
+    const { discardChanges } = await import("../src/sessionDiff.ts");
+    expect(discardChanges(b)).rejects.toThrow("needs a git repository");
+  });
+});

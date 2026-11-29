@@ -85,6 +85,10 @@ description: Build, run or change the desktop app (Electron, packages/desktop) a
   baseline (the open snapshot + the working tree as a commit written through a temporary index, `.explorer/`
   left out: no ref, the checkout untouched), sent back as `baseline` by later turns (kept in the server's
   memory, 8 at most); every refresh event carries `diff` (with `session`), computed in the agent's process.
+  Discard (`discardChanges`) diffs the baseline commit against a fresh worktree commit and writes the
+  baseline's blobs back (bytes, binary-safe), removes what Claude added (and the folders left empty), only
+  inside the project folder; refused while Claude works or a project is opening.
+- Scripts list a built-in `(install)` first (`INSTALL_SCRIPT` in @rae/schema): `<package manager> install`.
 - **Diagnosing a user's machine:** the app's server logs to `~/Library/Logs/dev.rae.explorer/server.log`
   (the previous run is kept as `.1`). It records startup facts (macOS version, CPU, temp folder, the
   TypeScript binary and its lib files) and every scan step. Ask for this file first.

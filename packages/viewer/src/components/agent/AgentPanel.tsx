@@ -1,6 +1,7 @@
 import { ActionIconButton, Box, Button, EmptyState, Flex, Panel, PanelBar, Spinner, Text, Textarea, textPx } from "@rae/design-system";
 import { IconAgent, IconArrowUp, IconCheck, IconClose, IconFile, IconNewChat, IconPermission, IconRescan, IconScripts, IconSearch, IconStop, IconWarning } from "@rae/design-system/icons";
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { AgentRef } from "../../lib/agentRefs.ts";
 import { type AgentItem, useAgent } from "../../lib/agent.ts";
 import { isComparison } from "../../lib/diff.ts";
 import { reveal } from "../../lib/reveal.ts";
@@ -191,7 +192,20 @@ function Item({ item, answer }: { item: AgentItem; answer?: "waiting" | "allowed
       return (
         <Box alignSelf="flex-end" maxW="88%" bg="bg.muted" rounded="l3" px="3" py="2" whiteSpace="pre-wrap" css={{ overflowWrap: "anywhere" }}>
           {item.text}
+          {item.refs && (
+            <Flex gap="1" wrap="wrap" mt="1.5">
+              {item.refs.map((r) => (
+                <RefChip key={r.id} r={r} />
+              ))}
+            </Flex>
+          )}
         </Box>
+      );
+    case "note":
+      return (
+        <Text fontSize={textPx(11.5)} color="fg.subtle" borderTopWidth="1px" borderColor="border.muted" pt="2">
+          {item.text}
+        </Text>
       );
     case "text":
       return <Markdown text={item.text} />;
@@ -335,13 +349,82 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
   );
 }
 
+/** An element of the diagram attached to a message: its name, and where (hover: file and lines). */
+function RefChip({ r, onRemove }: { r: AgentRef; onRemove?: () => void }) {
+  const where = r.lines ? `${r.path}:${r.lines[0]}${r.lines[1] !== r.lines[0] ? `-${r.lines[1]}` : ""}` : r.path;
+  return (
+    <Flex as="span" align="center" gap="1" maxW="100%" h="22px" pl="2" pr={onRemove ? "0.5" : "2"} rounded="l1" bg="bg.subtle" borderWidth="1px" borderColor="border.muted" fontSize={textPx(11.5)} title={`${r.kind}: ${where}`}>
+      <Text as="span" fontFamily="mono" truncate minW="0">
+        {r.label}
+      </Text>
+      {onRemove && <ActionIconButton label={`Don't attach ${r.label}`} icon={<IconClose />} size="2xs" minW="18px" h="18px" color="fg.subtle" onClick={onRemove} />}
+    </Flex>
+  );
+}
+
+/** After a turn that changed files: keep them (the comparison starts over), or put them back as they were. */
+function ChangesBar() {
+  const changed = useAgent((s) => s.changed.length);
+  const running = useAgent((s) => s.running);
+  const baseline = useAgent((s) => s.baseline);
+  const discarding = useAgent((s) => s.discarding);
+  const { keep, discard } = useAgent.getState();
+  const [confirming, setConfirming] = useState(false);
+  if (!changed || running) return null;
+  const time = baseline ? new Date(baseline.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  const canDiscard = !!baseline?.sha;
+  if (confirming)
+    return (
+      <Box mb="2.5" px="3" py="2.5" rounded="l3" borderWidth="1px" borderColor="diff.removed.solid" bg="diff.removed.subtle">
+        <Text mb="2">
+          Put every file Claude changed back as it was at {time}? Edits you made to those files since then are lost too.
+        </Text>
+        <Flex gap="2" justify="flex-end">
+          <Button size="xs" variant="outline" onClick={() => setConfirming(false)}>
+            Cancel
+          </Button>
+          <Button
+            size="xs"
+            colorPalette="red"
+            loading={discarding}
+            onClick={() => {
+              void discard().finally(() => setConfirming(false));
+            }}
+          >
+            Discard changes
+          </Button>
+        </Flex>
+      </Box>
+    );
+  return (
+    <Flex align="center" gap="2" mb="2.5" fontSize={textPx(12)} color="fg.muted">
+      <Text flex="1" minW="0" truncate>
+        Claude changed {changed} {changed === 1 ? "file" : "files"}
+      </Text>
+      <Button size="2xs" variant="outline" onClick={keep} title="The changes stay; from the next message on, the diagram compares with the project as it is then">
+        Keep
+      </Button>
+      <Button size="2xs" variant="outline" color="diff.removed.fg" disabled={!canDiscard} title={canDiscard ? `Put the files back as they were at ${time}` : "Discarding needs a git repository (or the app restarted since this conversation started)"} onClick={() => setConfirming(true)}>
+        Discard…
+      </Button>
+    </Flex>
+  );
+}
+
 /** The message box: Enter sends, Shift+Enter a new line; Stop while Claude works. */
 function Composer() {
   const running = useAgent((s) => s.running);
   const followError = useAgent((s) => s.followError);
   const follows = useExplorer((s) => !!s.snapshot && !isComparison(s.snapshot) && !s.snapshot.commit);
-  const { send, stop } = useAgent.getState();
+  const refs = useAgent((s) => s.refs);
+  const focusToken = useAgent((s) => s.focusToken);
+  const { send, stop, detach } = useAgent.getState();
   const [text, setText] = useState("");
+  const box = useRef<HTMLTextAreaElement>(null);
+  // something was attached from the diagram: the box takes the focus, ready for the question
+  useEffect(() => {
+    if (focusToken) box.current?.focus();
+  }, [focusToken]);
   const submit = () => {
     if (!text.trim() || running) return;
     void send(text);
@@ -349,13 +432,22 @@ function Composer() {
   };
   return (
     <Box flexShrink={0} borderTopWidth="1px" borderColor="border.muted" px="3" pt="2.5" pb="3">
+      <ChangesBar />
       {(followError || !follows) && (
         <Text fontSize={textPx(11)} color="fg.subtle" mb="2">
           {followError ? `The diagram couldn't follow the last edits: ${followError}` : "The diagram follows Claude's edits in the working tree; open it to watch them land."}
         </Text>
       )}
+      {refs.length > 0 && (
+        <Flex gap="1" wrap="wrap" mb="2" aria-label="Attached from the diagram">
+          {refs.map((r) => (
+            <RefChip key={r.id} r={r} onRemove={() => detach(r.id)} />
+          ))}
+        </Flex>
+      )}
       <Box position="relative">
         <Textarea
+          ref={box}
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
@@ -364,7 +456,7 @@ function Composer() {
               submit();
             }
           }}
-          placeholder={running ? "Claude is working…" : "Ask Claude to change the project"}
+          placeholder={running ? "Claude is working…" : refs.length ? "What should Claude do with these?" : "Ask Claude to change the project"}
           aria-label="Message to Claude"
           rows={3}
           resize="none"

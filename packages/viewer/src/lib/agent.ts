@@ -4,6 +4,8 @@ import { useExplorer } from "../store.ts";
 import { fetchSnapshot, readNdjson } from "./api.ts";
 import { applyDiff, isComparison } from "./diff.ts";
 import { readSetting, writeSetting } from "./settings.ts";
+import { type AgentRef, refsOf, withRefs } from "./agentRefs.ts";
+import { read } from "./projects.ts";
 
 /**
  * Claude Code on the open project (both servers' /api/agent, scanner/src/agent.ts): a turn streams
@@ -85,7 +87,9 @@ export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Prom
 
 /** One entry of the conversation, in order. */
 export type AgentItem =
-  | { kind: "user"; text: string }
+  | { kind: "user"; text: string; refs?: AgentRef[] }
+  /** Something the app did (Keep, Discard), said in the conversation. */
+  | { kind: "note"; text: string }
   /** Claude's text (whole: streamed text is `draft` until it is). */
   | { kind: "text"; text: string }
   | { kind: "tool"; id: string; name: string; summary: string; status: "running" | "done" | "failed" }
@@ -174,6 +178,19 @@ interface AgentState extends Conversation {
   answer: (id: string, allow: boolean) => Promise<void>;
   /** A new conversation (not while a turn runs). */
   reset: () => void;
+  /** Diagram elements attached to the next message ("Ask Claude about this"). */
+  refs: AgentRef[];
+  /** Bumped when the message box should take the focus (something was attached). */
+  focusToken: number;
+  /** Attaches elements to the next message and opens the panel on it. */
+  attach: (ids: string[]) => void;
+  detach: (id: string) => void;
+  /** Keep Claude's changes: they stay, and the next turn compares with the project as it is then. */
+  keep: () => void;
+  /** Discard Claude's changes: the files put back as they were when the conversation started. */
+  discard: () => Promise<void>;
+  /** A discard is in progress. */
+  discarding: boolean;
 }
 
 let turn: AbortController | undefined;
@@ -182,6 +199,9 @@ export const useAgent = create<AgentState>((set, get) => ({
   ...EMPTY_CONVERSATION,
   open: readSetting(OPEN_KEY, false),
   running: false,
+  refs: [],
+  focusToken: 0,
+  discarding: false,
 
   setOpen: (open) => {
     writeSetting(OPEN_KEY, open || undefined);
@@ -206,10 +226,11 @@ export const useAgent = create<AgentState>((set, get) => ({
     // the diagram follows the edits in the working tree only (a branch or a comparison is read from commits)
     const follow = !isComparison(snapshot) && !snapshot.commit;
     turn = new AbortController();
-    set((s) => ({ running: true, items: [...s.items, { kind: "user", text }] }));
+    const refs = get().refs;
+    set((s) => ({ running: true, refs: [], items: [...s.items, { kind: "user", text, ...(refs.length ? { refs } : {}) }] }));
     try {
       await runAgentTurn(
-        { path: snapshot.rootDir, prompt: text, resume: get().sessionId, ...(follow && snapshotName ? { snapshot: snapshotName, baseline: get().baseline?.id } : {}) },
+        { path: snapshot.rootDir, prompt: withRefs(text, refs), resume: get().sessionId, ...(follow && snapshotName ? { snapshot: snapshotName, baseline: get().baseline?.id } : {}) },
         (e) => {
           if (e.type === "refresh") void followRefresh(e);
           set((s) => reduceAgent(s, e));
@@ -241,9 +262,48 @@ export const useAgent = create<AgentState>((set, get) => ({
     }
   },
 
+  attach: (ids) => {
+    const { snapshot } = useExplorer.getState();
+    if (!snapshot) return;
+    const have = new Set(get().refs.map((r) => r.id));
+    const add = refsOf(snapshot, ids).filter((r) => !have.has(r.id));
+    set((s) => ({ refs: [...s.refs, ...add], focusToken: s.focusToken + 1 }));
+    if (!get().open) get().setOpen(true);
+    if (!add.length && !get().refs.length) useExplorer.getState().notify("Claude can't open that (a library, or a deleted file)");
+  },
+
+  detach: (id) => set((s) => ({ refs: s.refs.filter((r) => r.id !== id) })),
+
+  keep: () => {
+    const n = get().changed.length;
+    set((s) => ({ baseline: undefined, changed: [], items: [...s.items, { kind: "note", text: `Kept Claude's changes to ${n} ${n === 1 ? "file" : "files"}. The diagram compares with the project as it is now from the next message on.` }] }));
+    void clearChanges();
+  },
+
+  discard: async () => {
+    const { baseline, running } = get();
+    const dir = useExplorer.getState().snapshot?.rootDir;
+    if (!baseline || running || !dir || get().discarding) return;
+    set({ discarding: true });
+    try {
+      const res = await fetch("/api/agent/discard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: dir, baseline: baseline.id }) });
+      const data = (await res.json().catch(() => ({}))) as { restored?: string[]; error?: string };
+      if (!res.ok || !data.restored) throw new Error(data.error ?? `Discard failed (${res.status})`);
+      const n = data.restored.length;
+      const time = new Date(baseline.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      set((s) => ({ changed: [], items: [...s.items, { kind: "note", text: n ? `Discarded Claude's changes: ${n} ${n === 1 ? "file" : "files"} put back as they were at ${time}.` : "Nothing to discard: the files are as they were." }] }));
+      // the files changed on disk: the project read again (quietly), without Claude's changes on it
+      void read(dir, {}, true);
+    } catch (e) {
+      set((s) => reduceAgent(s, { type: "error", message: (e as Error).message }));
+    } finally {
+      set({ discarding: false });
+    }
+  },
+
   reset: () => {
     if (get().running) return;
-    set({ ...EMPTY_CONVERSATION, project: useExplorer.getState().snapshot?.rootDir });
+    set({ ...EMPTY_CONVERSATION, refs: [], project: useExplorer.getState().snapshot?.rootDir });
     void clearChanges();
   },
 }));

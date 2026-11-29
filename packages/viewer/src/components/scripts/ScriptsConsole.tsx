@@ -1,5 +1,5 @@
 import { ActionIconButton, Box, chakra, Flex, Link, Text, textPx } from "@rae/design-system";
-import { IconChevronDown, IconOpen, IconPlay, IconRestart, IconStop } from "@rae/design-system/icons";
+import { IconChevronDown, IconClose, IconOpen, IconPlay, IconRestart, IconStop } from "@rae/design-system/icons";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { firstScript, isInstall, portOf, type RunView, runWords, scriptLabel, useScripts } from "../../lib/scripts.ts";
 import "./scripts.css";
@@ -31,7 +31,7 @@ export function RunMark({ run }: { run?: RunView }) {
 
 export function ScriptsConsole() {
   const { open, info, error, runs, selected } = useScripts();
-  const { run, stop, restart, show, close } = useScripts.getState();
+  const { run, stop, restart, show, close, dismiss } = useScripts.getState();
   const sheet = useRef<HTMLElement>(null);
 
   // Esc closes it (when focus is in it)
@@ -140,7 +140,10 @@ export function ScriptsConsole() {
                 <ActionIconButton size="xs" label={`Stop ${scriptLabel(current)}`} icon={<IconStop />} onClick={() => void stop(current)} />
               </>
             ) : (
-              <ActionIconButton size="xs" label={`${view ? "Run again" : "Run"}: ${scriptLabel(current)}`} icon={view ? <IconRestart /> : <IconPlay />} onClick={() => void run(current)} />
+              <>
+                <ActionIconButton size="xs" label={`${view ? "Run again" : "Run"}: ${scriptLabel(current)}`} icon={view ? <IconRestart /> : <IconPlay />} onClick={() => void run(current)} />
+                {view && <ActionIconButton size="xs" label={`Dismiss this run (its output and status go)`} icon={<IconClose />} onClick={() => void dismiss(current)} />}
+              </>
             ))}
           <ActionIconButton size="xs" label="Close the console (Esc)" icon={<IconChevronDown />} onClick={close} />
         </Flex>

@@ -31,6 +31,8 @@ interface ScriptsState {
   run: (script: string) => Promise<void>;
   stop: (script: string) => Promise<void>;
   restart: (script: string) => Promise<void>;
+  /** Forgets a finished run (failed, done, stopped): its chip and output go, here and on the server. */
+  dismiss: (script: string) => Promise<void>;
   show: (script?: string) => void;
   close: () => void;
 }
@@ -172,6 +174,18 @@ export const useScripts = create<ScriptsState>((set, get) => {
         for (let i = 0; i < 40 && get().runs[script]?.summary.status === "running"; i++) await new Promise((r) => setTimeout(r, 100));
       }
       await get().run(script);
+    },
+
+    dismiss: async (script) => {
+      const run = get().runs[script];
+      if (!run || run.summary.status === "running") return;
+      following.get(run.summary.id)?.abort();
+      set((s) => {
+        const { [script]: _gone, ...rest } = s.runs;
+        return { runs: rest };
+      });
+      // a run that never started (`failed-…`) exists only here
+      if (!run.summary.id.startsWith("failed-")) await fetch("/api/scripts/dismiss", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: run.summary.id }) }).catch(() => {});
     },
 
     show: (script) => set((s) => ({ open: true, selected: script ?? s.selected ?? firstScript(s.info?.scripts) })),

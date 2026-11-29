@@ -1,5 +1,5 @@
-import { Box, chakra, textPx } from "@rae/design-system";
-import { IconScripts } from "@rae/design-system/icons";
+import { ActionIconButton, Box, chakra, Flex, textPx } from "@rae/design-system";
+import { IconClose, IconScripts } from "@rae/design-system/icons";
 import { runWords, scriptLabel, useScripts } from "../../lib/scripts.ts";
 import { RunMark } from "./ScriptsConsole.tsx";
 
@@ -26,11 +26,11 @@ const Chip = chakra("button", {
 
 /**
  * The status bar's Scripts: a button opening the console, then a chip for each script running or
- * failed (click: the console on it). Nothing when the folder has no package.json.
+ * failed (click: the console on it; a failed one's × dismisses it). Nothing when the folder has no package.json.
  */
 export function ScriptsChips() {
   const { info, runs, open, selected } = useScripts();
-  const { show, close } = useScripts.getState();
+  const { show, close, dismiss } = useScripts.getState();
   if (!info) return null;
   const shown = Object.values(runs)
     .filter((r) => r.summary.status === "running" || r.summary.status === "failed")
@@ -41,19 +41,31 @@ export function ScriptsChips() {
       <Chip type="button" aria-expanded={open} bg={open ? "bg.muted" : undefined} color={open ? "fg" : undefined} title="package.json scripts (⌘K, then >)" onClick={() => (open ? close() : show())}>
         <IconScripts size={14} /> Scripts
       </Chip>
-      {shown.map((r) => (
-        <Chip
-          key={r.summary.id}
-          type="button"
-          title={`${scriptLabel(r.summary.script)}: ${runWords(r.summary)}`}
-          color={r.summary.status === "failed" ? "diff.removed.fg" : undefined}
-          bg={open && selected === r.summary.script ? "bg.muted" : undefined}
-          onClick={() => show(r.summary.script)}
-        >
-          <RunMark run={r} />
-          <Box as="span">{scriptLabel(r.summary.script)}</Box>
-        </Chip>
-      ))}
+      {shown.map((r) => {
+        const failed = r.summary.status === "failed";
+        const chip = (
+          <Chip
+            key={r.summary.id}
+            type="button"
+            title={`${scriptLabel(r.summary.script)}: ${runWords(r.summary)}`}
+            color={failed ? "diff.removed.fg" : undefined}
+            bg={open && selected === r.summary.script ? "bg.muted" : undefined}
+            pr={failed ? "1" : undefined}
+            onClick={() => show(r.summary.script)}
+          >
+            <RunMark run={r} />
+            <Box as="span">{scriptLabel(r.summary.script)}</Box>
+          </Chip>
+        );
+        if (!failed) return chip;
+        // a failed run's chip stays until dismissed (the × beside it, not inside the button)
+        return (
+          <Flex key={r.summary.id} align="center" flexShrink={0}>
+            {chip}
+            <ActionIconButton label={`Dismiss ${scriptLabel(r.summary.script)}`} icon={<IconClose />} size="2xs" minW="20px" h="20px" color="diff.removed.fg" onClick={() => void dismiss(r.summary.script)} />
+          </Flex>
+        );
+      })}
     </>
   );
 }

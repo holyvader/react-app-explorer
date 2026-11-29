@@ -5,9 +5,10 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Plugin } from "vite";
 import { installedEditors } from "../scanner/src/editors.ts";
 import { gitFetch, gitOverview, gitPull, isBranchName, gitRequests, gitReviewThreads, gitSource, gitTools, parseDiffRequest, refreshTools } from "../scanner/src/gitApi.ts";
-import { followRun, listRuns, listScripts, runScript, stopRun } from "../scanner/src/scripts.ts";
+import { dismissRun, followRun, listRuns, listScripts, runScript, stopRun } from "../scanner/src/scripts.ts";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent } from "../scanner/src/agent.ts";
 import type { RefreshResult } from "../scanner/src/refresh.ts";
+import { discardChanges, getBaseline } from "../scanner/src/sessionDiff.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
 
 const SOURCE_FILE = /\.(tsx?|jsx?|mjs|cjs|mts|cts)$/;
@@ -58,10 +59,10 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   GET /api/editors          → { editors: ["idea", "vscode"…] | null } (null: the OS couldn't be asked)
  *   GET /api/git?path=…, /api/git/requests?path=… → repo, branches; open pull / merge requests
  *   GET /api/scripts?path=…   → the folder's package.json scripts, its package manager, its runs
- *   POST /api/scripts/run {path, script} / stop {id}; GET /api/scripts/log?id=…&from=… → output (NDJSON)
+ *   POST /api/scripts/run {path, script} / stop {id} / dismiss {id} (a finished run forgotten); GET /api/scripts/log?id=…&from=… → output (NDJSON)
  *   GET /api/agent → AgentStatus; POST /api/agent {path, prompt, resume?, model?, snapshot?} → Claude Code (NDJSON
  *                    AgentEvents; `snapshot` is read again as files change: `bun cli.ts --refresh`)
- *   POST /api/agent/permission {id, allow, message?} / stop {}
+ *   POST /api/agent/permission {id, allow, message?} / stop {} / discard {path, baseline} → { restored }
  * Directory comes from RAE_SNAPSHOTS (absolute, or relative to the repo root).
  * Dev-only and local: it exposes the filesystem to the page, so never deploy this server.
  */
@@ -210,7 +211,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           const info = listScripts(resolve(q));
           return json(res, "error" in info ? 404 : 200, { ...info, runs: "error" in info ? [] : listRuns(info.dir) });
         }
-        if (url.pathname === "/run" || url.pathname === "/stop") {
+        if (url.pathname === "/run" || url.pathname === "/stop" || url.pathname === "/dismiss") {
           if (req.method !== "POST") return json(res, 405, { error: "POST only" });
           if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
           let body: { path?: unknown; script?: unknown; id?: unknown };
@@ -218,6 +219,10 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
             body = JSON.parse(await readBody(req));
           } catch {
             return json(res, 400, { error: "Invalid JSON body" });
+          }
+          if (url.pathname === "/dismiss") {
+            const d = typeof body.id === "string" ? dismissRun(body.id) : { error: "id is required" };
+            return json(res, "error" in d ? 400 : 200, d);
           }
           const r =
             url.pathname === "/run"
@@ -261,6 +266,18 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           return json(res, 400, { error: "Invalid JSON body" });
         }
         if (url.pathname === "/stop") return json(res, 200, { stopped: stopAgent() });
+        if (url.pathname === "/discard") {
+          if (typeof body.path !== "string" || typeof body.baseline !== "string") return json(res, 400, { error: "path and baseline are required" });
+          if (agentRunning()) return json(res, 409, { error: "Claude is still working: stop it first" });
+          if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
+          const baseline = getBaseline(body.baseline, resolve(body.path));
+          if (!baseline) return json(res, 404, { error: "That conversation's starting point is gone (the server restarted): nothing to discard against" });
+          try {
+            return json(res, 200, { restored: await discardChanges(baseline) });
+          } catch (e) {
+            return json(res, 400, { error: (e as Error).message });
+          }
+        }
         if (url.pathname === "/permission") {
           if (typeof body.id !== "string" || typeof body.allow !== "boolean") return json(res, 400, { error: "id and allow are required" });
           return answerPermission(body.id, body.allow, typeof body.message === "string" ? body.message : undefined) ? json(res, 200, { ok: true }) : json(res, 404, { error: "No such question is waiting" });

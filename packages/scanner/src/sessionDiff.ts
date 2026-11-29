@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { Snapshot, SnapshotDiff } from "@rae/schema";
 import { diffSnapshots } from "./diff.ts";
-import { changedFiles, git, repoOf } from "./git.ts";
+import { changedFiles, git, gitPath, repoOf } from "./git.ts";
 
 /*
  * Claude's changes in a conversation, as a comparison: the project as it was when the conversation
@@ -128,4 +129,57 @@ function filesFromGraphs(base: Snapshot, head: Snapshot): SnapshotDiff["files"] 
   else if (was.get(path) !== h) out.push({ path, status: "modified", additions: 0, deletions: 0 });
   for (const path of was.keys()) if (!now.has(path)) out.push({ path, status: "deleted", additions: 0, deletions: 0 });
   return out;
+}
+
+/** A file as the baseline has it, as bytes (binary files too). */
+function blob(repoRoot: string, sha: string, path: string): Promise<Buffer> {
+  return new Promise((ok, fail) => {
+    const bin = gitPath();
+    if (!bin) return fail(new Error("git isn't installed"));
+    execFile(bin, ["cat-file", "blob", `${sha}:${path}`], { cwd: repoRoot, encoding: "buffer", maxBuffer: 512 * 1024 * 1024 }, (err, out) => (err ? fail(err) : ok(out)));
+  });
+}
+
+/**
+ * Discard: every file changed since the baseline, inside the project, put back as it was then — edits
+ * restored, files Claude added removed (and the folders that leaves empty), deleted ones recreated,
+ * renames undone. What changed is worked out here (the baseline commit against the working tree), never
+ * taken from the page. Needs a git baseline. Returns the paths put back (relative to the project).
+ */
+export async function discardChanges(b: Baseline): Promise<string[]> {
+  if (!b.sha || !b.repoRoot) throw new Error("Discarding needs a git repository: this project isn't in one");
+  const root = b.repoRoot;
+  const now = await worktreeCommit(root, "React App Explorer: the project before discarding Claude's changes");
+  const sub = relative(root, b.dir).split(sep).join("/");
+  const prefix = sub ? `${sub}/` : "";
+  const inside = (p?: string): p is string => !!p && (!prefix || p.startsWith(prefix)) && !p.split("/").includes("..");
+  const restore = async (path: string) => {
+    const abs = join(root, path);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, await blob(root, b.sha!, path));
+  };
+  const remove = (path: string) => {
+    rmSync(join(root, path), { force: true });
+    // the folders it leaves empty go too, up to the project
+    for (let d = dirname(join(root, path)); d.startsWith(b.dir + sep); d = dirname(d)) {
+      try {
+        if (readdirSync(d).length) break;
+        rmdirSync(d);
+      } catch {
+        break;
+      }
+    }
+  };
+  const done: string[] = [];
+  for (const f of await changedFiles(root, b.sha, now)) {
+    if (f.status === "renamed") {
+      if (inside(f.path)) remove(f.path);
+      if (inside(f.from)) await restore(f.from);
+    } else if (inside(f.path)) {
+      if (f.status === "added") remove(f.path);
+      else await restore(f.path);
+    } else continue;
+    done.push((f.from && f.status === "renamed" ? f.from : f.path).slice(prefix.length));
+  }
+  return done;
 }
