@@ -457,6 +457,29 @@ export type AgentEvent =
   | { type: "cancelled" }
   | { type: "done" };
 
+/**
+ * One conversation with Claude about a project, as kept with the project (GET / PUT
+ * /api/agent/history). `items` are the Claude panel's entries (the viewer's AgentItem), opaque here.
+ */
+export interface AgentConversationRecord {
+  id: string;
+  /** When its first message was sent (ISO); when it was put in the history. */
+  startedAt: string;
+  endedAt?: string;
+  /** Its first message, short: how the history lists it. */
+  title: string;
+  items: unknown[];
+  sessionId?: string;
+  baseline?: { id: string; at: string; sha?: string };
+  changed?: string[];
+}
+
+/** A project's conversations: the one going on, and the ones before it (newest first). */
+export interface AgentHistory {
+  current?: AgentConversationRecord;
+  past: AgentConversationRecord[];
+}
+
 /** GET /api/agent: whether Claude Code can be started here. */
 export interface AgentStatus {
   /** The `claude` executable used, or null when none was found (see `error`). */

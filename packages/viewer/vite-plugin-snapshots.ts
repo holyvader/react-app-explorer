@@ -10,6 +10,7 @@ import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequ
 import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { discardChanges, getBaseline } from "../scanner/src/sessionDiff.ts";
 import { projectChanges, revertProject } from "../scanner/src/revert.ts";
+import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
 
 const SOURCE_FILE = /\.(tsx?|jsx?|mjs|cjs|mts|cts)$/;
@@ -65,6 +66,7 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   GET /api/agent → AgentStatus; POST /api/agent {path, prompt, resume?, model?, snapshot?} → Claude Code (NDJSON
  *                    AgentEvents; `snapshot` is read again as files change: `bun cli.ts --refresh`)
  *   POST /api/agent/permission {id, allow, message?} / stop {} / discard {path, baseline} → { restored }
+ *   GET /api/agent/history?path= / PUT {path, history}: the Claude panel's conversations, per project
  * Directory comes from RAE_SNAPSHOTS (absolute, or relative to the repo root).
  * Dev-only and local: it exposes the filesystem to the page, so never deploy this server.
  */
@@ -282,6 +284,32 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       server.middlewares.use("/api/agent", async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
         const top = url.pathname === "/" || url.pathname === "";
+        // the Claude panel's conversations, per project, next to the snapshots folder
+        if (url.pathname === "/history") {
+          const historyDir = join(dir, "..", "agent-history");
+          if (req.method === "GET") {
+            const q = url.searchParams.get("path");
+            if (!q) return json(res, 400, { error: "path is required" });
+            return json(res, 200, readHistory(historyDir, resolve(q)));
+          }
+          if (req.method !== "PUT") return json(res, 405, { error: "GET or PUT only" });
+          if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+          let body: { path?: unknown; history?: unknown };
+          try {
+            body = JSON.parse(await readBody(req));
+          } catch {
+            return json(res, 400, { error: "Invalid JSON body" });
+          }
+          if (typeof body.path !== "string" || !body.path) return json(res, 400, { error: "path is required" });
+          const history = parseHistory(body.history);
+          if ("error" in history) return json(res, 400, history);
+          try {
+            writeHistory(historyDir, resolve(body.path), history);
+            return json(res, 200, { ok: true });
+          } catch (e) {
+            return json(res, 413, { error: (e as Error).message });
+          }
+        }
         if (top && req.method === "GET") {
           if (url.searchParams.has("refresh")) findClaude(true);
           return json(res, 200, agentStatus());

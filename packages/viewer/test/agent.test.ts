@@ -182,3 +182,31 @@ describe("a new conversation starts clean", () => {
     expect([s.sessionId, s.baseline, s.model, s.followError, s.items.length, s.changed.length]).toEqual([undefined, undefined, undefined, undefined, 0, 0]);
   });
 });
+
+describe("the conversation kept with the project", () => {
+  test("to a record and back: streamed text kept; a question left waiting can't be answered any more", async () => {
+    const { toRecord, fromRecord, titleOf } = await import("../src/lib/agent.ts");
+    const items = [
+      { kind: "user", text: "Add a   currency\nexchange panel" },
+      { kind: "tool", id: "t1", name: "Bash", summary: "npm test", status: "running" },
+      { kind: "permission", id: "t1", tool: "Bash", summary: "npm test", input: "npm test", state: "waiting" },
+    ] as import("../src/lib/agent.ts").AgentItem[];
+    const r = toRecord({ items, draft: "half", changed: ["a.ts"], sessionId: "s", conversationId: "c1", startedAt: "2026-11-29T10:00:00.000Z" });
+    expect(r).toMatchObject({ id: "c1", title: "Add a currency exchange panel", sessionId: "s", changed: ["a.ts"] });
+    expect(r.items.at(-1)).toEqual({ kind: "text", text: "half" });
+    const back = fromRecord(r);
+    expect(back.items[1]).toMatchObject({ status: "failed" });
+    expect(back.items[2]).toMatchObject({ state: "denied" });
+    expect(titleOf([])).toBe("Conversation");
+  });
+  test("New conversation puts the one going on in the History", async () => {
+    const { useAgent } = await import("../src/lib/agent.ts");
+    useAgent.setState({ running: false, conversationId: "c1", startedAt: "2026-11-29T10:00:00.000Z", items: [{ kind: "user", text: "first" }], past: [] });
+    useAgent.getState().reset();
+    const s = useAgent.getState();
+    expect(s.items).toEqual([]);
+    expect(s.past.map((p) => [p.id, p.title])).toEqual([["c1", "first"]]);
+    expect(s.past[0]!.endedAt).toBeDefined();
+    expect(s.conversationId).not.toBe("c1");
+  });
+});

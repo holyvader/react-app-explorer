@@ -30,6 +30,10 @@ src/components/agent/   the Claude panel (AgentPanel: docked right like Settings
                         them under the message Claude gets. Keep (comparison starts over) / Discard (POST
                         /api/agent/discard: the server puts back what changed since the baseline commit, inside the
                         project, then the project is read again) show after a turn that changed files.
+                        Conversations are kept with the project: `loadHistory` on each project opened, saved 0.6 s
+                        after a change (flushed before another project loads); New conversation moves the current one
+                        to `past` (History tab: list → read-only view, no links). EMPTY_CONVERSATION lists every field
+                        (undefined too): a zustand `set` merges, so a field left out would carry over.
 src/components/picker/  adding: ExplorationPicker (the tree picker: Space, ⌘K, a right-click on empty space), ElementTree
 src/store.ts            zustand store (single source of UI state)
 src/graph/              pure graph logic (drawn graph, relations, square layout by relations, placement engine, library filter), no React; tests in test/

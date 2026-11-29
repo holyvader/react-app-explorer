@@ -24,6 +24,7 @@
     "./refresh": "./src/refresh.ts",
     "./session-diff": "./src/sessionDiff.ts",
     "./revert": "./src/revert.ts",
+    "./agent-history": "./src/agentHistory.ts",
     "./snapshot-index": "./src/snapshotIndex.ts"
   }
 }

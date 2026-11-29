@@ -21,6 +21,7 @@ import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequ
 import { refreshSnapshot } from "@rae/scanner/refresh";
 import { discardChanges, getBaseline } from "@rae/scanner/session-diff";
 import { projectChanges, revertProject } from "@rae/scanner/revert";
+import { parseHistory, readHistory, writeHistory } from "@rae/scanner/agent-history";
 
 const { values } = parseArgs({
   options: {
@@ -59,6 +60,8 @@ const snapshotsDir = resolve(values.snapshots ?? join(homedir(), ".react-app-exp
 mkdirSync(snapshotsDir, { recursive: true });
 /** The viewer's stored settings and diagrams, next to the snapshots folder (the app's data folder). */
 const storageFile = join(dirname(snapshotsDir), "viewer-storage.json");
+/** The Claude panel's conversations, per project, next to the snapshots folder. */
+const agentHistoryDir = join(dirname(snapshotsDir), "agent-history");
 const STORAGE_MAX = 32 * 1024 * 1024;
 
 {
@@ -420,6 +423,26 @@ async function api(req: Request, url: URL): Promise<Response> {
       },
     });
     return new Response(stream, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
+  }
+  // The Claude panel's conversations, kept with the project: read on open, saved as they change
+  if (path === "/api/agent/history") {
+    if (req.method === "GET") {
+      const q = url.searchParams.get("path");
+      if (!q) return json({ error: "path is required" }, 400);
+      return json(readHistory(agentHistoryDir, resolve(q)));
+    }
+    if (req.method !== "PUT") return json({ error: "GET or PUT only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const body = (await req.json().catch(() => null)) as { path?: unknown; history?: unknown } | null;
+    if (typeof body?.path !== "string" || !body.path) return json({ error: "path is required" }, 400);
+    const history = parseHistory(body.history);
+    if ("error" in history) return json(history, 400);
+    try {
+      writeHistory(agentHistoryDir, resolve(body.path), history);
+      return json({ ok: true });
+    } catch (e) {
+      return json({ error: (e as Error).message }, 413);
+    }
   }
   // Discard: the files Claude changed in a conversation put back as they were (its baseline, in this server's memory)
   if (path === "/api/agent/discard") {

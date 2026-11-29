@@ -1,4 +1,4 @@
-import type { AgentEvent, AgentStatus } from "@rae/schema";
+import type { AgentConversationRecord, AgentEvent, AgentHistory, AgentStatus } from "@rae/schema";
 import { create } from "zustand";
 import { useExplorer } from "../store.ts";
 import { fetchSnapshot, readNdjson } from "./api.ts";
@@ -202,6 +202,19 @@ interface AgentState extends Conversation {
   discarding: boolean;
   /** The selection the user left out of the next message (its key): a new selection comes back in. */
   selectionOff?: string;
+  /** This conversation's id and when it started (kept with the project). */
+  conversationId: string;
+  startedAt?: string;
+  /** The project's conversations before this one, newest first (read-only, the History tab). */
+  past: AgentConversationRecord[];
+  /** The project whose history is loaded (saves go to it). */
+  historyFor?: string;
+  /** The panel shows the History (and, when set, that past conversation). */
+  historyOpen: boolean;
+  viewing?: string;
+  showHistory: (open: boolean, viewing?: string) => void;
+  /** Loads a project's conversations: the one going on comes back, the ones before it go to History. */
+  loadHistory: (rootDir: string) => Promise<void>;
   /** Leaves the current selection out of the next message (or takes it back in). */
   toggleSelection: () => void;
 }
@@ -215,6 +228,34 @@ export const useAgent = create<AgentState>((set, get) => ({
   refs: [],
   focusToken: 0,
   discarding: false,
+  conversationId: newId(),
+  past: [],
+  historyOpen: false,
+
+  showHistory: (historyOpen, viewing) => set({ historyOpen, viewing: historyOpen ? viewing : undefined }),
+
+  loadHistory: async (rootDir) => {
+    if (get().running) return; // a turn is going on: its conversation stays (loaded once it ends)
+    // what's waiting to be saved goes to its own project first
+    if (saveTimer) saveNow();
+    try {
+      const res = await fetch(`/api/agent/history?path=${encodeURIComponent(rootDir)}`);
+      const h = (await res.json()) as AgentHistory;
+      if (get().running || useExplorer.getState().snapshot?.rootDir !== rootDir) return;
+      const c = h.current;
+      set({
+        ...EMPTY_CONVERSATION,
+        ...(c ? fromRecord(c) : { conversationId: newId(), startedAt: undefined }),
+        past: h.past ?? [],
+        project: rootDir,
+        historyFor: rootDir,
+        viewing: undefined,
+      });
+    } catch {
+      // the history can't be read: a fresh conversation, saved from now on
+      set({ ...EMPTY_CONVERSATION, conversationId: newId(), startedAt: undefined, past: [], project: rootDir, historyFor: rootDir });
+    }
+  },
 
   setOpen: (open) => {
     writeSetting(OPEN_KEY, open || undefined);
@@ -234,8 +275,9 @@ export const useAgent = create<AgentState>((set, get) => ({
     const text = prompt.trim();
     const first = useExplorer.getState().snapshot;
     if (!text || !first || get().running) return;
-    // another project: another conversation
-    if (get().project !== first.rootDir) set({ ...EMPTY_CONVERSATION, project: first.rootDir });
+    // another project: its own conversation (kept with it) comes back first
+    if (get().historyFor !== first.rootDir) await get().loadHistory(first.rootDir);
+    if (!get().startedAt) set({ startedAt: new Date().toISOString() });
     // Claude edits the working tree: a branch or a comparison on screen can't show its edits, so the
     // working tree opens first (its cached snapshot at once) and the diagram follows from there
     if (isComparison(first) || first.commit) {
@@ -331,7 +373,10 @@ export const useAgent = create<AgentState>((set, get) => ({
 
   reset: () => {
     if (get().running) return;
-    set({ ...EMPTY_CONVERSATION, refs: [], project: useExplorer.getState().snapshot?.rootDir });
+    // the conversation goes to the History (read-only), a new one begins
+    const s = get();
+    const done = s.items.length ? [{ ...toRecord(s), endedAt: new Date().toISOString() }] : [];
+    set({ ...EMPTY_CONVERSATION, refs: [], conversationId: newId(), startedAt: undefined, past: [...done, ...s.past].slice(0, HISTORY_KEPT), project: useExplorer.getState().snapshot?.rootDir });
     void clearChanges();
   },
 }));
@@ -353,3 +398,78 @@ export function showOnDiagram(id: string) {
   if (!st.snapshot?.nodes[id] && !id.startsWith("dir:")) return;
   st.addNodes([id], { select: id, focus: id });
 }
+
+// ── Kept with the project (the servers' /api/agent/history) ──────────────────────────────────────
+
+/** Past conversations kept per project (as the server keeps them). */
+const HISTORY_KEPT = 50;
+
+function newId(): string {
+  return typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `c-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/** A conversation's title in the History: its first message, short. */
+export function titleOf(items: readonly AgentItem[]): string {
+  const first = items.find((it) => it.kind === "user");
+  const text = first?.kind === "user" ? first.text.replace(/\s+/g, " ").trim() : "";
+  return text.length > 80 ? `${text.slice(0, 79)}…` : text || "Conversation";
+}
+
+/** The conversation going on, as kept with the project. */
+export function toRecord(s: Conversation & { conversationId: string; startedAt?: string }): AgentConversationRecord {
+  return {
+    id: s.conversationId,
+    startedAt: s.startedAt ?? new Date().toISOString(),
+    title: titleOf(s.items),
+    // the text still streaming is kept as text (a reload mid-turn keeps what was written)
+    items: s.draft ? [...s.items, { kind: "text", text: s.draft }] : s.items,
+    ...(s.sessionId ? { sessionId: s.sessionId } : {}),
+    ...(s.baseline ? { baseline: s.baseline } : {}),
+    ...(s.changed.length ? { changed: s.changed } : {}),
+  };
+}
+
+/** A kept conversation back in the panel. A question that was waiting when it was saved can't be answered any more: denied. */
+export function fromRecord(r: AgentConversationRecord) {
+  const items = (r.items as AgentItem[]).map((it) => (it.kind === "permission" && it.state === "waiting" ? { ...it, state: "denied" as const } : it.kind === "tool" && it.status === "running" ? { ...it, status: "failed" as const } : it));
+  return { conversationId: r.id, startedAt: r.startedAt, items, sessionId: r.sessionId, baseline: r.baseline, changed: r.changed ?? [] };
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+/** Saves the project's conversations now. */
+function saveNow() {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  const s = useAgent.getState();
+  if (!s.historyFor) return;
+  const history: AgentHistory = { ...(s.items.length ? { current: toRecord(s) } : {}), past: s.past };
+  void fetch("/api/agent/history", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: s.historyFor, history }) }).catch(() => {});
+}
+/** Saves a moment after a change (a turn's events come in bursts). */
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNow, 600);
+}
+
+useAgent.subscribe((s, prev) => {
+  if (s.historyFor && (s.items !== prev.items || s.past !== prev.past || s.sessionId !== prev.sessionId || s.baseline !== prev.baseline || s.changed !== prev.changed)) scheduleSave();
+  // a turn ended while another project was opened: that one's conversation comes now
+  if (prev.running && !s.running) {
+    const root = useExplorer.getState().snapshot?.rootDir;
+    if (root && root !== s.historyFor) void s.loadHistory(root);
+  }
+});
+
+// a project opened (or the page loaded on one): its conversations come back
+useExplorer.subscribe((s, prev) => {
+  const root = s.snapshot?.rootDir;
+  if (root && root !== prev.snapshot?.rootDir && root !== useAgent.getState().historyFor) void useAgent.getState().loadHistory(root);
+});
+
+// the module came after the project (rare): load it now
+{
+  const root = useExplorer.getState().snapshot?.rootDir;
+  if (root) void useAgent.getState().loadHistory(root);
+}
+// the panel was left open last time: whether Claude Code is there is asked now (opening it asks otherwise)
+if (useAgent.getState().open) void useAgent.getState().checkStatus();

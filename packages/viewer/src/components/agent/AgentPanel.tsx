@@ -1,8 +1,8 @@
-import { ActionIconButton, Box, Button, EmptyState, Flex, Panel, PanelBar, Spinner, Text, Textarea, textPx } from "@rae/design-system";
-import { IconAgent, IconArrowUp, IconCheck, IconClose, IconFile, IconNewChat, IconPermission, IconRescan, IconScripts, IconSearch, IconStop, IconWarning } from "@rae/design-system/icons";
+import { ActionIconButton, Box, Button, chakra, EmptyState, Flex, Panel, PanelBar, Spinner, Text, Textarea, textPx } from "@rae/design-system";
+import { IconAgent, IconArrowUp, IconBack, IconCheck, IconClose, IconFile, IconHistory, IconNewChat, IconPermission, IconRescan, IconScripts, IconSearch, IconStop, IconWarning } from "@rae/design-system/icons";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AgentRef, elementForPath, SELECTION_MAX, selectionKey, selectionRefs } from "../../lib/agentRefs.ts";
-import { type AgentItem, useAgent } from "../../lib/agent.ts";
+import { type AgentItem, fromRecord, useAgent } from "../../lib/agent.ts";
 import { isComparison } from "../../lib/diff.ts";
 import { reveal } from "../../lib/reveal.ts";
 import { readSetting, writeSetting } from "../../lib/settings.ts";
@@ -67,7 +67,9 @@ function AgentBody() {
   const running = useAgent((s) => s.running);
   const empty = useAgent((s) => !s.items.length);
   const snapshot = useExplorer((s) => s.snapshot);
-  const { setOpen, reset, checkStatus } = useAgent.getState();
+  const historyOpen = useAgent((s) => s.historyOpen);
+  const pastCount = useAgent((s) => s.past.length);
+  const { setOpen, reset, checkStatus, showHistory } = useAgent.getState();
 
   let body: ReactNode;
   if (statusError) body = <Unavailable title="Couldn't reach Claude Code" text={statusError} onRetry={() => void checkStatus(true)} />;
@@ -84,6 +86,7 @@ function AgentBody() {
         <EmptyState icon={<IconAgent />} title="Open a project first" description="Claude works on the open project, and the diagram follows its edits." />
       </Flex>
     );
+  else if (historyOpen) body = <History />;
   else
     body = (
       <>
@@ -94,8 +97,27 @@ function AgentBody() {
 
   return (
     <>
-      <PanelBar label="Claude">
-        <ActionIconButton label="New conversation" icon={<IconNewChat />} size="2xs" color="fg.subtle" disabled={running || empty} onClick={reset} />
+      <PanelBar label={historyOpen ? "Claude · History" : "Claude"}>
+        <ActionIconButton
+          label={historyOpen ? "Back to the conversation" : `History${pastCount ? ` (${pastCount})` : ""}`}
+          icon={historyOpen ? <IconBack /> : <IconHistory />}
+          size="2xs"
+          color="fg.subtle"
+          aria-pressed={historyOpen}
+          disabled={!snapshot}
+          onClick={() => showHistory(!historyOpen)}
+        />
+        <ActionIconButton
+          label="New conversation (this one goes to History)"
+          icon={<IconNewChat />}
+          size="2xs"
+          color="fg.subtle"
+          disabled={running || empty}
+          onClick={() => {
+            reset();
+            showHistory(false);
+          }}
+        />
         <ActionIconButton label="Close (Esc)" icon={<IconClose />} size="2xs" color="fg.subtle" onClick={() => setOpen(false)} />
       </PanelBar>
       {body}
@@ -115,15 +137,90 @@ function Unavailable({ title, text, onRetry }: { title: string; text?: string; o
   );
 }
 
-/** The conversation, following its end unless scrolled up. */
+/** The conversation going on. */
 function Conversation() {
   const items = useAgent((s) => s.items);
   const draft = useAgent((s) => s.draft);
   const running = useAgent((s) => s.running);
+  return <ConversationView items={items} draft={draft} running={running} />;
+}
+
+/** The project's past conversations: a list, then one of them, read-only (no links, no answers). */
+function History() {
+  const past = useAgent((s) => s.past);
+  const viewing = useAgent((s) => s.viewing);
+  const { showHistory } = useAgent.getState();
+  const record = viewing ? past.find((r) => r.id === viewing) : undefined;
+  if (record) {
+    const { items } = fromRecord(record);
+    return (
+      <>
+        <Flex align="center" gap="2" px="3" py="2" borderBottomWidth="1px" borderColor="border.muted" flexShrink={0}>
+          <ActionIconButton label="All past conversations" icon={<IconBack />} size="2xs" color="fg.subtle" onClick={() => showHistory(true)} />
+          <Box minW="0" flex="1">
+            <Text fontWeight="medium" truncate title={record.title}>
+              {record.title}
+            </Text>
+            <Text fontSize={textPx(11)} color="fg.subtle">
+              {when(record.startedAt)} · read-only
+            </Text>
+          </Box>
+        </Flex>
+        <ConversationView items={items} readOnly />
+      </>
+    );
+  }
+  return (
+    <Box flex="1" minH="0" overflowY="auto" py="2" role="list" aria-label="Past conversations">
+      {!past.length && (
+        <Text px="4" py="3" color="fg.muted">
+          No past conversations yet. “New conversation” puts the one going on here.
+        </Text>
+      )}
+      {past.map((r) => (
+        <chakra.button
+          key={r.id}
+          type="button"
+          role="listitem"
+          display="flex"
+          flexDirection="column"
+          alignItems="flex-start"
+          gap="0.5"
+          w="full"
+          textAlign="left"
+          px="4"
+          py="2"
+          _hover={{ bg: "bg.muted" }}
+          _focusVisible={{ outline: "1.5px solid var(--chakra-colors-selection-solid)", outlineOffset: "-1.5px" }}
+          onClick={() => showHistory(true, r.id)}
+        >
+          <Text truncate maxW="full">
+            {r.title}
+          </Text>
+          <Text fontSize={textPx(11)} color="fg.subtle">
+            {when(r.startedAt)} · {r.items.filter((it) => (it as AgentItem).kind === "user").length} {r.items.filter((it) => (it as AgentItem).kind === "user").length === 1 ? "message" : "messages"}
+            {r.changed?.length ? ` · ${r.changed.length} ${r.changed.length === 1 ? "file" : "files"} changed` : ""}
+          </Text>
+        </chakra.button>
+      ))}
+    </Box>
+  );
+}
+
+/** A date and time as people read it: today's as a time, older ones with their day. */
+const when = (iso: string) => {
+  const d = new Date(iso);
+  const today = new Date().toDateString() === d.toDateString();
+  return today ? `Today ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : d.toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+};
+
+/** A conversation's entries, following its end unless scrolled up. `readOnly`: from the History (no links, nothing to answer). */
+function ConversationView({ items, draft = "", running = false, readOnly = false }: { items: AgentItem[]; draft?: string; running?: boolean; readOnly?: boolean }) {
   const project = useExplorer((s) => s.snapshot?.rootDir.split(/[\\/]/).filter(Boolean).at(-1));
   const box = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
-  const linkOf = useLinkOf();
+  const live = useLinkOf();
+  const linkOf = readOnly ? undefined : live;
   useLayoutEffect(() => {
     const el = box.current;
     if (el && atEnd.current) el.scrollTop = el.scrollHeight;
@@ -152,7 +249,7 @@ function Conversation() {
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32;
       }}
     >
-      {!items.length && (
+      {!items.length && !readOnly && (
         <Flex direction="column" gap="2" color="fg.muted" pt="2">
           <Text color="fg" fontWeight="medium">
             Ask Claude to change {project ?? "this project"}.
@@ -163,7 +260,7 @@ function Conversation() {
       {items.map((it, i) => {
         if (it.kind === "tool" && asked.get(it.id) === "waiting") return null;
         if (it.kind === "permission" && it.state !== "waiting" && toolIds.has(it.id)) return null;
-        return <Item key={i} item={it} answer={it.kind === "tool" ? asked.get(it.id) : undefined} linkOf={linkOf} />;
+        return <Item key={i} item={it} answer={it.kind === "tool" ? asked.get(it.id) : undefined} linkOf={linkOf} readOnly={readOnly} />;
       })}
       {draft && <Markdown text={draft} linkOf={linkOf} />}
       {running && !draft && !waiting && (
@@ -201,7 +298,7 @@ const TOOL_WORDS: Record<string, [string, string]> = {
   WebSearch: ["Searching the web for", "Searched the web for"],
 };
 
-function Item({ item, answer, linkOf }: { item: AgentItem; answer?: "waiting" | "allowed" | "denied"; linkOf?: LinkOf }) {
+function Item({ item, answer, linkOf, readOnly }: { item: AgentItem; answer?: "waiting" | "allowed" | "denied"; linkOf?: LinkOf; readOnly?: boolean }) {
   switch (item.kind) {
     case "user":
       return (
@@ -210,7 +307,7 @@ function Item({ item, answer, linkOf }: { item: AgentItem; answer?: "waiting" | 
           {item.refs && (
             <Flex gap="1" wrap="wrap" mt="1.5">
               {item.refs.map((r) => (
-                <RefChip key={r.id} r={r} linkable />
+                <RefChip key={r.id} r={r} linkable={!readOnly} />
               ))}
             </Flex>
           )}
@@ -259,7 +356,7 @@ function Item({ item, answer, linkOf }: { item: AgentItem; answer?: "waiting" | 
         </Flex>
       );
     case "permission":
-      return <PermissionCard item={item} />;
+      return <PermissionCard item={item} readOnly={readOnly} />;
     case "end":
       return (
         <Flex align="center" gap="2" color={item.ok || item.stopped ? "fg.subtle" : "diff.removed.fg"} fontSize={textPx(11.5)} borderTopWidth="1px" borderColor="border.muted" pt="2">
@@ -286,9 +383,9 @@ function Item({ item, answer, linkOf }: { item: AgentItem; answer?: "waiting" | 
 const formatMs = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))}s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`);
 
 /** A question Claude asks before running a tool: Allow / Deny while it waits, then what was answered. */
-function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission" }> }) {
+function PermissionCard({ item, readOnly }: { item: Extract<AgentItem, { kind: "permission" }>; readOnly?: boolean }) {
   const { answer } = useAgent.getState();
-  const waiting = item.state === "waiting";
+  const waiting = item.state === "waiting" && !readOnly;
   // as it will run: invisible and reordering characters shown as markers
   const shown = reveal(item.input);
   return (
