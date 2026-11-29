@@ -77,6 +77,10 @@ export {
   Ellipsis as IconMore,
   Sun as IconLight,
   Moon as IconDark,
+  Sparkles as IconAgent,
+  SquarePen as IconNewChat,
+  ShieldQuestion as IconPermission,
+  Check as IconCheck,
 } from "lucide-react";
 export type { LucideIcon as Icon } from "lucide-react";
 export { IconRenderedBy, IconRenders, IconRenderTree } from "./customIcons.ts";

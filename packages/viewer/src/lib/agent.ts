@@ -1,6 +1,8 @@
 import type { AgentEvent, AgentStatus } from "@rae/schema";
+import { create } from "zustand";
 import { useExplorer } from "../store.ts";
 import { fetchSnapshot, readNdjson } from "./api.ts";
+import { readSetting, writeSetting } from "./settings.ts";
 
 /**
  * Claude Code on the open project (both servers' /api/agent, scanner/src/agent.ts): a turn streams
@@ -73,3 +75,164 @@ export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Prom
     })();
   return loading;
 }
+
+// ── The conversation (the Claude panel, components/agent/AgentPanel.tsx) ─────────────────────────
+
+/** One entry of the conversation, in order. */
+export type AgentItem =
+  | { kind: "user"; text: string }
+  /** Claude's text (whole: streamed text is `draft` until it is). */
+  | { kind: "text"; text: string }
+  | { kind: "tool"; id: string; name: string; summary: string; status: "running" | "done" | "failed" }
+  /** A file changed outside Claude's edit tools (Bash: a codegen, sed…), seen by the server's watcher. */
+  | { kind: "file"; path: string }
+  | { kind: "permission"; id: string; tool: string; summary: string; state: "waiting" | "allowed" | "denied" }
+  /** A turn ended: finished (`ok`), failed (`text` says why) or stopped. */
+  | { kind: "end"; ok: boolean; stopped?: boolean; text?: string; costUsd?: number; ms?: number }
+  | { kind: "error"; text: string };
+
+export interface Conversation {
+  items: AgentItem[];
+  /** Claude's text as it streams, until its `text` event. */
+  draft: string;
+  sessionId?: string;
+  model?: string;
+  /** Files Claude changed in this conversation (project-relative), newest last. */
+  changed: string[];
+  /** Why the diagram couldn't follow the last edits (cleared by the next refresh). */
+  followError?: string;
+}
+
+export const EMPTY_CONVERSATION: Conversation = { items: [], draft: "", changed: [] };
+
+/** A conversation after one event (pure: the store and the tests use it). */
+export function reduceAgent(c: Conversation, e: AgentEvent): Conversation {
+  const update = <K extends AgentItem["kind"]>(kind: K, id: string, patch: Partial<Extract<AgentItem, { kind: K }>>) => ({
+    ...c,
+    items: c.items.map((it) => (it.kind === kind && "id" in it && it.id === id ? { ...it, ...patch } : it)),
+  });
+  switch (e.type) {
+    case "session":
+      return { ...c, sessionId: e.sessionId, model: e.model };
+    case "delta":
+      return { ...c, draft: c.draft + e.text };
+    case "text":
+      return { ...c, draft: "", items: [...c.items, { kind: "text", text: e.text }] };
+    case "tool":
+      return { ...c, items: [...c.items, { kind: "tool", id: e.id, name: e.name, summary: e.summary, status: "running" }] };
+    case "tool_result":
+      return update("tool", e.id, { status: e.error ? "failed" : "done" });
+    case "file": {
+      const changed = [...c.changed.filter((f) => f !== e.path), e.path];
+      return e.tool === "watch" ? { ...c, changed, items: [...c.items, { kind: "file", path: e.path }] } : { ...c, changed };
+    }
+    case "permission":
+      return { ...c, items: [...c.items, { kind: "permission", id: e.id, tool: e.tool, summary: e.summary, state: "waiting" }] };
+    case "permission_done":
+      return update("permission", e.id, { state: e.allowed ? "allowed" : "denied" });
+    case "refresh":
+      return c.followError ? { ...c, followError: undefined } : c;
+    case "refresh_error":
+      return { ...c, followError: e.message };
+    case "result":
+      // a finished turn's text is already in the conversation; a failed one says why
+      return { ...c, draft: "", items: [...c.items, { kind: "end", ok: e.ok, ...(e.ok ? {} : { text: e.text }), costUsd: e.costUsd, ms: e.ms }] };
+    case "cancelled":
+      return { ...c, draft: "", items: [...c.items, { kind: "end", ok: false, stopped: true }] };
+    case "error":
+      return { ...c, draft: "", items: [...c.items, { kind: "error", text: e.message }] };
+    case "done":
+      return c.draft ? { ...c, draft: "", items: [...c.items, { kind: "text", text: c.draft }] } : c;
+  }
+}
+
+const OPEN_KEY = "rae.agentOpen";
+
+interface AgentState extends Conversation {
+  open: boolean;
+  /** Whether Claude Code can be started here (asked when the panel first opens). */
+  status?: AgentStatus;
+  statusError?: string;
+  /** The project this conversation is about (a snapshot's rootDir): another one starts a new conversation. */
+  project?: string;
+  /** A turn is running. */
+  running: boolean;
+  setOpen: (open: boolean) => void;
+  checkStatus: (refresh?: boolean) => Promise<void>;
+  /** Sends a message about the open project: a new session, or the same one continued. */
+  send: (prompt: string) => Promise<void>;
+  stop: () => Promise<void>;
+  answer: (id: string, allow: boolean) => Promise<void>;
+  /** A new conversation (not while a turn runs). */
+  reset: () => void;
+}
+
+let turn: AbortController | undefined;
+
+export const useAgent = create<AgentState>((set, get) => ({
+  ...EMPTY_CONVERSATION,
+  open: readSetting(OPEN_KEY, false),
+  running: false,
+
+  setOpen: (open) => {
+    writeSetting(OPEN_KEY, open || undefined);
+    set({ open });
+    if (open && !get().status) void get().checkStatus();
+  },
+
+  checkStatus: async (refresh) => {
+    try {
+      set({ status: await fetchAgentStatus(refresh), statusError: undefined });
+    } catch (e) {
+      set({ statusError: (e as Error).message });
+    }
+  },
+
+  send: async (prompt) => {
+    const text = prompt.trim();
+    const { snapshot, snapshotName } = useExplorer.getState();
+    if (!text || !snapshot || get().running) return;
+    // another project: another conversation
+    if (get().project !== snapshot.rootDir) set({ ...EMPTY_CONVERSATION, project: snapshot.rootDir });
+    // the diagram follows the edits in the working tree only (a branch or a comparison is read from commits)
+    const follow = !snapshot.diff && !snapshot.commit;
+    turn = new AbortController();
+    set((s) => ({ running: true, items: [...s.items, { kind: "user", text }] }));
+    try {
+      await runAgentTurn(
+        { path: snapshot.rootDir, prompt: text, resume: get().sessionId, ...(follow && snapshotName ? { snapshot: snapshotName } : {}) },
+        (e) => {
+          if (e.type === "refresh") void followRefresh(e);
+          set((s) => reduceAgent(s, e));
+        },
+        turn.signal,
+      );
+    } catch (e) {
+      if (!turn?.signal.aborted) set((s) => reduceAgent(s, { type: "error", message: (e as Error).message }));
+    } finally {
+      turn = undefined;
+      set((s) => ({ running: false, ...(s.draft ? reduceAgent(s, { type: "done" }) : {}) }));
+    }
+  },
+
+  // the server stops the session; the stream then ends by itself (cancelled, done)
+  stop: async () => {
+    try {
+      if (!(await stopAgent())) turn?.abort();
+    } catch {
+      turn?.abort();
+    }
+  },
+
+  answer: async (id, allow) => {
+    try {
+      await answerPermission(id, allow);
+    } catch (e) {
+      set((s) => reduceAgent(s, { type: "error", message: (e as Error).message }));
+    }
+  },
+
+  reset: () => {
+    if (!get().running) set({ ...EMPTY_CONVERSATION, project: useExplorer.getState().snapshot?.rootDir });
+  },
+}));

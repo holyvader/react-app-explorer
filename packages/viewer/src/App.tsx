@@ -2,6 +2,7 @@ import { Box, BrandMark, Button, EmptyState, Flex, Spinner, Text } from "@rae/de
 import { IconFolderOpen, IconPlus, IconSelect } from "@rae/design-system/icons";
 import { ReactFlowProvider } from "@xyflow/react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AgentPanel } from "./components/agent/AgentPanel.tsx";
 import { Canvas } from "./components/Canvas.tsx";
 import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
@@ -20,6 +21,7 @@ import { fetchEditors } from "./lib/editor.ts";
 import { useExplorer } from "./store.ts";
 import { ImpactModal } from "./components/ImpactModal.tsx";
 import { readSetting, writeSetting } from "./lib/settings.ts";
+import { useAgent } from "./lib/agent.ts";
 
 const LAST_SNAPSHOT_KEY = "rae.lastSnapshot";
 /** The open project was read again once since the page loaded. */
@@ -137,6 +139,13 @@ export function App() {
         st.setSettingsOpen(!st.settingsOpen);
         return;
       }
+      // ⌘J opens and closes the Claude panel
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        const a = useAgent.getState();
+        a.setOpen(!a.open);
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && useExplorer.getState().snapshot) {
         e.preventDefault();
         setSearchOpen(true);
@@ -206,6 +215,7 @@ export function App() {
               </>
             )}
           </Box>
+          <AgentPanel />
           <SettingsSheet onLibraries={() => setLibrariesOpen(true)} />
           <DetailsPanel />
         </Flex>

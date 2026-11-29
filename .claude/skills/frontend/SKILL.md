@@ -17,6 +17,10 @@ src/App.tsx             shell: Toolbar, Canvas, DetailsPanel, ScanModal, Librari
 src/components/details/ the details panel's sections: Signature (generics, props, inputs & output), Route (route, cache,
                         middleware), Relations (Uses / Used by, chips), Diff ("In this diff"), CodeRows, codeBox
 src/components/canvas/  the canvas's parts (react-flow skill): node / edge pipelines, drag, tooltip, keys, marquee
+src/components/agent/   the Claude panel (AgentPanel: docked right like Settings, ⌘J / the toolbar's sparkles; Markdown):
+                        the conversation lives in `useAgent` (lib/agent.ts; `reduceAgent` turns AgentEvents into
+                        items, tested in test/agent.test.ts). A question's card shows while it waits, then the
+                        tool call's line says the answer. A new project starts a new conversation.
 src/components/picker/  adding: ExplorationPicker (the tree picker: Space, ⌘K, a right-click on empty space), ElementTree
 src/store.ts            zustand store (single source of UI state)
 src/graph/              pure graph logic (drawn graph, relations, square layout by relations, placement engine, library filter), no React; tests in test/

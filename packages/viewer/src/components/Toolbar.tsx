@@ -2,6 +2,7 @@ import { ActionIconButton, Box, BrandMark, Button, Flex, Spinner, Text, textPx, 
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
 import { GitControls } from "./git/GitControls.tsx";
 import {
+  IconAgent,
   IconLayout,
   IconRedo,
   IconFolderOpen,
@@ -9,6 +10,7 @@ import {
   IconViewOptions,
 } from "@rae/design-system/icons";
 import type { SnapshotList } from "../lib/api.ts";
+import { useAgent } from "../lib/agent.ts";
 import { useExplorer } from "../store.ts";
 
 
@@ -56,6 +58,7 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
         <BarIcon label="Undo (⌘Z)" icon={<IconUndo />} onClick={undo} disabled={!canUndo} />
         <BarIcon label="Redo (⇧⌘Z)" icon={<IconRedo />} onClick={redo} disabled={!canRedo} />
         <BarIcon label="Re-layout everything" icon={<IconLayout />} onClick={relayout} disabled={!visible.length} />
+        <AgentButton />
         <SettingsButton />
       </ToolGroup>
       <Divider />
@@ -70,6 +73,30 @@ const Divider = () => <Box w="1px" h="18px" bg="card.border" flexShrink={0} />;
 
 function BarIcon(props: { label: string; icon: React.ReactNode; onClick?: () => void; disabled?: boolean }) {
   return <ActionIconButton size="xs" w="30px" h="30px" minW="30px" color="kind.module.fg" css={{ "& svg": { width: "15px", height: "15px" } }} {...props} />;
+}
+
+/** Opens and closes the Claude panel (components/agent/AgentPanel.tsx); a dot while Claude works. */
+function AgentButton() {
+  const open = useAgent((s) => s.open);
+  const running = useAgent((s) => s.running);
+  return (
+    <Box position="relative">
+      <ActionIconButton
+        label={running ? "Claude (⌘J) · working" : "Claude (⌘J)"}
+        icon={<IconAgent />}
+        size="xs"
+        w="30px"
+        h="30px"
+        minW="30px"
+        color="kind.module.fg"
+        bg={open ? "bg.muted" : undefined}
+        aria-pressed={open}
+        css={{ "& svg": { width: "15px", height: "15px" } }}
+        onClick={() => useAgent.getState().setOpen(!open)}
+      />
+      {running && <Box position="absolute" top="5px" right="5px" w="6px" h="6px" rounded="full" bg="diff.added.solid" pointerEvents="none" />}
+    </Box>
+  );
 }
 
 /** Opens and closes the settings sheet (components/settings/SettingsSheet.tsx); pressed while it's open. */

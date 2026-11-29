@@ -22,6 +22,7 @@ export {
   Spinner,
   Stack,
   Text,
+  Textarea,
   VStack,
   Wrap,
   chakra,
@@ -35,4 +36,5 @@ export type {
   IconButtonProps,
   StackProps,
   TextProps,
+  TextareaProps,
 } from "@chakra-ui/react";
