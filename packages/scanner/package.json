@@ -23,6 +23,7 @@
     "./agent": "./src/agent.ts",
     "./refresh": "./src/refresh.ts",
     "./session-diff": "./src/sessionDiff.ts",
+    "./revert": "./src/revert.ts",
     "./snapshot-index": "./src/snapshotIndex.ts"
   }
 }

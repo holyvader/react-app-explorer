@@ -466,6 +466,14 @@ export interface AgentStatus {
   running?: string;
 }
 
+/** An uncommitted change in a project folder (GET /api/git/changes): what "Revert all changes" would undo. */
+export interface ProjectChange {
+  /** Relative to the project folder. */
+  path: string;
+  /** `new`: untracked (not ignored), removed by a revert. */
+  status: "modified" | "added" | "deleted" | "renamed" | "new";
+}
+
 /** GET /api/git?path=…: the repo a folder is in, and its branches (for diff scans). */
 export interface GitOverview {
   /** Null when the folder isn't in a repo (or git is missing: see `error`). */

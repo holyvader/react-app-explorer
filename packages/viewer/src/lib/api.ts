@@ -1,4 +1,4 @@
-import type { GitOverview, GitRequestList, GitTools, RequestSource, ScanEvent, Snapshot, SnapshotIndexEntry } from "@rae/schema";
+import type { GitOverview, GitRequestList, GitTools, ProjectChange, RequestSource, ScanEvent, Snapshot, SnapshotIndexEntry } from "@rae/schema";
 import { applyDiff } from "./diff.ts";
 
 export interface SnapshotList {
@@ -160,4 +160,20 @@ export async function deleteSnapshots(files: string[]): Promise<string[]> {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error ?? `Delete failed (${res.status})`);
   return data.removed ?? [];
+}
+
+/** Every uncommitted change in a project folder (new files too): what "Revert all changes" would undo. */
+export async function fetchProjectChanges(path: string): Promise<ProjectChange[]> {
+  const res = await fetch(`/api/git/changes?path=${encodeURIComponent(path)}`);
+  const data = (await res.json().catch(() => ({}))) as { changes?: ProjectChange[]; error?: string };
+  if (!res.ok || !data.changes) throw new Error(data.error ?? `Couldn't list the changes (${res.status})`);
+  return data.changes;
+}
+
+/** Reverts a project folder to its last commit; `backup` is a commit holding what was reverted. */
+export async function revertProject(path: string): Promise<{ reverted: number; backup: string | null }> {
+  const res = await fetch("/api/git/revert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) });
+  const data = (await res.json().catch(() => ({}))) as { reverted?: number; backup?: string | null; error?: string };
+  if (!res.ok || data.reverted === undefined) throw new Error(data.error ?? `Couldn't revert (${res.status})`);
+  return { reverted: data.reverted, backup: data.backup ?? null };
 }

@@ -88,6 +88,11 @@ description: Build, run or change the desktop app (Electron, packages/desktop) a
   Discard (`discardChanges`) diffs the baseline commit against a fresh worktree commit and writes the
   baseline's blobs back (bytes, binary-safe), removes what Claude added (and the folders left empty), only
   inside the project folder; refused while Claude works or a project is opening.
+- Revert all changes (branch chip → "Revert all changes…", `scanner/src/revert.ts`): GET /api/git/changes lists
+  every uncommitted change in the project folder (untracked too, `.explorer/` out); POST /api/git/revert saves a
+  backup commit (`worktreeCommit`, no ref) then `git reset` / `checkout` / `clean -fd` scoped to the folder
+  (ignored files and the rest of a monorepo stay), and returns the backup sha (`git checkout <sha> -- .` restores).
+  A dialog opened from a popover waits for the popover to close (180 ms): its focus going back would close it.
 - Scripts list a built-in `(install)` first (`INSTALL_SCRIPT` in @rae/schema): `<package manager> install`.
 - **Diagnosing a user's machine:** the app's server logs to `~/Library/Logs/dev.rae.explorer/server.log`
   (the previous run is kept as `.1`). It records startup facts (macOS version, CPU, temp folder, the

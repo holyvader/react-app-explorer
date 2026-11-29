@@ -9,6 +9,7 @@ import { dismissRun, followRun, listRuns, listScripts, runScript, stopRun } from
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent } from "../scanner/src/agent.ts";
 import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { discardChanges, getBaseline } from "../scanner/src/sessionDiff.ts";
+import { projectChanges, revertProject } from "../scanner/src/revert.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
 
 const SOURCE_FILE = /\.(tsx?|jsx?|mjs|cjs|mts|cts)$/;
@@ -58,6 +59,7 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *                                                snapshots dir (diff: base / head / request refs)
  *   GET /api/editors          → { editors: ["idea", "vscode"…] | null } (null: the OS couldn't be asked)
  *   GET /api/git?path=…, /api/git/requests?path=… → repo, branches; open pull / merge requests
+ *   GET /api/git/changes?path=… → uncommitted changes; POST /api/git/revert {path} → back to the last commit (backup first)
  *   GET /api/scripts?path=…   → the folder's package.json scripts, its package manager, its runs
  *   POST /api/scripts/run {path, script} / stop {id} / dismiss {id} (a finished run forgotten); GET /api/scripts/log?id=…&from=… → output (NDJSON)
  *   GET /api/agent → AgentStatus; POST /api/agent {path, prompt, resume?, model?, snapshot?} → Claude Code (NDJSON
@@ -168,6 +170,33 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       // git, for diff scans: the repo a folder is in and its branches; open pull / merge requests (network)
       server.middlewares.use("/api/git", async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
+        if (url.pathname === "/revert") {
+          if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+          if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+          let at: unknown;
+          try {
+            at = (JSON.parse(await readBody(req)) as { path?: unknown }).path;
+          } catch {
+            return json(res, 400, { error: "Invalid JSON body" });
+          }
+          if (typeof at !== "string" || !at) return json(res, 400, { error: "path is required" });
+          if (agentRunning()) return json(res, 409, { error: "Claude is working on the project: stop it first" });
+          if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
+          try {
+            return json(res, 200, await revertProject(resolve(at)));
+          } catch (e) {
+            return json(res, 400, { error: (e as Error).message });
+          }
+        }
+        if (url.pathname === "/changes") {
+          const q = url.searchParams.get("path");
+          if (!q) return json(res, 400, { error: "path is required" });
+          try {
+            return json(res, 200, { changes: await projectChanges(resolve(q)) });
+          } catch (e) {
+            return json(res, 400, { error: (e as Error).message });
+          }
+        }
         if (url.pathname === "/fetch" || url.pathname === "/pull") {
           if (req.method !== "POST") return json(res, 405, { error: "POST only" });
           if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });

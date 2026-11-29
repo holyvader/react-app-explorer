@@ -3,6 +3,7 @@ import { IconArrowDown, IconBranch, IconChevronDown, IconDiff, IconRescan, IconS
 import type { GitBranch, GitOverview, GitRepo, GitRequest, GitRequestList, RequestSource } from "@rae/schema";
 import { useEffect, useMemo, useState } from "react";
 import { fetchGit, fetchGitRequests, gitAction, type ScanSettings } from "../../lib/api.ts";
+import { RevertDialog } from "./RevertDialog.tsx";
 import { branchOptions, groupByPrefix, remoteLabel } from "../../lib/branches.ts";
 import { openView, read, type View } from "../../lib/projects.ts";
 import { readSetting, writeSetting } from "../../lib/settings.ts";
@@ -97,6 +98,9 @@ function BranchChip({ dir, git, shown, onRepo }: { dir: string; git: GitOverview
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<"fetch" | "pull">();
   const [note, setNote] = useState<{ text: string; bad?: boolean }>();
+  const [reverting, setReverting] = useState(false);
+  /** Each opening of the revert dialog is a fresh one (its list read again). */
+  const [revertKey, setRevertKey] = useState(0);
   const viewing = shown?.kind === "branch" ? shown.branch : undefined;
   const name = viewing ?? repo.branch ?? repo.head.slice(0, 7);
 
@@ -144,6 +148,7 @@ function BranchChip({ dir, git, shown, onRepo }: { dir: string; git: GitOverview
   const canPull = !!repo.remote && !!repo.branch && !repo.dirty;
 
   return (
+    <>
     <Popover
       open={open}
       onOpenChange={(o) => {
@@ -212,6 +217,25 @@ function BranchChip({ dir, git, shown, onRepo }: { dir: string; git: GitOverview
           </span>
           <span className="rae-git-branch__note">what's on disk{repo.dirty ? ", uncommitted changes included" : ""}</span>
         </chakra.button>
+        {shown?.kind === "worktree" && (
+          <chakra.button
+            type="button"
+            className="rae-git-branch rae-git-branch--row"
+            title="Put the project folder back to its last commit (a backup is saved first)"
+            onClick={() => {
+              setOpen(false);
+              setRevertKey((k) => k + 1);
+              // after the popover has closed (140 ms): its focus going back to the chip would
+              // otherwise count as a click outside the dialog and close it at once
+              setTimeout(() => setReverting(true), 180);
+            }}
+          >
+            <span className="rae-git-branch__name" style={{ fontFamily: "inherit", fontWeight: 500, color: "var(--chakra-colors-diff-removed-fg)" }}>
+              Revert all changes…
+            </span>
+            <span className="rae-git-branch__note">back to the last commit</span>
+          </chakra.button>
+        )}
       </Box>
       <Flex align="center" gap="2" mx="3" my="1.5" h="30px" px="2.5" rounded="l2" borderWidth="1px" borderColor="border.emphasized" bg="bg.subtle" color="fg.subtle">
         <IconSearch size={13} />
@@ -249,6 +273,18 @@ function BranchChip({ dir, git, shown, onRepo }: { dir: string; git: GitOverview
         ))}
       </Box>
     </Popover>
+    <RevertDialog
+      key={revertKey}
+      dir={dir}
+      open={reverting}
+      onOpenChange={setReverting}
+      onReverted={() => {
+        // the files changed on disk: the project read again (quietly), the branch chip told
+        void read(dir, {}, true);
+        void fetchGit(dir).then(onRepo).catch(() => {});
+      }}
+    />
+    </>
   );
 }
 

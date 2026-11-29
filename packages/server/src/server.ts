@@ -20,6 +20,7 @@ import { isBranchName } from "@rae/scanner/git";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent, type AgentEvent } from "@rae/scanner/agent";
 import { refreshSnapshot } from "@rae/scanner/refresh";
 import { discardChanges, getBaseline } from "@rae/scanner/session-diff";
+import { projectChanges, revertProject } from "@rae/scanner/revert";
 
 const { values } = parseArgs({
   options: {
@@ -253,6 +254,32 @@ async function api(req: Request, url: URL): Promise<Response> {
     const full = join(snapshotsDir, file);
     if (!file.endsWith(".json") || !existsSync(full)) return json({ error: "not found" }, 404);
     return new Response(Bun.file(full), { headers: { "Content-Type": "application/json" } });
+  }
+
+  // Revert all changes: what would be undone (GET), and doing it (POST; a backup commit first)
+  if (path === "/api/git/changes") {
+    const q = url.searchParams.get("path");
+    if (!q) return json({ error: "path is required" }, 400);
+    try {
+      return json({ changes: await projectChanges(resolve(q)) });
+    } catch (e) {
+      return json({ error: (e as Error).message }, 400);
+    }
+  }
+  if (path === "/api/git/revert") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown };
+    if (typeof body.path !== "string" || !body.path) return json({ error: "path is required" }, 400);
+    if (agentRunning()) return json({ error: "Claude is working on the project: stop it first" }, 409);
+    if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
+    try {
+      const r = await revertProject(resolve(body.path));
+      log(`git revert: ${body.path}: ${r.reverted} change(s), backup ${r.backup ?? "none"}`);
+      return json(r);
+    } catch (e) {
+      return json({ error: (e as Error).message }, 400);
+    }
   }
 
   // git, for diff scans: the repo a folder is in and its branches; open pull / merge requests (network)
