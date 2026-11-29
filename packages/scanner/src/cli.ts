@@ -7,6 +7,7 @@ import { scanDiff } from "./diffScan.ts";
 import { parseDiffRequest } from "./gitApi.ts";
 import { scan, writeSnapshot } from "./scan.ts";
 import { latestTree } from "./latestScan.ts";
+import { refreshSnapshot } from "./refresh.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -30,11 +31,13 @@ const { values, positionals } = parseArgs({
     stats: { type: "boolean", default: false },
     stdout: { type: "boolean", default: false },
     events: { type: "boolean", default: false },
+    refresh: { type: "string" },
+    root: { type: "string" },
     help: { type: "boolean", short: "h", default: false },
   },
 });
 
-if (values.help || positionals.length === 0) {
+if (values.help || (positionals.length === 0 && !values.refresh)) {
   console.log(`Usage: rae-scan <dir|entry-file> [options]
 
 Options:
@@ -56,8 +59,28 @@ Options:
   --workers <n>       max parser workers (default: cpus - 1)
   --stats             print phase timings
   --stdout            print the snapshot JSON to stdout instead of writing a file
-  --events            write the snapshot and print progress events as NDJSON (for UIs)`);
+  --events            write the snapshot and print progress events as NDJSON (for UIs)
+  --refresh <file>    read a snapshot's project again into the same file (with --out <dir>; --no-types:
+                      structure only; --root <dir>: the project, when the file was replaced meanwhile);
+                      prints one JSON line: { file, ms, typed, nodeCount } or { error }`);
   process.exit(positionals.length ? 0 : 1);
+}
+
+// --refresh: the dev plugin's live refresh while Claude edits the project (refresh.ts)
+if (values.refresh) {
+  if (!values.out) {
+    console.log(JSON.stringify({ error: "--refresh needs --out <snapshots dir>" }));
+    process.exit(1);
+  }
+  const controller = new AbortController();
+  for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => controller.abort());
+  try {
+    console.log(JSON.stringify(await refreshSnapshot(resolve(values.out), values.refresh, { types: !values["no-types"], rootDir: values.root, signal: controller.signal })));
+    process.exit(0);
+  } catch (e) {
+    console.log(JSON.stringify({ error: (e as Error).message }));
+    process.exit(1);
+  }
 }
 
 const input = resolve(positionals[0]!);

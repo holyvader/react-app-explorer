@@ -130,7 +130,12 @@ export async function runScan(path: string, { types, merge, diff, latest }: Scan
     const data = await res.json().catch(() => ({}));
     throw new Error(data.error ?? `Couldn't open the project (${res.status})`);
   }
-  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  await readNdjson(res.body, onEvent);
+}
+
+/** Reads a stream of JSON lines (the servers' NDJSON responses), one call per line, until it ends. */
+export async function readNdjson<T>(body: ReadableStream<Uint8Array<ArrayBuffer>>, onEvent: (e: T) => void): Promise<void> {
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";
   for (;;) {
     const { value, done } = await reader.read();
@@ -139,7 +144,7 @@ export async function runScan(path: string, { types, merge, diff, latest }: Scan
     while ((nl = buf.indexOf("\n")) >= 0) {
       const line = buf.slice(0, nl).trim();
       buf = buf.slice(nl + 1);
-      if (line) onEvent(JSON.parse(line) as ScanEvent);
+      if (line) onEvent(JSON.parse(line) as T);
     }
     if (done) break;
   }

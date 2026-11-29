@@ -6,6 +6,8 @@ import type { Plugin } from "vite";
 import { installedEditors } from "../scanner/src/editors.ts";
 import { gitFetch, gitOverview, gitPull, isBranchName, gitRequests, gitReviewThreads, gitSource, gitTools, parseDiffRequest, refreshTools } from "../scanner/src/gitApi.ts";
 import { followRun, listRuns, listScripts, runScript, stopRun } from "../scanner/src/scripts.ts";
+import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent } from "../scanner/src/agent.ts";
+import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
 
 const SOURCE_FILE = /\.(tsx?|jsx?|mjs|cjs|mts|cts)$/;
@@ -57,6 +59,9 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   GET /api/git?path=…, /api/git/requests?path=… → repo, branches; open pull / merge requests
  *   GET /api/scripts?path=…   → the folder's package.json scripts, its package manager, its runs
  *   POST /api/scripts/run {path, script} / stop {id}; GET /api/scripts/log?id=…&from=… → output (NDJSON)
+ *   GET /api/agent → AgentStatus; POST /api/agent {path, prompt, resume?, model?, snapshot?} → Claude Code (NDJSON
+ *                    AgentEvents; `snapshot` is read again as files change: `bun cli.ts --refresh`)
+ *   POST /api/agent/permission {id, allow, message?} / stop {}
  * Directory comes from RAE_SNAPSHOTS (absolute, or relative to the repo root).
  * Dev-only and local: it exposes the filesystem to the page, so never deploy this server.
  */
@@ -85,6 +90,27 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
   let running = false;
   /** The running scan's snapshot file, once written (it can't be deleted until the scan ends). */
   let runningFile: string | undefined;
+
+  /** The open snapshot read again into its file while Claude edits (the scanner needs Bun: its CLI's --refresh). */
+  const refreshSnapshot = (snapshot: string, types: boolean, rootDir: string) =>
+    new Promise<RefreshResult>((ok, fail) => {
+      if (running) return fail(new Error("A project is opening: the diagram catches up after it"));
+      const child = spawn(bun, [cli, `--refresh=${snapshot}`, `--root=${rootDir}`, "--out", dir, ...(types ? [] : ["--no-types"])], { cwd: repoRoot });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (d: Buffer) => (out += d));
+      child.stderr.on("data", (d: Buffer) => (err += d));
+      child.on("error", (e) => fail(new Error(`${e.message} (is bun on PATH? set RAE_BUN)`)));
+      child.on("close", () => {
+        try {
+          const r = JSON.parse(out.trim().split("\n").at(-1) ?? "") as RefreshResult | { error: string };
+          if ("error" in r) fail(new Error(r.error));
+          else ok(r);
+        } catch {
+          fail(new Error(err.trim() || "the refresh ended without a result"));
+        }
+      });
+    });
 
   const deleteSnapshots = (files: string[]) => {
     const removed: string[] = [];
@@ -216,6 +242,44 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           return;
         }
         json(res, 404, { error: "not found" });
+      });
+
+      // Claude Code on the open project (scanner/src/agent.ts): the same routes as the desktop app's server
+      server.middlewares.use("/api/agent", async (req, res) => {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        const top = url.pathname === "/" || url.pathname === "";
+        if (top && req.method === "GET") {
+          if (url.searchParams.has("refresh")) findClaude(true);
+          return json(res, 200, agentStatus());
+        }
+        if (req.method !== "POST") return json(res, 405, { error: top ? "GET or POST only" : "POST only" });
+        if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+        let body: Record<string, unknown>;
+        try {
+          body = JSON.parse(await readBody(req));
+        } catch {
+          return json(res, 400, { error: "Invalid JSON body" });
+        }
+        if (url.pathname === "/stop") return json(res, 200, { stopped: stopAgent() });
+        if (url.pathname === "/permission") {
+          if (typeof body.id !== "string" || typeof body.allow !== "boolean") return json(res, 400, { error: "id and allow are required" });
+          return answerPermission(body.id, body.allow, typeof body.message === "string" ? body.message : undefined) ? json(res, 200, { ok: true }) : json(res, 404, { error: "No such question is waiting" });
+        }
+        if (!top) return json(res, 404, { error: "not found" });
+        const parsed = parseAgentRequest(body);
+        if ("error" in parsed) return json(res, 400, parsed);
+        if (!existsSync(resolve(parsed.path))) return json(res, 400, { error: `Path not found: ${parsed.path}` });
+        if (agentRunning()) return json(res, 409, { error: `Claude is already working in ${agentRunning()}: stop it first` });
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/x-ndjson");
+        res.setHeader("Cache-Control", "no-store");
+        // the page went away (or stopped reading): the session stops
+        const abort = new AbortController();
+        res.on("close", () => abort.abort());
+        await runAgent({ ...parsed, path: resolve(parsed.path) }, (e) => {
+          if (!res.writableEnded) res.write(JSON.stringify(e) + "\n");
+        }, { signal: abort.signal, onLog: (m) => server.config.logger.info(m), refresh: refreshSnapshot });
+        if (!res.writableEnded) res.end();
       });
 
       server.middlewares.use("/api/fs", (req, res) => {

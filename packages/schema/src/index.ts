@@ -409,6 +409,47 @@ export type ScanEvent =
   | { type: "cancelled" }
   | { type: "done" };
 
+/**
+ * A Claude Code session working on the open project (POST /api/agent → NDJSON of these).
+ * Text arrives as `delta`s while it is written, then once whole as `text`. Only the main agent's
+ * messages are sent; a subagent's file edits still come as `file` events.
+ */
+export type AgentEvent =
+  /** The session started (or resumed): its id continues it later (`resume`). */
+  | { type: "session"; sessionId: string; model: string; cwd: string; permissionMode: string }
+  | { type: "delta"; text: string }
+  | { type: "text"; text: string }
+  /** A tool call: `summary` is a short, readable form of its input (a path, a command). */
+  | { type: "tool"; id: string; name: string; summary: string }
+  | { type: "tool_result"; id: string; error: boolean }
+  /** A file Claude created or changed (`path` relative to the project folder; `absPath` as is). */
+  | { type: "file"; path: string; absPath: string; tool: string }
+  /** Claude asks to run a tool the permission mode doesn't allow by itself: answer with POST /api/agent/permission. */
+  | { type: "permission"; id: string; tool: string; summary: string; blockedPath?: string }
+  /** The permission was answered (here or elsewhere), or the session ended while it was waiting. */
+  | { type: "permission_done"; id: string; allowed: boolean }
+  /**
+   * The open snapshot (`snapshot` in the request) was read again into the same file: reload it.
+   * `files`: what changed since the last refresh (paths relative to the project). `typed`: with the
+   * type pass (the last refresh of a turn); otherwise unchanged files keep their cached types.
+   */
+  | { type: "refresh"; file: string; files: string[]; typed: boolean; ms: number; nodeCount: number }
+  | { type: "refresh_error"; message: string }
+  /** The turn ended: Claude's final text, and what it cost. */
+  | { type: "result"; ok: boolean; text: string; sessionId: string; turns: number; costUsd: number; ms: number }
+  | { type: "error"; message: string }
+  | { type: "cancelled" }
+  | { type: "done" };
+
+/** GET /api/agent: whether Claude Code can be started here. */
+export interface AgentStatus {
+  /** The `claude` executable used, or null when none was found (see `error`). */
+  claude: string | null;
+  error?: string;
+  /** The project a session is running in, if one is. */
+  running?: string;
+}
+
 /** GET /api/git?path=…: the repo a folder is in, and its branches (for diff scans). */
 export interface GitOverview {
   /** Null when the folder isn't in a repo (or git is missing: see `error`). */

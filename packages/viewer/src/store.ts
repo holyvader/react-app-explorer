@@ -165,6 +165,12 @@ interface ExplorerState {
   setSnapshot: (snapshot: Snapshot, name: string) => void;
   /** Same snapshot, new data (types arrived): keeps the diagram, selection and history. */
   updateSnapshot: (snapshot: Snapshot, name: string) => void;
+  /**
+   * Same snapshot, read again while Claude edits the project (`files`: the paths it changed): the
+   * diagram keeps its places, drops what no longer exists, and draws what the changed files newly
+   * declare beside it (up to the confirmation limit). Not an undo step.
+   */
+  followSnapshot: (snapshot: Snapshot, name: string, files: string[]) => void;
   setScan: (scan: ScanState | undefined) => void;
   /** No snapshot loaded (e.g. the last one was deleted). */
   unloadSnapshot: () => void;
@@ -400,6 +406,27 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     updateSnapshot: (snapshot, name) => {
       if (get().snapshotName !== name) return; // the user moved on to another snapshot
       set({ snapshot, index: buildIndex(snapshot) });
+    },
+
+    followSnapshot: (snapshot, name, files) => {
+      const s = get();
+      if (s.snapshotName !== name || !s.snapshot) return; // the user moved on to another snapshot
+      const before = s.snapshot;
+      const changed = new Set(files);
+      const index = buildIndex(snapshot);
+      const kept = s.visible.filter((id) => isKnown(snapshot, id));
+      // what the edits brought: new elements in the files Claude touched
+      const fresh = Object.values(snapshot.nodes)
+        .filter((n) => n.kind !== "external" && changed.has(n.filePath) && !before.nodes[n.id])
+        .map((n) => n.id);
+      const present = new Set(kept);
+      const toAdd = (s.addWithFile ? withFiles(snapshot, fresh) : fresh).filter((id) => !present.has(id) && isKnown(snapshot, id));
+      const added = toAdd.slice(0, s.confirmAbove);
+      const selection = s.selection.filter((id) => isKnown(snapshot, id));
+      const selectedId = s.selectedId && isKnown(snapshot, s.selectedId) ? s.selectedId : selection.at(-1);
+      // the drawn graph is derived again (changed props, relations), its elements keep their places
+      redraw({ snapshot, index, visible: [...kept, ...added], selection, selectedId }, added[0] ?? null);
+      if (added.length < toAdd.length) get().notify(`Claude added ${toAdd.length} elements: ${added.length} are on the diagram. Add the rest from the picker.`);
     },
 
     setScan: (scan) => set({ scan }),

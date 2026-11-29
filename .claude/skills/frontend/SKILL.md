@@ -21,6 +21,9 @@ src/components/picker/  adding: ExplorationPicker (the tree picker: Space, ⌘K,
 src/store.ts            zustand store (single source of UI state)
 src/graph/              pure graph logic (drawn graph, relations, square layout by relations, placement engine, library filter), no React; tests in test/
 src/lib/                pure helpers (api, conditions formatting, editor URLs, kind metadata)
+src/lib/agent.ts        Claude Code client (/api/agent): turns as NDJSON AgentEvents, permission answers, stop;
+                        `followRefresh` loads a `refresh` event's snapshot into `followSnapshot` (keeps places,
+                        drops what's gone, draws what the changed files newly declare; not an undo step)
 src/components/         React components
 e2e/smoke.ts            headless smoke test (playwright-core)
 ```

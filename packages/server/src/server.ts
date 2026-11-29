@@ -17,6 +17,8 @@ import { followRun, listRuns, listScripts, runScript, stopAllRuns, stopRun, type
 import { runScanJob, type ScanEvent } from "@rae/scanner/job";
 import { upgradeIndex } from "@rae/scanner/snapshot-index";
 import { isBranchName } from "@rae/scanner/git";
+import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent, type AgentEvent } from "@rae/scanner/agent";
+import { refreshSnapshot } from "@rae/scanner/refresh";
 
 const { values } = parseArgs({
   options: {
@@ -338,6 +340,64 @@ async function api(req: Request, url: URL): Promise<Response> {
     return new Response(stream, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
   }
 
+  // Claude Code on the open project (scanner/src/agent.ts): status, a session turn as NDJSON
+  // AgentEvents, answers to its permission questions, stop. Same routes as the Vite plugin.
+  if (path === "/api/agent") {
+    if (req.method === "GET") {
+      if (url.searchParams.has("refresh")) findClaude(true);
+      return json(agentStatus());
+    }
+    if (req.method !== "POST") return json({ error: "GET or POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const parsed = parseAgentRequest(await req.json().catch(() => null));
+    if ("error" in parsed) return json(parsed, 400);
+    if (!existsSync(resolve(parsed.path))) return json({ error: `Path not found: ${parsed.path}` }, 400);
+    if (agentRunning()) return json({ error: `Claude is already working in ${agentRunning()}: stop it first` }, 409);
+    const abort = new AbortController();
+    // the page went away (or stopped reading): the session stops
+    req.signal.addEventListener("abort", () => abort.abort());
+    const enc = new TextEncoder();
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const send = (e: AgentEvent) => {
+      if (e.type !== "delta") log(`agent: ${JSON.stringify(e).slice(0, 300)}`);
+      try {
+        controller?.enqueue(enc.encode(JSON.stringify(e) + "\n"));
+      } catch {
+        controller = undefined;
+      }
+    };
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        controller = c;
+        // the open snapshot follows the edits: read again in-process (never while a project is opening)
+        const refresh = async (snapshot: string, types: boolean, rootDir: string) => {
+          if (scanning) throw new Error("A project is opening: the diagram catches up after it");
+          return refreshSnapshot(snapshotsDir, snapshot, { types, rootDir, onWarn: (m) => log(`warn: ${m}`) });
+        };
+        void runAgent({ ...parsed, path: resolve(parsed.path) }, send, { signal: abort.signal, onLog: log, refresh }).finally(() => {
+          try {
+            controller?.close();
+          } catch {
+            /* already closed */
+          }
+        });
+      },
+      cancel() {
+        controller = undefined;
+        abort.abort();
+      },
+    });
+    return new Response(stream, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
+  }
+  if (path === "/api/agent/permission" || path === "/api/agent/stop") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const body = (await req.json().catch(() => ({}))) as { id?: unknown; allow?: unknown; message?: unknown };
+    if (path === "/api/agent/stop") return json({ stopped: stopAgent() });
+    if (typeof body.id !== "string" || typeof body.allow !== "boolean") return json({ error: "id and allow are required" }, 400);
+    return answerPermission(body.id, body.allow, typeof body.message === "string" ? body.message : undefined) ? json({ ok: true }) : json({ error: "No such question is waiting" }, 404);
+  }
+
   if (path === "/api/fs") {
     const q = url.searchParams.get("path");
     const dir = q ? resolve(q) : homedir();
@@ -438,7 +498,13 @@ log(`listening on 127.0.0.1:${server.port}`);
 // package.json scripts running, in their own process groups); a closed stdin means the same.
 process.stdin.on("data", (d) => {
   // a short grace for the scripts to stop, then they're killed (the app waits 400 ms in all)
-  if (String(d).includes("quit")) void stopAllRuns(150).then(() => process.exit(0));
+  if (String(d).includes("quit")) {
+    stopAgent(); // its `claude` process is stopped with it
+    void stopAllRuns(150).then(() => process.exit(0));
+  }
 });
-process.stdin.on("end", () => void stopAllRuns(150));
+process.stdin.on("end", () => {
+  stopAgent();
+  void stopAllRuns(150);
+});
 console.log(`RAE_SERVER_URL=http://127.0.0.1:${server.port}`);

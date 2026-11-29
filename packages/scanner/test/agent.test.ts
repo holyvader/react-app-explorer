@@ -1,0 +1,242 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { agentRunning, answerPermission, createFollower, findClaude, parseAgentRequest, runAgent, stopAgent, summarize, type AgentEvent } from "../src/agent.ts";
+
+// A stand-in for the SDK's query(): plays a scripted session against the options runAgent passes.
+type Script = (options: Options) => AsyncGenerator<SDKMessage>;
+const fakeQuery = (script: Script) => ((p: { prompt: string; options?: Options }) => script(p.options!)) as never;
+
+const msg = (m: Record<string, unknown>) => ({ uuid: "u", session_id: "s1", parent_tool_use_id: null, ...m }) as unknown as SDKMessage;
+const init = msg({ type: "system", subtype: "init", model: "claude-opus-5-5", cwd: "/p", permissionMode: "acceptEdits", tools: [], mcp_servers: [], apiKeySource: "none", claude_code_version: "x", slash_commands: [] });
+const result = msg({ type: "result", subtype: "success", result: "Done.", is_error: false, num_turns: 2, total_cost_usd: 0.01, duration_ms: 5 });
+
+let dir: string;
+beforeAll(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "rae-agent-")));
+  process.env.RAE_CLAUDE_PATH = "/bin/sh"; // any executable: the fake query never starts it
+  findClaude(true);
+});
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+  delete process.env.RAE_CLAUDE_PATH;
+  findClaude(true);
+});
+
+async function run(script: Script, onEvent?: (e: AgentEvent) => void) {
+  const events: AgentEvent[] = [];
+  await runAgent({ path: dir, prompt: "go" }, (e) => (events.push(e), onEvent?.(e)), { query: fakeQuery(script), watch: false });
+  return events;
+}
+
+describe("runAgent", () => {
+  test("session, streamed text, tool calls, edited files, result, done", async () => {
+    let seen: Options | undefined;
+    const events = await run(async function* (o) {
+      seen = o;
+      yield init;
+      yield msg({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Edit" } } });
+      yield msg({ type: "assistant", message: { content: [{ type: "text", text: "Editing." }, { type: "tool_use", id: "t1", name: "Edit", input: { file_path: join(dir, "src/App.tsx") } }] } });
+      // what the CLI does after the edit: runs the PostToolUse hook
+      const hook = o.hooks!.PostToolUse![0]!;
+      expect(new RegExp(`^(${hook.matcher})$`).test("Edit")).toBe(true);
+      await hook.hooks[0]!({ hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: { file_path: join(dir, "src/App.tsx") }, tool_response: {}, tool_use_id: "t1", session_id: "s1", transcript_path: "", cwd: dir } as never, "t1", { signal: new AbortController().signal });
+      yield msg({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } });
+      // a subagent's messages stay out
+      yield msg({ type: "assistant", parent_tool_use_id: "t9", message: { content: [{ type: "text", text: "inner" }] } });
+      yield result;
+    });
+    expect(seen?.cwd).toBe(dir);
+    expect(seen?.permissionMode).toBe("acceptEdits");
+    expect(seen?.pathToClaudeCodeExecutable).toBe("/bin/sh");
+    expect(events.map((e) => e.type)).toEqual(["session", "delta", "text", "tool", "file", "tool_result", "result", "done"]);
+    expect(events.find((e) => e.type === "tool")).toMatchObject({ name: "Edit", summary: "src/App.tsx" });
+    expect(events.find((e) => e.type === "file")).toMatchObject({ path: "src/App.tsx", tool: "Edit" });
+    expect(events.find((e) => e.type === "result")).toMatchObject({ ok: true, text: "Done.", sessionId: "s1", costUsd: 0.01 });
+    expect(agentRunning()).toBeUndefined();
+  });
+
+  test("permission questions wait for an answer", async () => {
+    let decision: unknown;
+    const events = await run(
+      async function* (o) {
+        yield init;
+        decision = await o.canUseTool!("Bash", { command: "rm -rf build" }, { signal: new AbortController().signal, toolUseID: "t2" } as never);
+        yield result;
+      },
+      (e) => {
+        if (e.type === "permission") queueMicrotask(() => expect(answerPermission(e.id, false, "no")).toBe(true));
+      },
+    );
+    expect(events.find((e) => e.type === "permission")).toMatchObject({ id: "t2", tool: "Bash", summary: "rm -rf build" });
+    expect(events.find((e) => e.type === "permission_done")).toMatchObject({ id: "t2", allowed: false });
+    expect(decision).toEqual({ behavior: "deny", message: "no" });
+  });
+
+  test("stopping: a waiting question is denied, cancelled then done", async () => {
+    const events = await run(
+      async function* (o) {
+        yield init;
+        const abort = o.abortController!;
+        const answer = o.canUseTool!("WebFetch", { url: "https://x.dev" }, { signal: abort.signal, toolUseID: "t3" } as never);
+        await answer;
+        if (abort.signal.aborted) throw new Error("aborted");
+      },
+      (e) => {
+        if (e.type === "permission") queueMicrotask(() => expect(stopAgent()).toBe(true));
+      },
+    );
+    expect(events.map((e) => e.type)).toEqual(["session", "permission", "permission_done", "cancelled", "done"]);
+  });
+
+  test("one session at a time; failures become an error event", async () => {
+    let release!: () => void;
+    const first = run(async function* () {
+      yield init;
+      await new Promise<void>((r) => (release = r));
+    });
+    await Bun.sleep(5);
+    expect(agentRunning()).toBe(dir);
+    const second = await run(async function* () {});
+    expect(second[0]).toMatchObject({ type: "error" });
+    release();
+    await first;
+    // oxlint-disable-next-line require-yield -- a session that fails before its first message
+    const failed = await run(async function* () {
+      throw new Error("Claude Code exited with code 1");
+    });
+    expect(failed).toEqual([{ type: "error", message: "Claude Code exited with code 1" }, { type: "done" }]);
+    // an error result, then the SDK's throw: said once
+    const errResult = msg({ type: "result", subtype: "error_during_execution", errors: ["Not logged in"], is_error: true, num_turns: 1, total_cost_usd: 0, duration_ms: 1 });
+    const once = await run(async function* () {
+      yield errResult;
+      throw new Error("Claude Code returned an error result: Not logged in");
+    });
+    expect(once.map((e) => e.type)).toEqual(["result", "done"]);
+    expect(once[0]).toMatchObject({ ok: false, text: "Not logged in" });
+  });
+});
+
+describe("parseAgentRequest / summarize", () => {
+  test("checks the body", () => {
+    expect(parseAgentRequest({ path: "/p", prompt: "hi" })).toEqual({ path: "/p", prompt: "hi" });
+    expect(parseAgentRequest({ path: "/p", prompt: " " })).toEqual({ error: "prompt is required" });
+    expect(parseAgentRequest({ path: "/p", prompt: "hi", resume: "--evil" })).not.toHaveProperty("path");
+    expect(parseAgentRequest({ path: "/p", prompt: "hi", model: "opus; rm" })).toEqual({ error: "model must be a model name" });
+  });
+  test("short forms of tool inputs", () => {
+    expect(summarize("/p", "Read", { file_path: "/p/a/b.ts" })).toBe("a/b.ts");
+    expect(summarize("/p", "Read", { file_path: "/elsewhere/x.ts" })).toBe("/elsewhere/x.ts");
+    expect(summarize("/p", "Grep", { pattern: "useX", path: "/p/src" })).toBe("useX in src");
+  });
+});
+
+describe("following edits", () => {
+  const follow = { debounceMs: 20, maxWaitMs: 60 };
+  const fakeRefresh = (calls: { snapshot: string; types: boolean }[]) => async (snapshot: string, types: boolean) => {
+    calls.push({ snapshot, types });
+    await Bun.sleep(5);
+    return { file: snapshot, ms: 5, typed: types, nodeCount: 1 };
+  };
+
+  test("edits are refreshed once quiet, then typed after the turn", async () => {
+    const calls: { snapshot: string; types: boolean }[] = [];
+    const events: AgentEvent[] = [];
+    await runAgent(
+      { path: dir, prompt: "go", snapshot: "s.json" },
+      (e) => events.push(e),
+      {
+        watch: false,
+        follow,
+        refresh: fakeRefresh(calls),
+        query: fakeQuery(async function* (o) {
+          yield init;
+          const hook = o.hooks!.PostToolUse![0]!.hooks[0]!;
+          const edit = (f: string) => hook({ hook_event_name: "PostToolUse", tool_name: "Write", tool_input: { file_path: join(dir, f) } } as never, "t", { signal: new AbortController().signal });
+          await edit("a.tsx");
+          await edit("b.tsx"); // in the same quiet window: one refresh for both
+          await Bun.sleep(60);
+          yield result;
+        }),
+      },
+    );
+    expect(calls).toEqual([
+      { snapshot: "s.json", types: false },
+      { snapshot: "s.json", types: true },
+    ]);
+    const refreshes = events.filter((e) => e.type === "refresh");
+    expect(refreshes[0]).toMatchObject({ files: ["a.tsx", "b.tsx"], typed: false });
+    expect(refreshes[1]).toMatchObject({ files: [], typed: true });
+    expect(events.at(-1)).toEqual({ type: "done" });
+    expect(events.findIndex((e) => e.type === "result")).toBeLessThan(events.indexOf(refreshes[1]!));
+  });
+
+  test("once a refresh names another snapshot (the viewer replaced it), the next ones follow it", async () => {
+    const asked: string[] = [];
+    await runAgent({ path: dir, prompt: "go", snapshot: "old.json" }, () => {}, {
+      watch: false,
+      follow,
+      refresh: async (snapshot, types, rootDir) => {
+        asked.push(snapshot);
+        expect(rootDir).toBe(dir);
+        return { file: "new.json", ms: 1, typed: types, nodeCount: 1 };
+      },
+      query: fakeQuery(async function* (o) {
+        yield init;
+        const hook = o.hooks!.PostToolUse![0]!.hooks[0]!;
+        await hook({ hook_event_name: "PostToolUse", tool_name: "Write", tool_input: { file_path: join(dir, "a.tsx") } } as never, "t", { signal: new AbortController().signal });
+        await Bun.sleep(60);
+        yield result;
+      }),
+    });
+    expect(asked).toEqual(["old.json", "new.json"]);
+  });
+
+  test("a long run of edits still refreshes (max wait); none without edits", async () => {
+    const calls: { snapshot: string; types: boolean }[] = [];
+    const events: AgentEvent[] = [];
+    const f = createFollower((t) => fakeRefresh(calls)("s.json", t), (e) => events.push(e), follow);
+    for (let i = 0; i < 8; i++) {
+      f.changed(`f${i}.ts`);
+      await Bun.sleep(12); // always inside the debounce
+    }
+    expect(calls.length).toBeGreaterThanOrEqual(1);
+    await f.finish(true);
+    expect(calls.at(-1)).toEqual({ snapshot: "s.json", types: true });
+    expect(events.flatMap((e) => (e.type === "refresh" ? e.files : []))).toEqual(["f0.ts", "f1.ts", "f2.ts", "f3.ts", "f4.ts", "f5.ts", "f6.ts", "f7.ts"]);
+
+    const idle: { snapshot: string; types: boolean }[] = [];
+    await createFollower((t) => fakeRefresh(idle)("s.json", t), () => {}).finish(true);
+    expect(idle).toEqual([]);
+  });
+
+  test("a failed refresh is an event; the session goes on", async () => {
+    const events: AgentEvent[] = [];
+    const f = createFollower(async () => Promise.reject(new Error("A project is opening")), (e) => events.push(e), follow);
+    f.changed("a.ts");
+    await f.finish(false);
+    expect(events).toEqual([{ type: "refresh_error", message: "A project is opening" }]);
+  });
+
+  test("edits made outside the edit tools are seen by the watcher", async () => {
+    const calls: { snapshot: string; types: boolean }[] = [];
+    const events: AgentEvent[] = [];
+    await runAgent({ path: dir, prompt: "go", snapshot: "s.json" }, (e) => events.push(e), {
+      follow,
+      refresh: fakeRefresh(calls),
+      query: fakeQuery(async function* () {
+        yield init;
+        await Bun.sleep(50); // the watcher starts
+        writeFileSync(join(dir, "gen.ts"), "export const x = 1;\n"); // e.g. a codegen run through Bash
+        writeFileSync(join(dir, "notes.md"), "not code\n");
+        await Bun.sleep(1300); // past the watcher's wait for the hook
+        yield result;
+      }),
+    });
+    expect(events.filter((e) => e.type === "file").map((e) => (e as { path: string; tool: string }).path)).toEqual(["gen.ts"]);
+    expect(events.find((e) => e.type === "file")).toMatchObject({ tool: "watch" });
+    expect(calls.map((c) => c.types)).toEqual([false, true]);
+  });
+});

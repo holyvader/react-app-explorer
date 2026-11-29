@@ -7,6 +7,7 @@
     "rae-scan": "./src/cli.ts"
   },
   "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.332",
     "@rae/schema": "workspace:*",
     "oxc-parser": "^0.156.0",
     "oxc-resolver": "^11.24.2",
@@ -19,6 +20,8 @@
     "./git": "./src/gitApi.ts",
     "./editors": "./src/editors.ts",
     "./scripts": "./src/scripts.ts",
+    "./agent": "./src/agent.ts",
+    "./refresh": "./src/refresh.ts",
     "./snapshot-index": "./src/snapshotIndex.ts"
   }
 }

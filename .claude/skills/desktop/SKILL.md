@@ -71,6 +71,16 @@ description: Build, run or change the desktop app (Electron, packages/desktop) a
 - Downloaded builds are still quarantined and not notarized: users need right-click → Open, or
   `xattr -dr com.apple.quarantine "/Applications/React App Explorer.app"`. A real fix needs a
   Developer ID certificate plus notarization.
+- **Claude Code (`/api/agent`, `scanner/src/agent.ts`)** runs the user's installed `claude` through the
+  Agent SDK (`pathToClaudeCodeExecutable`), never the SDK's bundled binary (the optional
+  `@anthropic-ai/claude-agent-sdk-<platform>` packages, ~380 MB, stay out of the app). An app launched
+  from Finder gets launchd's short PATH, so `findClaude` also looks in `~/.local/bin`, `/opt/homebrew/bin`…
+  (`RAE_CLAUDE_PATH` overrides). Test the sidecar with `env -i HOME USER LOGNAME TMPDIR PATH=/usr/bin:/bin`:
+  without `USER`/`TMPDIR` the CLI can't read its Keychain login and answers "Not logged in".
+  With `snapshot` in the request the open snapshot follows the edits (`scanner/src/refresh.ts`: same
+  file, debounced, typed once per turn); the sidecar refreshes in-process, the Vite plugin through
+  `cli.ts --refresh`. The viewer's own refresh deletes older snapshots, so a refresh whose file is gone
+  takes the project's newest working-tree snapshot (`--root`) and the session follows that one.
 - **Diagnosing a user's machine:** the app's server logs to `~/Library/Logs/dev.rae.explorer/server.log`
   (the previous run is kept as `.1`). It records startup facts (macOS version, CPU, temp folder, the
   TypeScript binary and its lib files) and every scan step. Ask for this file first.
