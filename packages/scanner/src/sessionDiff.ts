@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants as fsc, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { Snapshot, SnapshotDiff } from "@rae/schema";
@@ -145,8 +145,9 @@ interface RawChange {
   status: "A" | "M" | "D" | "R" | "T";
   path: string;
   from?: string;
-  /** The base's mode (`120000`: a symlink); "000000" when it didn't exist there. */
+  /** The base's mode (`120000`: a symlink, `160000`: a submodule); "000000" when it didn't exist there. */
   baseMode: string;
+  headMode: string;
 }
 
 /** `git diff --raw` between two commits: every byte-level change, with modes (for symlinks). */
@@ -156,13 +157,13 @@ async function rawChanges(root: string, a: string, b: string): Promise<RawChange
   const changes: RawChange[] = [];
   for (let i = 0; i < parts.length && parts[i]; ) {
     // ":<base mode> <head mode> <base sha> <head sha> <status>"
-    const [baseMode = "000000", , , , code = ""] = parts[i++]!.slice(1).split(" ");
+    const [baseMode = "000000", headMode = "000000", , , code = ""] = parts[i++]!.slice(1).split(" ");
     const status = code[0] as RawChange["status"];
     if (status === "R" || code[0] === "C") {
       const from = parts[i++]!;
       const path = parts[i++]!;
-      changes.push(code[0] === "C" ? { status: "A", path, baseMode: "000000" } : { status: "R", path, from, baseMode });
-    } else changes.push({ status, path: parts[i++]!, baseMode });
+      changes.push(code[0] === "C" ? { status: "A", path, baseMode: "000000", headMode } : { status: "R", path, from, baseMode, headMode });
+    } else changes.push({ status, path: parts[i++]!, baseMode, headMode });
   }
   return changes;
 }
@@ -200,26 +201,44 @@ export async function discardChanges(b: Baseline): Promise<string[]> {
     const parent = real(dirname(join(root, path)));
     return parent === projectReal || parent.startsWith(projectReal + sep) || !existsSync(dirname(join(root, path)));
   };
-  /** Removes the path itself, never what a symlink there points to. */
-  const unlinkSelf = (abs: string) => {
+  /**
+   * Removes a file or symlink at the path (never what a link points to). A directory in the way is
+   * never deleted: false, and the path is refused.
+   */
+  const unlinkSelf = (abs: string): boolean => {
     try {
-      const st = lstatSync(abs);
-      if (st.isSymbolicLink() || st.isFile()) unlinkSync(abs);
-      else rmSync(abs, { recursive: true, force: true });
+      if (lstatSync(abs).isDirectory()) return false;
+      unlinkSync(abs);
     } catch {
       /* not there */
     }
+    return true;
   };
-  const restore = async (path: string, mode: string) => {
+  /**
+   * Puts a path back. The content is read first; the containment check, the unlink and the write then
+   * run with nothing in between, and the write refuses to follow a link that appears anyway (O_NOFOLLOW,
+   * O_EXCL). False when the path had to be refused.
+   */
+  const restore = async (path: string, mode: string): Promise<boolean> => {
+    const bytes = await blob(root, b.sha!, path);
+    if (!safe(path)) return false;
     const abs = join(root, path);
     mkdirSync(dirname(abs), { recursive: true });
-    unlinkSelf(abs); // a symlink Claude left there is replaced, not written through
-    const bytes = await blob(root, b.sha!, path);
-    if (mode === "120000") symlinkSync(bytes.toString("utf8"), abs);
-    else writeFileSync(abs, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
+    if (!safe(path) || !unlinkSelf(abs)) return false;
+    if (mode === "120000") {
+      symlinkSync(bytes.toString("utf8"), abs); // fails if anything is there
+      return true;
+    }
+    const fd = openSync(abs, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, mode === "100755" ? 0o755 : 0o644);
+    try {
+      writeSync(fd, bytes);
+    } finally {
+      closeSync(fd);
+    }
+    return true;
   };
-  const remove = (path: string) => {
-    unlinkSelf(join(root, path));
+  const remove = (path: string): boolean => {
+    if (!safe(path) || !unlinkSelf(join(root, path))) return false;
     // the folders it leaves empty go too, up to the project
     for (let d = dirname(join(root, path)); d.startsWith(b.dir + sep); d = dirname(d)) {
       try {
@@ -229,24 +248,32 @@ export async function discardChanges(b: Baseline): Promise<string[]> {
         break;
       }
     }
+    return true;
   };
 
   const done: string[] = [];
+  const short = (p: string) => p.slice(prefix.length);
   for (const f of await rawChanges(root, b.sha, now)) {
     const touched = [f.path, ...(f.from ? [f.from] : [])].filter(inside);
     if (!touched.length) continue;
-    const bad = touched.filter((p) => !safe(p));
-    if (bad.length) {
-      refused.push(...bad.map((p) => p.slice(prefix.length)));
+    // submodules are other repositories: never touched here
+    if (f.baseMode === "160000" || f.headMode === "160000") {
+      refused.push(...touched.map(short));
       continue;
     }
-    if (f.status === "R") {
-      if (inside(f.path)) remove(f.path);
-      if (inside(f.from)) await restore(f.from, f.baseMode);
-    } else if (f.status === "A") remove(f.path);
-    else await restore(f.path, f.baseMode);
-    done.push((f.status === "R" && f.from ? f.from : f.path).slice(prefix.length));
+    let ok = true;
+    try {
+      if (f.status === "R") {
+        if (inside(f.path)) ok = remove(f.path) && ok;
+        if (inside(f.from)) ok = (await restore(f.from, f.baseMode)) && ok;
+      } else if (f.status === "A") ok = remove(f.path);
+      else ok = await restore(f.path, f.baseMode);
+    } catch {
+      ok = false; // a link appeared, or the write failed: refused, not followed
+    }
+    if (ok) done.push(short(f.status === "R" && f.from ? f.from : f.path));
+    else refused.push(...touched.map(short));
   }
-  if (refused.length) throw new Error(`Put back ${done.length} ${done.length === 1 ? "file" : "files"}, but not these: they're behind a symbolic link or outside the project (${refused.join(", ")}). Check them by hand.`);
+  if (refused.length) throw new Error(`Put back ${done.length} ${done.length === 1 ? "file" : "files"}, but not these: a symbolic link, a folder or a submodule is in the way, or they're outside the project (${refused.join(", ")}). Check them by hand.`);
   return done;
 }

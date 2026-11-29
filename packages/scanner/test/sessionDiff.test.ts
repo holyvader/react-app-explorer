@@ -186,3 +186,21 @@ describe("discardChanges: exact and contained", () => {
     expect(existsSync(join(outside, "lib"))).toBe(false);
   });
 });
+
+describe("discardChanges never deletes a folder", () => {
+  test("a folder where a file was is refused and reported, not removed", async () => {
+    const { existsSync } = await import("node:fs");
+    const { dir, file } = await project("folder-in-way", true);
+    put(dir, ".gitignore", "*.log\n");
+    sh(dir, "add", ".gitignore");
+    sh(dir, "commit", "-qm", "ignore logs");
+    const b = await createBaseline(dir, file);
+    // a folder where the file was, holding something git doesn't track (so no "added" file explains it)
+    rmSync(join(dir, "src/Old.tsx"));
+    mkdirSync(join(dir, "src/Old.tsx"));
+    put(dir, "src/Old.tsx/precious.log", "keep me");
+    const { discardChanges } = await import("../src/sessionDiff.ts");
+    await expect(discardChanges(b)).rejects.toThrow("src/Old.tsx");
+    expect(existsSync(join(dir, "src/Old.tsx/precious.log"))).toBe(true);
+  });
+});
