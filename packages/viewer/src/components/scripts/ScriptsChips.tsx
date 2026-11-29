@@ -42,27 +42,32 @@ export function ScriptsChips() {
         <IconScripts size={14} /> Scripts
       </Chip>
       {shown.map((r) => {
-        const failed = r.summary.status === "failed";
-        const chip = (
-          <Chip
-            key={r.summary.id}
-            type="button"
-            title={`${scriptLabel(r.summary.script)}: ${runWords(r.summary)}`}
-            color={failed ? "diff.removed.fg" : undefined}
-            bg={open && selected === r.summary.script ? "bg.muted" : undefined}
-            pr={failed ? "1" : undefined}
-            onClick={() => show(r.summary.script)}
-          >
-            <RunMark run={r} />
-            <Box as="span">{scriptLabel(r.summary.script)}</Box>
-          </Chip>
-        );
-        if (!failed) return chip;
-        // a failed run's chip stays until dismissed (the × beside it, not inside the button)
+        const on = open && selected === r.summary.script;
+        if (r.summary.status !== "failed")
+          return (
+            <Chip key={r.summary.id} type="button" title={`${scriptLabel(r.summary.script)}: ${runWords(r.summary)}`} bg={on ? "bg.muted" : undefined} onClick={() => show(r.summary.script)}>
+              <RunMark run={r} />
+              <Box as="span">{scriptLabel(r.summary.script)}</Box>
+            </Chip>
+          );
+        // a failed run: red, no status mark (its × says it can go); one badge, so hover and the
+        // open state cover the name and the × alike
         return (
-          <Flex key={r.summary.id} align="center" flexShrink={0}>
-            {chip}
-            <ActionIconButton label={`Dismiss ${scriptLabel(r.summary.script)}`} icon={<IconClose />} size="2xs" minW="20px" h="20px" color="diff.removed.fg" onClick={() => void dismiss(r.summary.script)} />
+          <Flex
+            key={r.summary.id}
+            align="center"
+            h="26px"
+            rounded="l2"
+            flexShrink={0}
+            color="diff.removed.fg"
+            bg={on ? "bg.muted" : undefined}
+            _hover={{ bg: "bg.muted" }}
+            css={{ "& button": { background: "transparent" }, "& button:hover": { background: "transparent" } }}
+          >
+            <Chip type="button" title={`${scriptLabel(r.summary.script)}: ${runWords(r.summary)}`} color="inherit" pr="0.5" _hover={{ color: "inherit" }} onClick={() => show(r.summary.script)}>
+              <Box as="span">{scriptLabel(r.summary.script)}</Box>
+            </Chip>
+            <ActionIconButton label={`Dismiss ${scriptLabel(r.summary.script)}`} icon={<IconClose />} size="2xs" minW="20px" h="20px" mr="1" color="inherit" opacity={0.75} _hover={{ opacity: 1 }} onClick={() => void dismiss(r.summary.script)} />
           </Flex>
         );
       })}
