@@ -2,6 +2,7 @@ import { ActionIconButton, Box, Button, EmptyState, Flex, Panel, PanelBar, Spinn
 import { IconAgent, IconArrowUp, IconCheck, IconClose, IconFile, IconNewChat, IconPermission, IconRescan, IconScripts, IconSearch, IconStop, IconWarning } from "@rae/design-system/icons";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { type AgentItem, useAgent } from "../../lib/agent.ts";
+import { reveal } from "../../lib/reveal.ts";
 import { readSetting, writeSetting } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
 import { Markdown } from "./Markdown.tsx";
@@ -258,6 +259,8 @@ const formatMs = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms / 1
 function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission" }> }) {
   const { answer } = useAgent.getState();
   const waiting = item.state === "waiting";
+  // as it will run: invisible and reordering characters shown as markers
+  const shown = reveal(item.input);
   return (
     <Box borderWidth="1px" borderColor={waiting ? "border.emphasized" : "border.muted"} rounded="l3" px="3" py="2.5" bg={waiting ? "bg.subtle" : undefined}>
       <Flex align="center" gap="2" mb="1.5" color={waiting ? "fg" : "fg.muted"}>
@@ -287,8 +290,26 @@ function PermissionCard({ item }: { item: Extract<AgentItem, { kind: "permission
         py={waiting ? "1.5" : undefined}
         aria-label={`What ${item.tool} would run`}
       >
-        {item.input}
+        {shown.parts.map((p, i) =>
+          "text" in p ? (
+            p.text
+          ) : (
+            <Box as="mark" key={i} title={p.title} bg="diff.removed.subtle" color="diff.removed.fg" rounded="2px" px="0.5">
+              {p.hidden}
+            </Box>
+          ),
+        )}
       </Box>
+      {waiting && shown.lines > 1 && (
+        <Text fontSize={textPx(11)} color="fg.subtle" mt="1">
+          {shown.lines} lines
+        </Text>
+      )}
+      {waiting && shown.hidden > 0 && (
+        <Text fontSize={textPx(11)} color="diff.removed.fg" mt="1.5">
+          This contains {shown.hidden} hidden {shown.hidden === 1 ? "character" : "characters"} (marked) that can change how it looks from what it does. Deny unless you expected them.
+        </Text>
+      )}
       {item.blockedPath && waiting && (
         <Text fontSize={textPx(11)} color="fg.subtle" mt="1.5">
           Outside the project: {item.blockedPath}

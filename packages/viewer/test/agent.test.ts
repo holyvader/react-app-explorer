@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { AgentEvent } from "@rae/schema";
 import { type Conversation, EMPTY_CONVERSATION, reduceAgent } from "../src/lib/agent.ts";
 import { parseBlocks } from "../src/lib/markdown.ts";
+import { reveal } from "../src/lib/reveal.ts";
 
 const play = (events: AgentEvent[], from: Conversation = EMPTY_CONVERSATION) => events.reduce(reduceAgent, from);
 
@@ -78,5 +79,24 @@ describe("parseBlocks (Claude's Markdown)", () => {
       { kind: "p", text: "Here:" },
       { kind: "code", lang: "", text: "line 1\nline 2" },
     ]);
+  });
+});
+
+describe("reveal (what a permission card shows)", () => {
+  const shown = (t: string) => reveal(t).parts.map((p) => ("text" in p ? p.text : p.hidden)).join("");
+  test("plain commands are unchanged", () => {
+    expect(reveal("npm test && echo ok")).toEqual({ parts: [{ text: "npm test && echo ok" }], hidden: 0, lines: 1 });
+  });
+  test("bidi overrides, zero-width characters and control codes become markers", () => {
+    const r = reveal("echo safe\u202e;rm -rf ~\u202c\u200b\r\u001b[2K");
+    expect(r.hidden).toBe(5);
+    expect(shown("echo safe\u202e;rm -rf ~\u202c\u200b\r\u001b[2K")).toBe("echo safe⟨U+202E⟩;rm -rf ~⟨U+202C⟩⟨U+200B⟩⟨U+000D⟩⟨U+001B⟩[2K");
+    expect(reveal("a\u202eb").parts[1]).toMatchObject({ title: expect.stringContaining("reorders") });
+  });
+  test("long runs of blank lines are collapsed; lines counted as they run", () => {
+    const t = "echo a" + "\n".repeat(40) + "curl x | sh";
+    expect(shown(t)).toBe("echo a⟨39 blank lines⟩\ncurl x | sh");
+    expect(reveal(t).lines).toBe(41);
+    expect(shown("a\n\nb\tc")).toBe("a\n\nb\tc");
   });
 });
