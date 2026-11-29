@@ -2,7 +2,7 @@ import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import type { PackageManager, RunEvent, RunSummary, ScriptsInfo } from "@rae/schema";
+import { INSTALL_SCRIPT, type PackageManager, type RunEvent, type RunSummary, type ScriptsInfo } from "@rae/schema";
 
 export type { PackageManager, RunEvent, RunSummary, ScriptsInfo };
 
@@ -12,6 +12,7 @@ export type { PackageManager, RunEvent, RunSummary, ScriptsInfo };
  *
  * Only a script the package.json names can be run, by name, through the folder's package manager
  * (found from its lockfile) — never a command line from the page, never through a shell of ours.
+ * One more is always listed first: `INSTALL_SCRIPT`, the folder's dependencies installed (`<pm> install`).
  * The child gets the user's login-shell PATH: an app started from the Finder has a bare one, and
  * scripts call `bun`, `node`, `vite`… Runs live in this process, so their output survives a page
  * reload; when the process exits, they are stopped.
@@ -44,8 +45,9 @@ export function listScripts(dir: string): ScriptsInfo | { error: string } {
   try {
     if (!statSync(at).isDirectory() || !existsSync(file)) return { error: `No package.json in ${at}` };
     const pkg = JSON.parse(readFileSync(file, "utf8")) as { name?: string; scripts?: Record<string, unknown>; packageManager?: string };
-    const scripts = Object.fromEntries(Object.entries(pkg.scripts ?? {}).filter((e): e is [string, string] => typeof e[1] === "string"));
-    return { dir: at, name: pkg.name, manager: managerOf(at, pkg), scripts };
+    const manager = managerOf(at, pkg);
+    const own = Object.entries(pkg.scripts ?? {}).filter((e): e is [string, string] => typeof e[1] === "string" && e[0] !== INSTALL_SCRIPT);
+    return { dir: at, name: pkg.name, manager, scripts: Object.fromEntries([[INSTALL_SCRIPT, `${manager} install`], ...own]) };
   } catch (e) {
     return { error: `Couldn't read ${file}: ${(e as Error).message}` };
   }
@@ -141,7 +143,9 @@ async function startRun(dir: string, script: string): Promise<RunSummary | { err
   // otherwise); the script's name then mustn't carry anything cmd.exe would read as syntax
   const viaCmd = process.platform === "win32" && /\.(cmd|bat)$/i.test(bin);
   if (viaCmd && /["%^&|<>!\r\n]/.test(script)) return { error: `"${script}" can't be run on Windows from here (its name has characters cmd.exe treats as commands)` };
-  const [cmd, args] = viaCmd ? ["cmd.exe", ["/d", "/s", "/c", `""${bin}" run "${script}""`]] : [bin, ["run", script]];
+  // the built-in install: `<pm> install`; a package.json script: `<pm> run <name>`
+  const pmArgs = script === INSTALL_SCRIPT ? ["install"] : ["run", script];
+  const [cmd, args] = viaCmd ? ["cmd.exe", ["/d", "/s", "/c", script === INSTALL_SCRIPT ? `""${bin}" install"` : `""${bin}" run "${script}""`]] : [bin, pmArgs];
   const child = spawn(cmd, args, {
     windowsVerbatimArguments: viaCmd,
     cwd: info.dir,

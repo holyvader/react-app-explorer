@@ -586,6 +586,13 @@ export interface ReviewThreadList {
 
 export type PackageManager = "bun" | "pnpm" | "yarn" | "npm";
 
+/**
+ * The built-in "install" entry listed before a folder's own scripts: its dependencies installed with
+ * its package manager (`npm install`, `bun install`, `pnpm install`, `yarn install`). A name no
+ * package.json uses (theirs can have an `install` lifecycle script of its own).
+ */
+export const INSTALL_SCRIPT = "(install)";
+
 export interface ScriptsInfo {
   /** The folder holding the package.json. */
   dir: string;

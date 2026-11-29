@@ -1,7 +1,7 @@
 import { Text, textPx } from "@rae/design-system";
 import { IconPlay } from "@rae/design-system/icons";
 import type { KeyboardEvent } from "react";
-import { matchingScripts, runWords, useScripts } from "../../lib/scripts.ts";
+import { matchingScripts, runWords, scriptLabel, useScripts } from "../../lib/scripts.ts";
 import { RunMark } from "./ScriptsConsole.tsx";
 
 
@@ -32,13 +32,13 @@ export function ScriptCommands({ term, onRun }: { term: string; onRun: () => voi
       <Text px="3" pt="2" pb="1" textStyle="panelLabel" color="fg.subtle">
         Run a script · {info.manager}
       </Text>
-      {!names.length && <div className="rae-tree__empty">{Object.keys(info.scripts).length ? "No script matches." : "This package.json has no scripts."}</div>}
+      {!names.length && <div className="rae-tree__empty">No script matches.</div>}
       {names.map((name, i) => {
         const r = runs[name];
         return (
           <button key={name} type="button" className="rae-tree__row rae-script-command" tabIndex={i === 0 ? 0 : -1} onClick={() => run(name)} onKeyDown={move} title={info.scripts[name]}>
             <IconPlay size={12} />
-            <span className="rae-tree__name">{name}</span>
+            <span className="rae-tree__name">{scriptLabel(name)}</span>
             <Text as="span" fontFamily="mono" fontSize={textPx(11.5)} color="fg.subtle" truncate flex="1" minW="0">
               {info.scripts[name]}
             </Text>

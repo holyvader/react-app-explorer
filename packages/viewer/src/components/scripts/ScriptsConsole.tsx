@@ -1,7 +1,7 @@
 import { ActionIconButton, Box, chakra, Flex, Link, Text, textPx } from "@rae/design-system";
 import { IconChevronDown, IconOpen, IconPlay, IconRestart, IconStop } from "@rae/design-system/icons";
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { portOf, type RunView, runWords, useScripts } from "../../lib/scripts.ts";
+import { firstScript, isInstall, portOf, type RunView, runWords, scriptLabel, useScripts } from "../../lib/scripts.ts";
 import "./scripts.css";
 
 /*
@@ -41,7 +41,7 @@ export function ScriptsConsole() {
 
   if (!open) return null;
   const names = Object.keys(info?.scripts ?? {});
-  const current = selected && info?.scripts[selected] !== undefined ? selected : names[0];
+  const current = selected && info?.scripts[selected] !== undefined ? selected : firstScript(info?.scripts);
   const view = current ? runs[current] : undefined;
   const running = view?.summary.status === "running";
 
@@ -74,36 +74,44 @@ export function ScriptsConsole() {
             {error}
           </Text>
         )}
-        {info && !names.length && (
-          <Text px="3" fontSize={textPx(12)} color="fg.muted">
-            This package.json has no scripts.
-          </Text>
-        )}
         {names.map((name) => {
           const r = runs[name];
           const on = name === current;
+          const install = isInstall(name);
           return (
-            <div key={name} className="rae-scripts__row" data-on={on || undefined}>
-              <button type="button" className="rae-scripts__pick" aria-current={on || undefined} title={info!.scripts[name]} onClick={() => show(name)}>
+            <div key={name} className="rae-scripts__row" data-on={on || undefined} data-install={install || undefined}>
+              <button
+                type="button"
+                className="rae-scripts__pick"
+                aria-current={on || undefined}
+                title={install ? `Install the dependencies: ${info!.scripts[name]}` : info!.scripts[name]}
+                onClick={() => show(name)}
+              >
                 <RunMark run={r} />
-                <span className="rae-scripts__name">{name}</span>
+                <span className="rae-scripts__name">{scriptLabel(name)}</span>
+                {install && <span className="rae-scripts__port">deps</span>}
                 {r?.summary.status === "running" && r.summary.url && <span className="rae-scripts__port">{portOf(r.summary.url)}</span>}
               </button>
               {r?.summary.status === "running" ? (
-                <ActionIconButton size="2xs" label={`Stop ${name}`} icon={<IconStop />} onClick={() => void stop(name)} />
+                <ActionIconButton size="2xs" label={`Stop ${scriptLabel(name)}`} icon={<IconStop />} onClick={() => void stop(name)} />
               ) : (
-                <ActionIconButton size="2xs" label={`Run ${name}`} icon={<IconPlay />} onClick={() => void run(name)} />
+                <ActionIconButton size="2xs" label={install ? `Install the dependencies (${info!.scripts[name]})` : `Run ${name}`} icon={<IconPlay />} onClick={() => void run(name)} />
               )}
             </div>
           );
         })}
+        {info && names.length <= 1 && (
+          <Text px="3" pt="2" fontSize={textPx(12)} color="fg.muted">
+            This package.json has no scripts of its own.
+          </Text>
+        )}
       </nav>
       <Flex direction="column" flex="1" minW="0">
         <Flex align="center" gap="2" h="40px" pl="3.5" pr="2" borderBottomWidth="1px" borderColor="border" flexShrink={0}>
           {current ? (
             <>
               <Text fontWeight="semibold" fontSize={textPx(13)}>
-                {current}
+                {scriptLabel(current)}
               </Text>
               <Text fontFamily="mono" fontSize={textPx(11.5)} color="fg.subtle" truncate minW="0" title={info?.scripts[current]}>
                 {info?.scripts[current]}
@@ -128,11 +136,11 @@ export function ScriptsConsole() {
           {current &&
             (running ? (
               <>
-                <ActionIconButton size="xs" label={`Restart ${current}`} icon={<IconRestart />} onClick={() => void restart(current)} />
-                <ActionIconButton size="xs" label={`Stop ${current}`} icon={<IconStop />} onClick={() => void stop(current)} />
+                <ActionIconButton size="xs" label={`Restart ${scriptLabel(current)}`} icon={<IconRestart />} onClick={() => void restart(current)} />
+                <ActionIconButton size="xs" label={`Stop ${scriptLabel(current)}`} icon={<IconStop />} onClick={() => void stop(current)} />
               </>
             ) : (
-              <ActionIconButton size="xs" label={`${view ? "Run again" : "Run"}: ${current}`} icon={view ? <IconRestart /> : <IconPlay />} onClick={() => void run(current)} />
+              <ActionIconButton size="xs" label={`${view ? "Run again" : "Run"}: ${scriptLabel(current)}`} icon={view ? <IconRestart /> : <IconPlay />} onClick={() => void run(current)} />
             ))}
           <ActionIconButton size="xs" label="Close the console (Esc)" icon={<IconChevronDown />} onClick={close} />
         </Flex>
@@ -161,7 +169,7 @@ function RunLog({ view, script }: { view?: RunView; script?: string }) {
         atEnd.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
       }}
     >
-      {view ? log || "…" : script ? `Not run yet. Press ▶ to run "${script}".` : ""}
+      {view ? log || "…" : script ? (isInstall(script) ? "Installs this folder's dependencies. Press ▶ to run it." : `Not run yet. Press ▶ to run "${script}".`) : ""}
     </pre>
   );
 }

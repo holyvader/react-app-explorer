@@ -1,6 +1,6 @@
 import { Box, chakra, textPx } from "@rae/design-system";
 import { IconScripts } from "@rae/design-system/icons";
-import { runWords, useScripts } from "../../lib/scripts.ts";
+import { runWords, scriptLabel, useScripts } from "../../lib/scripts.ts";
 import { RunMark } from "./ScriptsConsole.tsx";
 
 /** Chips at most: the rest are in the console. */
@@ -45,13 +45,13 @@ export function ScriptsChips() {
         <Chip
           key={r.summary.id}
           type="button"
-          title={`${r.summary.script}: ${runWords(r.summary)}`}
+          title={`${scriptLabel(r.summary.script)}: ${runWords(r.summary)}`}
           color={r.summary.status === "failed" ? "diff.removed.fg" : undefined}
           bg={open && selected === r.summary.script ? "bg.muted" : undefined}
           onClick={() => show(r.summary.script)}
         >
           <RunMark run={r} />
-          <Box as="span">{r.summary.script}</Box>
+          <Box as="span">{scriptLabel(r.summary.script)}</Box>
         </Chip>
       ))}
     </>

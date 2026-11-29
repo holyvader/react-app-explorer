@@ -1,4 +1,4 @@
-import type { RunEvent, RunSummary, ScriptsInfo } from "@rae/schema";
+import { INSTALL_SCRIPT, type RunEvent, type RunSummary, type ScriptsInfo } from "@rae/schema";
 import { create } from "zustand";
 
 /*
@@ -174,10 +174,19 @@ export const useScripts = create<ScriptsState>((set, get) => {
       await get().run(script);
     },
 
-    show: (script) => set((s) => ({ open: true, selected: script ?? s.selected ?? Object.keys(s.info?.scripts ?? {})[0] })),
+    show: (script) => set((s) => ({ open: true, selected: script ?? s.selected ?? firstScript(s.info?.scripts) })),
     close: () => set({ open: false }),
   };
 });
+
+/** A script's name as shown: the built-in install is "install" (its real name can't clash with a package.json script). */
+export const scriptLabel = (name: string) => (name === INSTALL_SCRIPT ? "install" : name);
+export const isInstall = (name: string | undefined) => name === INSTALL_SCRIPT;
+/** The script a console opens on by default: the folder's first own script, else install. */
+export const firstScript = (scripts: Record<string, string> | undefined) => {
+  const names = Object.keys(scripts ?? {});
+  return names.find((n) => n !== INSTALL_SCRIPT) ?? names[0];
+};
 
 /** How a run is going, in a few words. */
 export function runWords(s: RunSummary): string {

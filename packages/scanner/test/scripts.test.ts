@@ -2,6 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { INSTALL_SCRIPT } from "@rae/schema";
 import { followRun, LOCAL_URL, listScripts, runScript, stopRun, type RunEvent, type RunSummary } from "../src/scripts.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "rae-scripts-"));
@@ -30,6 +31,8 @@ describe("package.json scripts", () => {
   test("lists the scripts (strings only) and the package manager from the lockfile", () => {
     const info = listScripts(dir);
     expect(info).toMatchObject({ dir, name: "demo", manager: "bun", scripts: { hello: "echo hello && echo oops 1>&2", fail: "exit 3" } });
+    // the built-in install comes first, with the folder's package manager
+    expect(Object.entries((info as { scripts: Record<string, string> }).scripts)[0]).toEqual([INSTALL_SCRIPT, "bun install"]);
     expect("odd" in (info as { scripts: object }).scripts).toBe(false);
     expect(listScripts(join(dir, "nope"))).toHaveProperty("error");
   });
@@ -46,6 +49,14 @@ describe("package.json scripts", () => {
     if ("error" in bad) throw new Error(bad.error);
     expect((await finished(bad.id)).run).toMatchObject({ status: "failed", exitCode: 3 });
   }, 20000);
+
+  test("install: the dependencies, with the folder's package manager", async () => {
+    const run = await runScript(dir, INSTALL_SCRIPT);
+    if ("error" in run) throw new Error(run.error);
+    expect(run.command).toBe("bun install");
+    const ended = await finished(run.id);
+    expect(ended.run.status).toBe("exited");
+  }, 60000);
 
   test("only scripts the package.json names", async () => {
     expect(await runScript(dir, "rm -rf /")).toHaveProperty("error");
