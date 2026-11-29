@@ -200,3 +200,11 @@ describe("tree layout", () => {
     expect(tangleOf(graph, at(0, 0, 40, 200)).loops).toBe(1);
   });
 });
+
+describe("an empty diagram", () => {
+  test("lays out as nothing (no throw): the canvas can ask while another snapshot opens", async () => {
+    const { squareLayout } = await import("../src/graph/squareLayout.ts");
+    expect(squareLayout({ elements: [], relations: [] } as never, null, "quick", "tree")).toEqual([]);
+    expect(squareLayout({ elements: [], relations: [] } as never, null, "quick", "square")).toEqual([]);
+  });
+});

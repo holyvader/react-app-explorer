@@ -201,6 +201,8 @@ export function Canvas() {
   useEffect(() => {
     if (!layoutToken) return;
     const { graph: g, layoutEffort, layoutMode } = useExplorer.getState();
+    // the diagram emptied since the layout was asked for (another snapshot opened): nothing to lay out
+    if (!g.elements.length) return;
     let live = true;
     void layoutOffThread(g, null, layoutEffort, layoutMode, "canvas")
       .then((p) => {

@@ -518,6 +518,12 @@ function placerOf(root: DrawnElement | null, kidsOf: (parent: string | null) => 
     const kept = cache.get(parent);
     if (kept) return kept;
     const kids = kidsOf(parent);
+    // nothing inside (an empty diagram, a container emptied meanwhile): nothing to place
+    if (!kids.length) {
+      const empty = { width: 0, height: 0, placed: [] };
+      cache.set(parent, empty);
+      return empty;
+    }
     // a file's declarations: its list (layout.ts fileListOf), not a square
     const file = parent === null ? undefined : parent === rootId ? (root ?? undefined) : elementOf(parent);
     if (file && isFileFrame(file) && kids.length) {
