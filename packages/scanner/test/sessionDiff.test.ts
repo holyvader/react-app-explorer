@@ -144,3 +144,45 @@ describe("discardChanges", () => {
     expect(discardChanges(b)).rejects.toThrow("needs a git repository");
   });
 });
+
+describe("discardChanges: exact and contained", () => {
+  test("whitespace-only edits are reverted too; symlinks stay symlinks", async () => {
+    const { symlinkSync, readlinkSync, lstatSync, readFileSync } = await import("node:fs");
+    const { dir, file } = await project("exact", true);
+    symlinkSync("App.tsx", join(dir, "src/Alias.tsx"));
+    sh(dir, "add", "-A");
+    sh(dir, "commit", "-qm", "alias");
+    const b = await createBaseline(dir, file);
+    const app = readFileSync(join(dir, "src/App.tsx"), "utf8");
+    put(dir, "src/App.tsx", app.replace("  return", "\treturn") + "\n\n"); // whitespace only
+    rmSync(join(dir, "src/Alias.tsx"));
+    put(dir, "src/Alias.tsx", "a plain file now");
+    const { discardChanges } = await import("../src/sessionDiff.ts");
+    const restored = await discardChanges(b);
+    expect(restored.sort()).toEqual(["src/Alias.tsx", "src/App.tsx"]);
+    expect(readFileSync(join(dir, "src/App.tsx"), "utf8")).toBe(app);
+    expect(lstatSync(join(dir, "src/Alias.tsx")).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(join(dir, "src/Alias.tsx"))).toBe("App.tsx");
+  });
+
+  test("never writes through a symlinked folder Claude made (pointing outside the project)", async () => {
+    const { symlinkSync, existsSync, readFileSync } = await import("node:fs");
+    const outside = join(root, "outside");
+    mkdirSync(outside, { recursive: true });
+    put(outside, "victim.txt", "untouched");
+    const { dir, file } = await project("contained", true);
+    mkdirSync(join(dir, "src/lib"), { recursive: true });
+    put(dir, "src/lib/victim.txt", "baseline content");
+    sh(dir, "add", "-A");
+    sh(dir, "commit", "-qm", "lib");
+    const b = await createBaseline(dir, file);
+    // Claude swaps the folder for a link to somewhere else, and that file differs there
+    rmSync(join(dir, "src/lib"), { recursive: true });
+    symlinkSync(outside, join(dir, "src/lib"));
+    const { discardChanges } = await import("../src/sessionDiff.ts");
+    await discardChanges(b).catch(() => undefined);
+    expect(readFileSync(join(outside, "victim.txt"), "utf8")).toBe("untouched");
+    // the link itself was removed and the folder put back for real, or the path refused: never written through
+    expect(existsSync(join(outside, "lib"))).toBe(false);
+  });
+});

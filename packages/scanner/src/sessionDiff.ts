@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { Snapshot, SnapshotDiff } from "@rae/schema";
@@ -140,26 +140,86 @@ function blob(repoRoot: string, sha: string, path: string): Promise<Buffer> {
   });
 }
 
+/** One changed path between two commits, exactly (no whitespace leniency): its status, and its mode in the base. */
+interface RawChange {
+  status: "A" | "M" | "D" | "R" | "T";
+  path: string;
+  from?: string;
+  /** The base's mode (`120000`: a symlink); "000000" when it didn't exist there. */
+  baseMode: string;
+}
+
+/** `git diff --raw` between two commits: every byte-level change, with modes (for symlinks). */
+async function rawChanges(root: string, a: string, b: string): Promise<RawChange[]> {
+  const out = await git(root, ["diff", "--raw", "-z", "-M", a, b, "--"]);
+  const parts = out.split("\0");
+  const changes: RawChange[] = [];
+  for (let i = 0; i < parts.length && parts[i]; ) {
+    // ":<base mode> <head mode> <base sha> <head sha> <status>"
+    const [baseMode = "000000", , , , code = ""] = parts[i++]!.slice(1).split(" ");
+    const status = code[0] as RawChange["status"];
+    if (status === "R" || code[0] === "C") {
+      const from = parts[i++]!;
+      const path = parts[i++]!;
+      changes.push(code[0] === "C" ? { status: "A", path, baseMode: "000000" } : { status: "R", path, from, baseMode });
+    } else changes.push({ status, path: parts[i++]!, baseMode });
+  }
+  return changes;
+}
+
 /**
  * Discard: every file changed since the baseline, inside the project, put back as it was then — edits
- * restored, files Claude added removed (and the folders that leaves empty), deleted ones recreated,
- * renames undone. What changed is worked out here (the baseline commit against the working tree), never
- * taken from the page. Needs a git baseline. Returns the paths put back (relative to the project).
+ * restored (byte for byte, whitespace too), files Claude added removed (and the folders that leaves
+ * empty), deleted ones recreated, renames undone, symlinks as symlinks. What changed is worked out here
+ * (the baseline commit against the working tree), never taken from the page. Nothing is written or
+ * removed through a symlinked folder or outside the project: such a path is refused and listed in the
+ * error. Needs a git baseline. Returns the paths put back (relative to the project).
  */
 export async function discardChanges(b: Baseline): Promise<string[]> {
   if (!b.sha || !b.repoRoot) throw new Error("Discarding needs a git repository: this project isn't in one");
   const root = b.repoRoot;
+  const projectReal = real(b.dir);
   const now = await worktreeCommit(root, "React App Explorer: the project before discarding Claude's changes");
   const sub = relative(root, b.dir).split(sep).join("/");
   const prefix = sub ? `${sub}/` : "";
   const inside = (p?: string): p is string => !!p && (!prefix || p.startsWith(prefix)) && !p.split("/").includes("..");
-  const restore = async (path: string) => {
+  const refused: string[] = [];
+
+  /** The path is safe to touch: every folder from the project down to it is a real folder (no symlink), inside the project. */
+  const safe = (path: string): boolean => {
+    const rel = path.slice(prefix.length).split("/");
+    let at = b.dir;
+    for (const seg of rel.slice(0, -1)) {
+      at = join(at, seg);
+      try {
+        if (lstatSync(at).isSymbolicLink()) return false;
+      } catch {
+        break; // the rest doesn't exist yet: it will be created as real folders
+      }
+    }
+    const parent = real(dirname(join(root, path)));
+    return parent === projectReal || parent.startsWith(projectReal + sep) || !existsSync(dirname(join(root, path)));
+  };
+  /** Removes the path itself, never what a symlink there points to. */
+  const unlinkSelf = (abs: string) => {
+    try {
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink() || st.isFile()) unlinkSync(abs);
+      else rmSync(abs, { recursive: true, force: true });
+    } catch {
+      /* not there */
+    }
+  };
+  const restore = async (path: string, mode: string) => {
     const abs = join(root, path);
     mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, await blob(root, b.sha!, path));
+    unlinkSelf(abs); // a symlink Claude left there is replaced, not written through
+    const bytes = await blob(root, b.sha!, path);
+    if (mode === "120000") symlinkSync(bytes.toString("utf8"), abs);
+    else writeFileSync(abs, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
   };
   const remove = (path: string) => {
-    rmSync(join(root, path), { force: true });
+    unlinkSelf(join(root, path));
     // the folders it leaves empty go too, up to the project
     for (let d = dirname(join(root, path)); d.startsWith(b.dir + sep); d = dirname(d)) {
       try {
@@ -170,16 +230,23 @@ export async function discardChanges(b: Baseline): Promise<string[]> {
       }
     }
   };
+
   const done: string[] = [];
-  for (const f of await changedFiles(root, b.sha, now)) {
-    if (f.status === "renamed") {
+  for (const f of await rawChanges(root, b.sha, now)) {
+    const touched = [f.path, ...(f.from ? [f.from] : [])].filter(inside);
+    if (!touched.length) continue;
+    const bad = touched.filter((p) => !safe(p));
+    if (bad.length) {
+      refused.push(...bad.map((p) => p.slice(prefix.length)));
+      continue;
+    }
+    if (f.status === "R") {
       if (inside(f.path)) remove(f.path);
-      if (inside(f.from)) await restore(f.from);
-    } else if (inside(f.path)) {
-      if (f.status === "added") remove(f.path);
-      else await restore(f.path);
-    } else continue;
-    done.push((f.from && f.status === "renamed" ? f.from : f.path).slice(prefix.length));
+      if (inside(f.from)) await restore(f.from, f.baseMode);
+    } else if (f.status === "A") remove(f.path);
+    else await restore(f.path, f.baseMode);
+    done.push((f.status === "R" && f.from ? f.from : f.path).slice(prefix.length));
   }
+  if (refused.length) throw new Error(`Put back ${done.length} ${done.length === 1 ? "file" : "files"}, but not these: they're behind a symbolic link or outside the project (${refused.join(", ")}). Check them by hand.`);
   return done;
 }
