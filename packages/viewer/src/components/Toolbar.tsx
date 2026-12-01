@@ -1,17 +1,22 @@
-import { ActionIconButton, Box, BrandMark, Button, Flex, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
+import { ActionIconButton, Box, BrandMark, Button, ContextMenu, Flex, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
 import { GitControls } from "./git/GitControls.tsx";
 import {
   IconAgent,
+  IconCheck,
   IconLayout,
   IconRedo,
   IconFolderOpen,
   IconUndo,
+  IconViewDiagram,
+  IconViewLedger,
   IconViewOptions,
+  IconViewStack,
 } from "@rae/design-system/icons";
+import { useState } from "react";
 import type { SnapshotList } from "../lib/api.ts";
 import { useAgent } from "../lib/agent.ts";
-import { useExplorer } from "../store.ts";
+import { useExplorer, type ViewMode } from "../store.ts";
 
 
 export interface ToolbarProps {
@@ -59,6 +64,7 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
         <BarIcon label="Redo (⇧⌘Z)" icon={<IconRedo />} onClick={redo} disabled={!canRedo} />
         <BarIcon label="Re-layout everything" icon={<IconLayout />} onClick={relayout} disabled={!visible.length} />
         <AgentButton />
+        <ViewButton />
         <SettingsButton />
       </ToolGroup>
       <Divider />
@@ -116,5 +122,62 @@ function SettingsButton() {
       css={{ "& svg": { width: "15px", height: "15px" } }}
       onClick={() => useExplorer.getState().setSettingsOpen(!open)}
     />
+  );
+}
+
+const VIEWS: { value: ViewMode; label: string; hint: string; icon: React.ReactNode }[] = [
+  { value: "diagram", label: "Diagram", hint: "Elements on a canvas", icon: <IconViewDiagram size={15} /> },
+  { value: "stack", label: "Render stack", hint: "A route's render tree", icon: <IconViewStack size={15} /> },
+  { value: "ledger", label: "Ledger", hint: "Every element, in a table", icon: <IconViewLedger size={15} /> },
+];
+
+/**
+ * The main view (diagram, render stack, ledger): a button showing the current one's icon, opening a
+ * menu of the three. The choice is kept (`rae.viewMode`).
+ */
+function ViewButton() {
+  const mode = useExplorer((s) => s.viewMode);
+  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
+  const current = VIEWS.find((v) => v.value === mode) ?? VIEWS[0]!;
+  return (
+    <>
+      <ActionIconButton
+        label={`View: ${current.label}`}
+        icon={current.icon}
+        size="xs"
+        w="30px"
+        h="30px"
+        minW="30px"
+        color="kind.module.fg"
+        bg={at ? "bg.muted" : undefined}
+        aria-haspopup="menu"
+        aria-expanded={!!at}
+        css={{ "& svg": { width: "15px", height: "15px" } }}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setAt(at ? null : { x: r.left, y: r.bottom + 4 });
+        }}
+      />
+      <ContextMenu
+        at={at}
+        onClose={() => setAt(null)}
+        title={<Text fontSize="xs" fontWeight="semibold" color="fg.muted">View</Text>}
+        entries={VIEWS.map((v) => ({
+          type: "item" as const,
+          value: v.value,
+          icon: v.icon,
+          label: (
+            <Flex direction="column" lineHeight="1.25">
+              <span>{v.label}</span>
+              <Text as="span" fontSize="xs" color="fg.muted">
+                {v.hint}
+              </Text>
+            </Flex>
+          ),
+          hint: v.value === mode ? <IconCheck size={14} aria-label="current" /> : undefined,
+          onSelect: () => useExplorer.getState().setViewMode(v.value),
+        }))}
+      />
+    </>
   );
 }
