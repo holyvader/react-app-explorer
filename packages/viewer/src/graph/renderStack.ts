@@ -1,4 +1,4 @@
-import type { Condition, GraphNode, Snapshot } from "@rae/schema";
+import type { Condition, GraphNode, JsxNode, Snapshot } from "@rae/schema";
 import { displayName } from "../lib/displayName.ts";
 import { isFiltered, type LibraryFilter } from "./packages.ts";
 import type { GraphIndex } from "./relations.ts";
@@ -7,7 +7,12 @@ import type { GraphIndex } from "./relations.ts";
  * The render stack (components/views/RenderStackView.tsx): one entry point's render tree as an
  * icicle. An entry is a route with a page (its layouts and templates wrap the page, root first),
  * or — an app without routes — a component nothing in the project renders. What each element
- * renders follows, and the server actions it calls as leaves. Pure: tested in test/renderStack.test.ts.
+ * renders follows, and the server actions it calls as leaves. Pure: tested in test/views.test.ts.
+ *
+ * Where it renders is where React renders it: JSX handed to another of the project's components — as
+ * `children` or a prop (`<Surface switcher={<ViewSwitch />}>`) — sits under that component, not under
+ * the one that wrote it, with the conditions from there on (a prop's name among them). Library
+ * wrappers (`<Stack><Foo /></Stack>`) don't take it: they'd turn every layout box into a branch.
  */
 export interface StackNode {
   id: string;
@@ -67,20 +72,43 @@ function computeRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): St
 function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: LibraryFilter): { tree: StackNode; truncated: boolean } {
   let count = 0;
   let truncated = false;
-  const grow = (id: string, via: StackNode["via"], seen: ReadonlySet<string>, conditions?: Condition[]): StackNode => {
+  const own = new Map<string, Placed[]>();
+  const placedIn = (id: string) => {
+    let p = own.get(id);
+    if (!p) own.set(id, (p = placeJsx(s, s.nodes[id]?.renderTree ?? [])));
+    return p;
+  };
+  /** `passed`: JSX another component wrote inside this one's element (its children, its props). */
+  const grow = (id: string, via: StackNode["via"], seen: ReadonlySet<string>, conditions?: Condition[], passed: JsxNode[] = []): StackNode => {
     count++;
     const node: StackNode = { id, via, conditions, kids: [], leaves: 1 };
     if (seen.has(id)) return node;
     const next = new Set(seen).add(id);
+    const mine = placedIn(id);
+    // what it writes only inside another of the project's components renders there, not here
+    const direct = new Set(mine.map((p) => p.jsx.targetId));
+    const handed = new Set<string>();
+    const walk = (t: JsxNode[]) => t.forEach((j) => (j.targetId && handed.add(j.targetId), walk(j.children)));
+    walk(s.nodes[id]?.renderTree ?? []);
+    const add = (to: string, kind: StackNode["via"], conds?: Condition[], inner?: JsxNode[]) => {
+      if (count >= STACK_LIMIT) return !(truncated = true);
+      node.kids.push(grow(to, kind, next, conds, inner));
+      return true;
+    };
     for (const e of index.out.get(id) ?? []) {
       if (e.kind !== "renders" && e.kind !== "invokesAction") continue;
       const to = s.nodes[e.to];
       if (!to || isFiltered(to, filter)) continue;
-      if (count >= STACK_LIMIT) {
-        truncated = true;
-        break;
-      }
-      node.kids.push(grow(e.to, e.kind === "invokesAction" ? "calls" : "renders", next, e.conditions));
+      if (e.kind === "renders" && handed.has(e.to) && !direct.has(e.to)) continue;
+      if (!add(e.to, e.kind === "invokesAction" ? "calls" : "renders", e.conditions, innerOf(mine, e.to, s))) break;
+    }
+    // what it was handed, where it renders it
+    const given = placeJsx(s, passed);
+    for (const to of [...new Set(given.map((p) => p.jsx.targetId!))]) {
+      const n = s.nodes[to];
+      if (!n || isFiltered(n, filter)) continue;
+      const first = given.find((p) => p.jsx.targetId === to)!;
+      if (!add(to, "renders", first.conds.length ? first.conds : undefined, innerOf(given, to, s))) break;
     }
     return node;
   };
@@ -107,6 +135,28 @@ function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: Li
   measure(tree);
   return { tree, truncated };
 }
+
+/** An element with a target in a component's JSX, and the conditions from the top of that JSX down to it. */
+interface Placed {
+  jsx: JsxNode;
+  conds: Condition[];
+}
+
+/**
+ * The elements a piece of JSX renders itself: down through native elements and libraries, stopping at
+ * the project's components — what's inside those is handed to them.
+ */
+function placeJsx(s: Snapshot, tree: JsxNode[], above: Condition[] = [], out: Placed[] = []): Placed[] {
+  for (const j of tree) {
+    const conds = [...above, ...j.conditions];
+    if (j.targetId) out.push({ jsx: j, conds });
+    if (!(j.targetId && s.nodes[j.targetId]?.kind === "component")) placeJsx(s, j.children, conds, out);
+  }
+  return out;
+}
+
+/** The JSX written inside a component's elements (all of them, if it's written more than once); a library's stays with whoever wrote it. */
+const innerOf = (placed: Placed[], id: string, s: Snapshot) => (s.nodes[id]?.kind !== "component" ? undefined : placed.filter((p) => p.jsx.targetId === id && p.jsx.children.length).flatMap((p) => p.jsx.children));
 
 function parentRoute(s: Snapshot, index: GraphIndex, routeId: string): GraphNode | undefined {
   const e = (index.in.get(routeId) ?? []).find((x) => x.kind === "routeChild");

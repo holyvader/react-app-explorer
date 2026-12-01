@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Snapshot } from "@rae/schema";
+import type { GraphNode, JsxNode, Snapshot } from "@rae/schema";
 import { scan } from "../../scanner/src/scan.ts";
 import { DEFAULT_EXCLUDED } from "../src/graph/packages.ts";
 import { buildIndex } from "../src/graph/relations.ts";
@@ -64,5 +64,21 @@ describe("render stack", () => {
     expect(placeHolds(s, index, "route:/", [page], "components/TodoItem.tsx", filter)).toBe(true);
     expect(placeHolds(s, index, "route:/", [page], "components/Header.tsx#Header", filter)).toBe(false);
     expect(placeHolds(s, index, "route:/", [], "components/Header.tsx#Header", filter)).toBe(true);
+  });
+
+  test("JSX handed to another component (as children or a prop) renders under that component", () => {
+    const loc = { line: 1, col: 1 };
+    const comp = (id: string, renderTree: JsxNode[] = []) => ({ id, kind: "component", name: id, filePath: `${id}.tsx`, loc, renderTree }) as unknown as GraphNode;
+    const jsx = (targetId: string, children: JsxNode[] = [], conditions: JsxNode["conditions"] = []): JsxNode => ({ tag: targetId, native: false, targetId, props: [], conditions, loc, children });
+    // <Detail>: <Surface switcher={<Switch />}><Editor /></Surface> and its own <Footer />
+    const detail = comp("Detail", [jsx("Surface", [jsx("Switch", [], [{ kind: "prop", expr: "switcher" }]), jsx("Editor")]), jsx("Footer")]);
+    const nodes = Object.fromEntries([detail, comp("Surface"), comp("Switch"), comp("Editor"), comp("Footer")].map((n) => [n.id, n]));
+    const edges = ["Surface", "Switch", "Editor", "Footer"].map((to) => ({ from: "Detail", to, kind: "renders" }));
+    const s = { nodes, edges } as unknown as Snapshot;
+    const { tree } = renderStack(s, buildIndex(s), "Detail", filter);
+    expect(tree.kids.map((k) => k.id)).toEqual(["Surface", "Footer"]);
+    const surface = tree.kids[0]!;
+    expect(surface.kids.map((k) => k.id)).toEqual(["Switch", "Editor"]);
+    expect(surface.kids[0]!.conditions).toEqual([{ kind: "prop", expr: "switcher" }]);
   });
 });
