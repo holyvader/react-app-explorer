@@ -76,6 +76,8 @@ export interface ScanState {
 /** The diff view: nothing marked, the overlay (colours, ghosts), or the overlay plus the selection's changed lines. */
 export type DiffMode = "off" | "overlay" | "code";
 export type TreeView = "project" | "diff";
+/** What fills the middle: the diagram, one entry point's render stack, or the ledger of every element. */
+export type ViewMode = "diagram" | "stack" | "ledger";
 export const diffModeOf = (s: { diffOverlay: boolean; diffCode: boolean }): DiffMode => (!s.diffOverlay ? "off" : s.diffCode ? "code" : "overlay");
 
 interface ExplorerState {
@@ -134,6 +136,12 @@ interface ExplorerState {
   treeWidth: number;
   /** What the left panel shows, picked in its activity bar: the project's files, or the diff's changes. */
   treeView: TreeView;
+  /** The main view (Settings → View): the diagram, the render stack or the ledger. */
+  viewMode: ViewMode;
+  /** The render stack's entry point (a route or a root component), kept per session. */
+  stackRoot?: string;
+  /** An element (or file / folder) the render stack or ledger should go to: set from the tree; `n` tells requests apart. */
+  viewFocus?: { id: string; n: number };
   /** The details panel: open, or minimized to a thin strip. */
   detailsOpen: boolean;
   /** Draw folders as frames around file modules. */
@@ -240,6 +248,9 @@ interface ExplorerState {
   setTreeOpen: (open: boolean) => void;
   /** Shows that view on the left (opening the panel); the diff view turns the diagram's diff overlay on. */
   setTreeView: (view: TreeView) => void;
+  setViewMode: (mode: ViewMode) => void;
+  setStackRoot: (id: string | undefined) => void;
+  focusInView: (id: string, stackRoot?: string) => void;
   setDetailsOpen: (open: boolean) => void;
   inspect: (id: string | undefined) => void;
   setTreeWidth: (width: number) => void;
@@ -262,7 +273,7 @@ interface ExplorerState {
   consumeFocus: () => void;
 }
 
-const KEYS = { editor: "rae.editor", layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups" };
+const KEYS = { editor: "rae.editor", layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", viewMode: "rae.viewMode", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups" };
 
 export const relationFilterOf = (s: Pick<ExplorerState, "enabled" | "excluded" | "hideAllLibraries" | "showAssets"> & Partial<Pick<ExplorerState, "diffOverlay">>): RelationFilter => ({
   enabled: s.enabled,
@@ -360,6 +371,7 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     treeOpen: readSetting(KEYS.treeOpen, true),
     treeWidth: readSetting(KEYS.treeWidth, TREE_WIDTH),
     treeView: "project",
+    viewMode: readSetting<ViewMode>(KEYS.viewMode, "diagram"),
     detailsOpen: readSetting(KEYS.detailsOpen, true),
     folders: false,
     editor: readSetting<EditorKind>(KEYS.editor, "idea"),
@@ -650,6 +662,13 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       writeSetting(KEYS.treeOpen, open);
       set({ treeOpen: open });
     },
+
+    setViewMode: (mode) => {
+      writeSetting(KEYS.viewMode, mode);
+      set({ viewMode: mode });
+    },
+    setStackRoot: (id) => set({ stackRoot: id }),
+    focusInView: (id, stackRoot) => set((s) => ({ viewFocus: { id, n: (s.viewFocus?.n ?? 0) + 1 }, ...(stackRoot ? { stackRoot } : {}) })),
 
     setTreeView: (view) => {
       set({ treeView: view });
