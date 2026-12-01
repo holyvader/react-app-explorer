@@ -7,6 +7,7 @@ import { displayName } from "../lib/displayName.ts";
 import { KIND_META } from "../lib/kinds.tsx";
 import type { Tok } from "../lib/syntax.ts";
 import { useExplorer } from "../store.ts";
+import { openLinked } from "./views/follow.ts";
 
 /*
  * Moving through code: the code view and the code diff share a history (store `codeView`). A name
@@ -35,7 +36,8 @@ export function CodeToken({ tok, prev }: { tok: Tok; prev?: Tok }) {
 /** Back, Forward, and putting the element shown on the diagram. */
 export function CodeNavBar({ id }: { id: NodeId }) {
   const view = useExplorer((s) => s.codeView);
-  const { codeStep, showCode, addNodes } = useExplorer.getState();
+  const diagram = useExplorer((s) => s.viewMode === "diagram");
+  const { codeStep, showCode } = useExplorer.getState();
   if (!view) return null;
   const canBack = view.at > 0;
   const canForward = view.at < view.stack.length - 1;
@@ -55,10 +57,10 @@ export function CodeNavBar({ id }: { id: NodeId }) {
         gap="1.5"
         onClick={() => {
           showCode(undefined);
-          addNodes([id], { select: id, focus: id });
+          openLinked(id);
         }}
       >
-        <IconFocus size={13} /> Show on diagram
+        <IconFocus size={13} /> {diagram ? "Show on diagram" : "Show in the view"}
       </Button>
     </HStack>
   );

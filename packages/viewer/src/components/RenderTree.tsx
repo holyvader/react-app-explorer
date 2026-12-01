@@ -4,6 +4,7 @@ import { IconChevronDown, IconChevronRight } from "@rae/design-system/icons";
 import { useState } from "react";
 import { CONDITION_LABEL, formatCondition } from "../lib/conditions.ts";
 import { useExplorer } from "../store.ts";
+import { openLinked } from "./views/follow.ts";
 import { countElements } from "../lib/renderTree.ts";
 import { SourceCode } from "./Code.tsx";
 
@@ -51,7 +52,7 @@ function RenderTreeNode({ node, depth, openDepth }: { node: JsxNode; depth: numb
   const [all, setAll] = useState(false);
   const [showProps, setShowProps] = useState(false);
   const snapshot = useExplorer((s) => s.snapshot);
-  const { addNodes } = useExplorer.getState();
+  const onDiagramView = useExplorer((s) => s.viewMode === "diagram");
   const target = node.targetId ? snapshot?.nodes[node.targetId] : undefined;
   const hasChildren = node.children.length > 0;
   const indent = depth * 14;
@@ -76,10 +77,10 @@ function RenderTreeNode({ node, depth, openDepth }: { node: JsxNode; depth: numb
           textDecoration={target && target.kind !== "external" ? "underline dotted" : undefined}
           textUnderlineOffset="3px"
           onClick={() => {
-            if (target) addNodes([target.id], { select: target.id, focus: target.id, anchor: useExplorer.getState().selectedId });
+            if (target) openLinked(target.id, { anchor: useExplorer.getState().selectedId });
             else setShowProps((s) => !s);
           }}
-          title={target ? `Add ${target.name} to the diagram` : "Toggle props"}
+          title={target ? (onDiagramView ? `Add ${target.name} to the diagram` : `Show ${target.name}`) : "Toggle props"}
         >
           <CodeToken kind="punct">&lt;</CodeToken>
           {node.tag}

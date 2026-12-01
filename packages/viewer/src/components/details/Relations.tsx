@@ -5,6 +5,7 @@ import { formatCondition } from "../../lib/conditions.ts";
 import { KIND_META, fileNote } from "../../lib/kinds.tsx";
 import { relationToken, relationWord } from "../../lib/relationWords.ts";
 import { useExplorer } from "../../store.ts";
+import { openLinked } from "../views/follow.ts";
 import { displayName } from "../../lib/displayName.ts";
 
 /* The details panel's relations: Uses / Used by, grouped by kind, and the chips that add or focus an element. */
@@ -19,7 +20,7 @@ export function NodeChip({ id, anchor, suffix }: { id: string; anchor: string; s
     <TagChip
       color={`kind.${n.kind}.solid`}
       title={n.filePath}
-      onClick={() => useExplorer.getState().addNodes([id], { select: id, focus: id, anchor })}
+      onClick={() => openLinked(id, { anchor })}
     >
       <Icon size={12} strokeWidth={2.4} />
       {displayName(n)}
@@ -118,7 +119,7 @@ function RelationRow({ e, side, selectedId }: { e: Edge; side: "from" | "to"; se
       rounded="l2"
       transition="background 150ms ease"
       _hover={{ bg: "bg.subtle" }}
-      onClick={() => useExplorer.getState().addNodes([other.id], { select: other.id, focus: other.id, anchor: selectedId })}
+      onClick={() => openLinked(other.id, { anchor: selectedId })}
     >
       <KindTile kind={other.kind} size={26}>
         <Icon size={13} strokeWidth={2.4} />

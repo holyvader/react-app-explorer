@@ -20,6 +20,7 @@ import { KIND_META } from "../lib/kinds.tsx";
 import { NodeActionBar } from "./details/NodeActionBar.tsx";
 import { DetailsStrip } from "./DetailsStrip.tsx";
 import { useExplorer, SIDEBAR_WIDTH } from "../store.ts";
+import { openLinked } from "./views/follow.ts";
 import { Section } from "./Section.tsx";
 
 /** Rows listed before "+N more" (the rest stays reachable via "Show the files inside"). */
@@ -33,6 +34,8 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
   const setSidebarWidth = useExplorer((s) => s.setSidebarWidth);
   const snapshot = useExplorer((s) => s.snapshot);
   const graph = useExplorer((s) => s.graph);
+  // the add / center / expand actions are the diagram's: the render stack and tree have none of them
+  const diagram = useExplorer((s) => s.viewMode === "diagram");
   const { select, addNodes, showParentFolders } = useExplorer.getState();
   const path = folderPath(id);
   const c = useMemo(() => (snapshot ? folderContents(snapshot, path) : undefined), [snapshot, path]);
@@ -90,6 +93,7 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
           <ActionIconButton label="Copy path" icon={<IconCopy />} size="2xs" onClick={() => navigator.clipboard.writeText(path)} />
         </Flex>
 
+        {diagram && (
         <Flex mt="4" gap="2" align="center" wrap="wrap">
           {!onDiagram && (
             <Button size="sm" variant="solid" rounded="l2" onClick={() => addNodes([id], { select: id, focus: id })}>
@@ -102,6 +106,7 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
           {/* drawn: what its node offers (moved here from the node's hover: parents, what's inside, tidy up, remove only the folder) */}
           {onDiagram && <NodeActionBar id={id} />}
         </Flex>
+        )}
       </PanelHeader>
 
       <Section title="Contains">
@@ -125,8 +130,8 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
               <TagChip
                 key={f.path}
                 color="kind.module.solid"
-                title={drawn.has(`${FOLDER_PREFIX}${f.path}`) ? `${f.path} is on the diagram` : `Add ${f.path} to the diagram`}
-                onClick={() => addNodes([`${FOLDER_PREFIX}${f.path}`], { anchor: id, select: `${FOLDER_PREFIX}${f.path}` })}
+                title={!diagram ? f.path : drawn.has(`${FOLDER_PREFIX}${f.path}`) ? `${f.path} is on the diagram` : `Add ${f.path} to the diagram`}
+                onClick={() => (diagram ? addNodes([`${FOLDER_PREFIX}${f.path}`], { anchor: id, select: `${FOLDER_PREFIX}${f.path}` }) : openLinked(`${FOLDER_PREFIX}${f.path}`))}
               >
                 <IconFolder size={12} strokeWidth={2.4} />
                 {f.name}
@@ -157,7 +162,7 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
                 rounded="l2"
                 transition="background 150ms ease"
                 _hover={{ bg: "bg.subtle" }}
-                onClick={() => addNodes([f.id], { select: f.id, focus: f.id, anchor: id })}
+                onClick={() => openLinked(f.id, { anchor: id })}
               >
                 <KindTile kind="module" size={26}>
                   <Icon size={13} strokeWidth={2.4} />

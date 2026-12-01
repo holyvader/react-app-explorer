@@ -1,6 +1,7 @@
 import { FOLDER_PREFIX } from "../../graph/drawn.ts";
 import { biggestRoot, placeHolds, rootHolding, stackRoots } from "../../graph/renderStack.ts";
 import { isStackView, relationFilterOf, useExplorer } from "../../store.ts";
+import { showDetails } from "./showDetails.ts";
 
 /**
  * A tree row clicked while the render stack is the main view: go there in it. Already in the part
@@ -20,4 +21,16 @@ export function followInView(id: string) {
     return;
   }
   st.focusInView(id, rootHolding(st.snapshot, st.index, id, filter, shown));
+}
+
+/**
+ * A link in the details (a chip, a relation, a render-tree tag, a folder's file): on the diagram it
+ * adds the element there (next to `opts.anchor`) and selects it; in the render stack or tree there's
+ * no diagram to add to, so it opens the element's details and takes the view to it, as a tree click does.
+ */
+export function openLinked(id: string, opts: Parameters<ReturnType<typeof useExplorer.getState>["addNodes"]>[1] = {}) {
+  const st = useExplorer.getState();
+  if (!isStackView(st.viewMode)) return st.addNodes([id], { select: id, focus: id, ...opts });
+  showDetails(id);
+  followInView(id);
 }

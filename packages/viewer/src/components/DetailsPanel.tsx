@@ -41,6 +41,7 @@ export function DetailsPanel() {
   // what the file tree points at, else the diagram's selection
   const selectedId = useExplorer((s) => s.inspectedId ?? s.selectedId);
   const onDiagram = useExplorer((s) => !!selectedId && s.graph.elements.some((e) => e.id === selectedId));
+  const diagram = useExplorer((s) => s.viewMode === "diagram");
   const multiSelected = useExplorer((s) => !s.inspectedId && s.selection.length > 1);
   const filter = useRelationFilter();
   const diffOverlay = useExplorer((s) => s.diffOverlay);
@@ -213,6 +214,8 @@ export function DetailsPanel() {
           </Wrap>
         )}
 
+        {/* the add / center / expand actions are the diagram's: the render stack and tree have none of them */}
+        {diagram && (
         <Flex mt="3" gap="1.5" align="center" wrap="wrap">
           {/* picked in the file tree and not drawn yet: adding it comes first */}
           {!onDiagram && (
@@ -252,6 +255,7 @@ export function DetailsPanel() {
           </HStack>
           )}
         </Flex>
+        )}
       </PanelHeader>
 
       {node.cache && (
