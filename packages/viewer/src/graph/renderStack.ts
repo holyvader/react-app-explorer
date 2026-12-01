@@ -41,7 +41,7 @@ export function rendererOf(s: Snapshot, index: GraphIndex, id: string | undefine
 }
 
 /** The entry points to pick from: routes with a page, else the components nothing renders (the biggest first). */
-export function stackRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): StackRoot[] {
+function computeRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): StackRoot[] {
   const pages = routesOf(s).filter((r) => r.route!.files.page && rendererOf(s, index, r.route!.files.page));
   if (pages.length) {
     const roots = pages
@@ -64,7 +64,7 @@ export function stackRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter
 }
 
 /** One entry point's stack: a route's layouts around its page, or a component, and everything under them. */
-export function renderStack(s: Snapshot, index: GraphIndex, rootId: string, filter: LibraryFilter): { tree: StackNode; truncated: boolean } {
+function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: LibraryFilter): { tree: StackNode; truncated: boolean } {
   let count = 0;
   let truncated = false;
   const grow = (id: string, via: StackNode["via"], seen: ReadonlySet<string>, conditions?: Condition[]): StackNode => {
@@ -113,31 +113,18 @@ function parentRoute(s: Snapshot, index: GraphIndex, routeId: string): GraphNode
   return e ? s.nodes[e.from] : undefined;
 }
 
-/** For each element, the entry points whose stack holds it (the ledger's "Routes"). */
-export function stacksReaching(s: Snapshot, index: GraphIndex, filter: LibraryFilter): Map<string, Set<string>> {
-  const reach = new Map<string, Set<string>>();
-  for (const r of stackRoots(s, index, filter)) {
-    const walk = (n: StackNode) => {
-      let set = reach.get(n.id);
-      if (!set) reach.set(n.id, (set = new Set()));
-      set.add(r.id);
-      n.kids.forEach(walk);
-    };
-    walk(renderStack(s, index, r.id, filter).tree);
-  }
-  return reach;
-}
-
 /** The entry point to show first: the one with the biggest stack (of the first 60). */
 export function biggestRoot(s: Snapshot, index: GraphIndex, roots: StackRoot[], filter: LibraryFilter): StackRoot | undefined {
-  let best: StackRoot | undefined;
-  let most = -1;
-  for (const r of roots.slice(0, 60)) {
+  return cached(s, `biggest|${roots.map((r) => r.id).join(",")}`, filter, () => {
+    let best: StackRoot | undefined;
+    let most = -1;
     const count = (n: StackNode): number => 1 + n.kids.reduce((sum, k) => sum + count(k), 0);
-    const c = count(renderStack(s, index, r.id, filter).tree);
-    if (c > most) [best, most] = [r, c];
-  }
-  return best;
+    for (const r of roots.slice(0, 60)) {
+      const c = count(renderStack(s, index, r.id, filter).tree);
+      if (c > most) [best, most] = [r, c];
+    }
+    return best;
+  });
 }
 
 /** What a tree row stands for in a stack: an element itself, or a file's declarations (and the file, merged). */
@@ -162,4 +149,66 @@ export function rootHolding(s: Snapshot, index: GraphIndex, id: string, filter: 
   };
   if (preferred && roots.some((r) => r.id === preferred) && holds(preferred)) return preferred;
   return roots.find((r) => r.id !== preferred && holds(r.id))?.id;
+}
+
+/** What a block's badges show: the project's functions, types and hooks an element uses, in that order. */
+export interface StackBadge {
+  id: string;
+  kind: "function" | "type" | "hook";
+}
+
+const BADGE_EDGES: Record<string, StackBadge["kind"]> = { invokes: "function", usesType: "type", usesHook: "hook" };
+const BADGE_ORDER: StackBadge["kind"][] = ["function", "type", "hook"];
+
+function computeBadges(s: Snapshot, index: GraphIndex, id: string, filter: LibraryFilter): StackBadge[] {
+  const seen = new Set<string>();
+  const out: StackBadge[] = [];
+  for (const e of index.out.get(id) ?? []) {
+    const kind = BADGE_EDGES[e.kind];
+    const to = s.nodes[e.to];
+    // the project's own only (a library's hook or type is no element of this app), and the right kind
+    if (!kind || !to || to.kind !== kind || seen.has(e.to) || isFiltered(to, filter)) continue;
+    seen.add(e.to);
+    out.push({ id: e.to, kind });
+  }
+  return out.sort((a, b) => BADGE_ORDER.indexOf(a.kind) - BADGE_ORDER.indexOf(b.kind) || (s.nodes[a.id]?.name ?? "").localeCompare(s.nodes[b.id]?.name ?? ""));
+}
+
+/** Whether the part of an entry point's stack under `path` (the block zoomed into) holds what a tree row stands for. */
+export function placeHolds(s: Snapshot, index: GraphIndex, rootId: string, path: readonly number[], id: string, filter: LibraryFilter): boolean {
+  let node: StackNode | undefined = renderStack(s, index, rootId, filter).tree;
+  for (const i of path) node = node?.kids[i];
+  if (!node) return false;
+  const targets = targetsOf(s, index, id);
+  const walk = (n: StackNode): boolean => targets.has(n.id) || n.kids.some(walk);
+  return walk(node);
+}
+
+// ---- caches: one per snapshot (and library filter) — a place change, Back, reopening the view or a
+// tree click reuses what's been worked out (the index comes with the snapshot)
+const caches = new WeakMap<Snapshot, Map<string, unknown>>();
+const filterKey = (f: LibraryFilter) => `${[...f.excluded].sort().join(",")}|${f.hideAll ? 1 : 0}|${f.showAssets ? 1 : 0}|${f.hideRemoved ? 1 : 0}`;
+function cached<T>(s: Snapshot, key: string, filter: LibraryFilter, make: () => T): T {
+  let m = caches.get(s);
+  if (!m) caches.set(s, (m = new Map()));
+  const k = `${key}|${filterKey(filter)}`;
+  if (m.has(k)) return m.get(k) as T;
+  const v = make();
+  m.set(k, v);
+  return v;
+}
+
+/** The entry points to pick from: routes with a page, else the components nothing renders (the biggest first). Cached. */
+export function stackRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): StackRoot[] {
+  return cached(s, "roots", filter, () => computeRoots(s, index, filter));
+}
+
+/** One entry point's stack: a route's layouts around its page, or a component, and everything under them. Cached. */
+export function renderStack(s: Snapshot, index: GraphIndex, rootId: string, filter: LibraryFilter): { tree: StackNode; truncated: boolean } {
+  return cached(s, `stack|${rootId}`, filter, () => computeStack(s, index, rootId, filter));
+}
+
+/** A block's badges (see StackBadge). Cached. */
+export function badgesOf(s: Snapshot, index: GraphIndex, id: string, filter: LibraryFilter): StackBadge[] {
+  return cached(s, `badges|${id}`, filter, () => computeBadges(s, index, id, filter));
 }

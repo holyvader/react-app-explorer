@@ -83,7 +83,6 @@ export {
   Check as IconCheck,
   Workflow as IconViewDiagram,
   ChartNoAxesGantt as IconViewStack,
-  TableProperties as IconViewLedger,
 } from "lucide-react";
 export type { LucideIcon as Icon } from "lucide-react";
 export { IconRenderedBy, IconRenders, IconRenderTree } from "./customIcons.ts";

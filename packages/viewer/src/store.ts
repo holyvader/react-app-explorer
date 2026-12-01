@@ -76,8 +76,17 @@ export interface ScanState {
 /** The diff view: nothing marked, the overlay (colours, ghosts), or the overlay plus the selection's changed lines. */
 export type DiffMode = "off" | "overlay" | "code";
 export type TreeView = "project" | "diff";
-/** What fills the middle: the diagram, one entry point's render stack, or the ledger of every element. */
-export type ViewMode = "diagram" | "stack" | "ledger";
+/** What fills the middle: the diagram, or one entry point's render stack. */
+export type ViewMode = "diagram" | "stack";
+/**
+ * Where the render stack is: an entry point (none yet: the biggest one), the path of the block zoomed
+ * into, and the element whose details were shown there (kept up to date while it's the place shown).
+ */
+export interface StackPlace {
+  root?: string;
+  path: number[];
+  shown?: string;
+}
 export const diffModeOf = (s: { diffOverlay: boolean; diffCode: boolean }): DiffMode => (!s.diffOverlay ? "off" : s.diffCode ? "code" : "overlay");
 
 interface ExplorerState {
@@ -136,11 +145,13 @@ interface ExplorerState {
   treeWidth: number;
   /** What the left panel shows, picked in its activity bar: the project's files, or the diff's changes. */
   treeView: TreeView;
-  /** The main view (Settings → View): the diagram, the render stack or the ledger. */
+  /** The main view (the toolbar's View menu): the diagram or the render stack. */
   viewMode: ViewMode;
-  /** The render stack's entry point (a route or a root component), kept per session. */
-  stackRoot?: string;
-  /** An element (or file / folder) the render stack or ledger should go to: set from the tree; `n` tells requests apart. */
+  /** Where the render stack is (kept per session), and the places Back / Forward lead to while it's shown. */
+  stackPlace: StackPlace;
+  stackPast: StackPlace[];
+  stackFuture: StackPlace[];
+  /** An element (or file / folder) the render stack should go to: set from the tree; `n` tells requests apart. */
   viewFocus?: { id: string; n: number };
   /** The details panel: open, or minimized to a thin strip. */
   detailsOpen: boolean;
@@ -249,8 +260,14 @@ interface ExplorerState {
   /** Shows that view on the left (opening the panel); the diff view turns the diagram's diff overlay on. */
   setTreeView: (view: TreeView) => void;
   setViewMode: (mode: ViewMode) => void;
-  setStackRoot: (id: string | undefined) => void;
-  focusInView: (id: string, stackRoot?: string) => void;
+  /** Goes to a place in the render stack (an entry point, a block zoomed into): a step Back returns from. */
+  stackGo: (place: StackPlace) => void;
+  /** Back (-1) / Forward (1) in the render stack's places; `details: false` leaves the details for `showPlaceDetails`. */
+  stackStep: (by: -1 | 1, details?: boolean) => void;
+  /** Shows the details the stack's place had (selected if drawn, else inspected), or closes them. */
+  showPlaceDetails: () => void;
+  /** A tree click while the stack is shown: mark (and scroll to) it; `move`: also go to `stackRoot`, from the top (a step). */
+  focusInView: (id: string, stackRoot?: string, move?: boolean) => void;
   setDetailsOpen: (open: boolean) => void;
   inspect: (id: string | undefined) => void;
   setTreeWidth: (width: number) => void;
@@ -371,7 +388,11 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     treeOpen: readSetting(KEYS.treeOpen, true),
     treeWidth: readSetting(KEYS.treeWidth, TREE_WIDTH),
     treeView: "project",
-    viewMode: readSetting<ViewMode>(KEYS.viewMode, "diagram"),
+    // a view no longer offered (the ledger, 0.1.38) reads as the diagram
+    viewMode: readSetting<string>(KEYS.viewMode, "diagram") === "stack" ? "stack" : "diagram",
+    stackPlace: { path: [] },
+    stackPast: [],
+    stackFuture: [],
     detailsOpen: readSetting(KEYS.detailsOpen, true),
     folders: false,
     editor: readSetting<EditorKind>(KEYS.editor, "idea"),
@@ -384,6 +405,8 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     impactOpen: false,
 
     setSnapshot: (snapshot, name) => {
+      // another project: the render stack starts at its biggest entry point, with nothing to go back to
+      if (get().snapshot?.rootDir !== snapshot.rootDir) set({ stackPlace: { path: [] }, stackPast: [], stackFuture: [] });
       // a comparison opens on its changes; back on a plain project, its files
       const comparing = isComparison(snapshot);
       if (comparing !== (!!get().snapshot && isComparison(get().snapshot!))) set({ treeView: comparing ? "diff" : "project" });
@@ -666,9 +689,48 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     setViewMode: (mode) => {
       writeSetting(KEYS.viewMode, mode);
       set({ viewMode: mode });
+      // the stack's place now has the details open when it was opened
+      if (mode === "stack") set((s) => ({ stackPlace: { ...s.stackPlace, shown: s.inspectedId ?? s.selectedId } }));
     },
-    setStackRoot: (id) => set({ stackRoot: id }),
-    focusInView: (id, stackRoot) => set((s) => ({ viewFocus: { id, n: (s.viewFocus?.n ?? 0) + 1 }, ...(stackRoot ? { stackRoot } : {}) })),
+    stackGo: (place) => {
+      const { stackPlace: at, stackPast } = get();
+      if (at.root === place.root && at.path.join(".") === place.path.join(".")) return;
+      // the new place starts with the details open now (a click that shows another updates it next)
+      set({ stackPlace: { ...place, shown: place.shown ?? at.shown }, stackPast: [...stackPast, at].slice(-100), stackFuture: [] });
+    },
+    stackStep: (by, details = true) => {
+      const { stackPlace: at, stackPast, stackFuture } = get();
+      let to: StackPlace | undefined;
+      if (by < 0 && stackPast.length) set({ stackPlace: (to = stackPast.at(-1)!), stackPast: stackPast.slice(0, -1), stackFuture: [at, ...stackFuture] });
+      else if (by > 0 && stackFuture.length) set({ stackPlace: (to = stackFuture[0]!), stackPast: [...stackPast, at], stackFuture: stackFuture.slice(1) });
+      if (!to || !details) return;
+      get().showPlaceDetails();
+    },
+    showPlaceDetails: () => {
+      const to = get().stackPlace;
+      // the details as they were there: that element's (selected if drawn, else inspected), or none
+      const id = to.shown && (get().snapshot?.nodes[to.shown] || to.shown.startsWith(FOLDER_PREFIX)) ? to.shown : undefined;
+      const s = get();
+      if ((s.inspectedId ?? s.selectedId) === id) return;
+      if (!id) {
+        s.inspect(undefined);
+        s.select(undefined);
+      } else if (s.graph.elements.some((e) => e.id === id)) {
+        s.inspect(undefined);
+        s.select(id);
+      } else {
+        s.select(undefined);
+        s.inspect(id);
+      }
+      // (the subscription below has followed each change; the place keeps what it had)
+      set({ stackPlace: to });
+    },
+    // a tree click: its entry point (when another holds it), from the top
+    focusInView: (id, stackRoot, move = true) => {
+      set((s) => ({ viewFocus: { id, n: (s.viewFocus?.n ?? 0) + 1 } }));
+      const at = get().stackPlace;
+      if (move) get().stackGo({ root: stackRoot ?? at.root, path: [] });
+    },
 
     setTreeView: (view) => {
       set({ treeView: view });
@@ -844,6 +906,15 @@ useExplorer.subscribe((s, prev) => {
 
 /** Per project; a diff (base → head) keeps a diagram of its own. */
 /** Which saved diagram a snapshot shows: its project, or its comparison. */
+// While the render stack is shown, the place shown keeps the element whose details are open (a block,
+// a badge, a link in the details…), so Back / Forward bring those details back with the place.
+useExplorer.subscribe((s, prev) => {
+  if (s.viewMode !== "stack") return;
+  const id = s.inspectedId ?? s.selectedId;
+  if (id === (prev.inspectedId ?? prev.selectedId) || s.stackPlace.shown === id) return;
+  useExplorer.setState({ stackPlace: { ...s.stackPlace, shown: id } });
+});
+
 export const diagramKey = (s: Snapshot) => `rae.diagram:${s.rootDir}${isComparison(s) && s.diff ? `@${s.diff.compared.slice(0, 12)}..${s.diff.head.sha.slice(0, 12)}${s.diff.head.worktree ? "+wt" : ""}` : ""}`;
 
 function loadDiagram(key: string): DiagramState | undefined {

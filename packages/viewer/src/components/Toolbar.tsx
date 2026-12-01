@@ -4,12 +4,10 @@ import { GitControls } from "./git/GitControls.tsx";
 import {
   IconAgent,
   IconCheck,
-  IconLayout,
   IconRedo,
   IconFolderOpen,
   IconUndo,
   IconViewDiagram,
-  IconViewLedger,
   IconViewOptions,
   IconViewStack,
 } from "@rae/design-system/icons";
@@ -29,10 +27,9 @@ export interface ToolbarProps {
 
 /** The app bar: mark, the project switcher and git, history, view options and Open. A comparison adds the `DiffBar` under it. */
 export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: ToolbarProps) {
-  const visible = useExplorer((s) => s.visible);
   const canUndo = useExplorer((s) => s.past.length > 0);
   const canRedo = useExplorer((s) => s.future.length > 0);
-  const { relayout, undo, redo } = useExplorer.getState();
+  const { undo, redo } = useExplorer.getState();
   // a quiet refresh in the background: a small note instead of the progress card
   const updating = useExplorer((s) => !!s.scan?.quiet && (s.scan.phase === "structure" || s.scan.phase === "types"));
 
@@ -62,7 +59,6 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
       <ToolGroup>
         <BarIcon label="Undo (⌘Z)" icon={<IconUndo />} onClick={undo} disabled={!canUndo} />
         <BarIcon label="Redo (⇧⌘Z)" icon={<IconRedo />} onClick={redo} disabled={!canRedo} />
-        <BarIcon label="Re-layout everything" icon={<IconLayout />} onClick={relayout} disabled={!visible.length} />
         <AgentButton />
         <ViewButton />
         <SettingsButton />
@@ -128,12 +124,11 @@ function SettingsButton() {
 const VIEWS: { value: ViewMode; label: string; hint: string; icon: React.ReactNode }[] = [
   { value: "diagram", label: "Diagram", hint: "Elements on a canvas", icon: <IconViewDiagram size={15} /> },
   { value: "stack", label: "Render stack", hint: "A route's render tree", icon: <IconViewStack size={15} /> },
-  { value: "ledger", label: "Ledger", hint: "Every element, in a table", icon: <IconViewLedger size={15} /> },
 ];
 
 /**
- * The main view (diagram, render stack, ledger): a button showing the current one's icon, opening a
- * menu of the three. The choice is kept (`rae.viewMode`).
+ * The main view (diagram, render stack): a button showing the current one's icon, opening a
+ * menu of the two. The choice is kept (`rae.viewMode`).
  */
 function ViewButton() {
   const mode = useExplorer((s) => s.viewMode);

@@ -1,6 +1,6 @@
 import { CANVAS_ADD } from "../../lib/features.ts";
 import { ActionIconButton, Box, Flex, Popover, SegmentedToggles, type Shortcut, ShortcutList, Text, textPx, tokenVar, type ToggleItem } from "@rae/design-system";
-import { IconBack, IconChevronDown, IconFilter, IconFit, IconForward, IconKeyboard, IconMinimap, IconMinus, IconPlus, IconSelect } from "@rae/design-system/icons";
+import { IconBack, IconChevronDown, IconFilter, IconFit, IconForward, IconKeyboard, IconLayout, IconMinimap, IconMinus, IconPlus, IconSelect } from "@rae/design-system/icons";
 import { type FitViewOptions, useReactFlow, useStore } from "@xyflow/react";
 import { useState } from "react";
 import { EDGE_GROUPS, type EdgeGroup } from "../../graph/relations.ts";
@@ -69,6 +69,7 @@ function ZoomPercent() {
  */
 export function CanvasStatusBar({ shortcuts, minimap, onMinimap, fitPadding }: StatusBarProps) {
   const { canBack, canForward } = useSelectionHistory();
+  const hasElements = useExplorer((s) => s.visible.length > 0);
   const flow = useReactFlow();
   const [keysOpen, setKeysOpen] = useState(false);
   return (
@@ -90,6 +91,8 @@ export function CanvasStatusBar({ shortcuts, minimap, onMinimap, fitPadding }: S
       <ZoomPercent />
       <BarIcon label="Zoom in" icon={<IconPlus />} onClick={() => void flow.zoomIn({ duration: GLIDE })} />
       <BarIcon label="Fit everything" icon={<IconFit />} onClick={() => void flow.fitView({ padding: fitPadding, maxZoom: 1, duration: GLIDE })} />
+      {/* the diagram's own: laying it out anew (moved here from the toolbar, where it applied to no other view) */}
+      <BarIcon label="Re-layout everything" icon={<IconLayout />} onClick={() => useExplorer.getState().relayout()} disabled={!hasElements} />
       <BarIcon label={minimap ? "Hide the minimap" : "Show the minimap"} icon={<IconMinimap />} onClick={() => onMinimap(!minimap)} pressed={minimap} />
       <Divider />
       <Popover

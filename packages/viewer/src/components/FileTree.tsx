@@ -68,6 +68,8 @@ export function FileTree() {
     (n: TreeNode) => {
       if (!n.id && n.kind !== "folder") return; // the Routes / Libraries groups only open
       const id = n.id ?? n.key;
+      // the render stack as the main view: go there in it first (the place left keeps its details)
+      followInView(id);
       const st = useExplorer.getState();
       if (onDiagram.has(id)) {
         st.inspect(undefined);
@@ -77,8 +79,6 @@ export function FileTree() {
         st.select(undefined);
         st.inspect(id);
       }
-      // the render stack or the ledger as the main view: go there in it too
-      followInView(id);
     },
     [onDiagram],
   );

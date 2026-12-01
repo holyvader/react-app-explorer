@@ -116,6 +116,17 @@ export function Canvas() {
   const diffOverlay = useExplorer((s) => s.diffOverlay);
   const { select, consumeFocus, applyLayout } = useExplorer.getState();
   const flow = useReactFlow();
+  // back to the diagram from another view (the render stack): the whole diagram in view
+  const viewMode = useExplorer((s) => s.viewMode);
+  const [seenMode, setSeenMode] = useState(viewMode);
+  const [fitOnShow, setFitOnShow] = useState(0);
+  if (seenMode !== viewMode) {
+    setSeenMode(viewMode);
+    if (viewMode === "diagram") setFitOnShow((n) => n + 1);
+  }
+  useEffect(() => {
+    if (fitOnShow) void flow.fitView({ padding: FIT_PADDING, maxZoom: FIT.maxZoom });
+  }, [fitOnShow, flow]);
   const flowStore = useStoreApi();
   /** Fits the view to a placing (its top-level elements' bounds), gliding as long as the nodes do. */
   const fitPlacement = useCallback(

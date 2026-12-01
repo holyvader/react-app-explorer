@@ -1,84 +1,118 @@
-/* The main views besides the diagram (Settings → View): the render stack and the ledger. Plain
-   HTML on the design system's token variables; sizes follow the text scale. */
-.rae-view { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--chakra-colors-canvas-bg); color: var(--chakra-colors-fg); }
+/* The render stack (the toolbar's View menu): plain HTML on the design system's token variables.
+   Its blocks are the diagram's cards (`.rae-card` + data-kind / data-change from canvas.css); the
+   states canvas.css scopes to React Flow nodes (hover, selected, diff) are repeated here for blocks. */
+.rae-view {
+  --sel: var(--chakra-colors-selection-solid);
+  --sel-related: var(--chakra-colors-selection-related);
+  --sel-ring: var(--chakra-colors-selection-ring);
+  --fg: var(--chakra-colors-fg);
+  --fg-muted: var(--chakra-colors-fg-muted);
+  --fg-subtle: var(--chakra-colors-fg-subtle);
+  --line: var(--chakra-colors-card-border);
+  position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--chakra-colors-canvas-bg); color: var(--chakra-colors-fg);
+}
 .rae-view--empty { align-items: center; justify-content: center; color: var(--chakra-colors-fg-muted); padding: 24px; text-align: center; }
 .rae-view__bar { display: flex; flex-direction: column; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg); flex-shrink: 0; }
-.rae-view__summary { margin: 0; font-size: calc(12.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); }
-.rae-view__summary b { color: var(--chakra-colors-fg); font-weight: 600; }
-.rae-view__scroll { flex: 1; min-height: 0; overflow: auto; padding: 12px 16px 24px; }
+.rae-view__scroll { flex: 1; min-height: 0; overflow: auto; padding: 8px 16px 20px; }
 .rae-view__chip { all: unset; box-sizing: border-box; font: calc(12px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); padding: 6px 9px; border: 1px solid var(--chakra-colors-border); border-radius: 6px; background: var(--chakra-colors-bg); cursor: pointer; white-space: nowrap; }
 .rae-view__chip:hover { border-color: var(--chakra-colors-border-emphasized); }
 .rae-view__chip[aria-checked="true"] { background: var(--chakra-colors-fg); color: var(--chakra-colors-bg); border-color: var(--chakra-colors-fg); }
-.rae-view__chip:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); outline-offset: 1px; }
+.rae-view__chip:focus-visible { outline: 1.5px solid var(--sel); outline-offset: 1px; }
+.rae-view__note { margin: 0; font-size: calc(12.5px * var(--rae-text-scale, 1)); padding: 6px 10px; border-radius: 6px; background: var(--chakra-colors-bg-subtle); }
 
-/* render stack: a row per level; width = leaves below; colour = where it runs */
+/* entry points: one scrolling line; the breadcrumb under it once zoomed into a block */
 .rae-stack__roots { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: thin; }
 .rae-stack__roots .rae-view__chip { flex-shrink: 0; }
-.rae-stack__plot { position: relative; min-width: 480px; }
-.rae-stack__block { all: unset; box-sizing: border-box; position: absolute; height: calc(42px * var(--rae-text-scale, 1)); padding: 5px 8px; border-radius: 4px; overflow: hidden; display: flex; flex-direction: column; justify-content: center; gap: 1px; cursor: pointer;
-  background: var(--chakra-colors-boundary-server-subtle); box-shadow: inset 0 0 0 1px var(--chakra-colors-boundary-server-muted); }
-.rae-stack__block[data-side="client"] { background: var(--chakra-colors-boundary-client-subtle); box-shadow: inset 0 0 0 1px var(--chakra-colors-boundary-client-muted); }
-.rae-stack__block[data-side="shared"] { background: var(--chakra-colors-boundary-shared-subtle); box-shadow: inset 0 0 0 1px var(--chakra-colors-boundary-shared-muted); }
-.rae-stack__block[data-side="library"] { background: var(--chakra-colors-bg-muted); box-shadow: none; cursor: default; }
-.rae-stack__block[data-kind="serverAction"] { background: var(--chakra-colors-bg); box-shadow: inset 0 0 0 2px var(--chakra-colors-kind-server-action-solid); }
-.rae-stack__block[data-cond] { background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--chakra-colors-fg-subtle) 22%, transparent) 5px 7px); }
-.rae-stack__block[data-crosses]::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 3px; background: var(--chakra-colors-boundary-client-solid); }
-.rae-stack__block[data-change] { box-shadow: inset 3px 0 0 var(--chakra-colors-diff-changed-solid), inset 0 0 0 1px var(--chakra-colors-diff-changed-solid); }
-.rae-stack__block[data-change="added"] { box-shadow: inset 3px 0 0 var(--chakra-colors-diff-added-solid), inset 0 0 0 1px var(--chakra-colors-diff-added-solid); }
-.rae-stack__block:hover { filter: brightness(0.96); }
-.rae-stack__block[aria-current="true"] { outline: 2px solid var(--chakra-colors-selection-solid); outline-offset: -1px; }
-.rae-stack__block:focus-visible { outline: 2px solid var(--chakra-colors-selection-solid); outline-offset: -1px; }
-.rae-stack__name { font: 500 calc(12.5px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rae-stack__role { font-size: calc(11px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-
-/* ledger: a sortable table, a row per element */
-.rae-ledger__tools { flex-direction: row; flex-wrap: wrap; align-items: center; }
-.rae-ledger__search { flex: 1 1 240px; max-width: 360px; }
-.rae-ledger__table { width: 100%; border-collapse: collapse; font-size: calc(13px * var(--rae-text-scale, 1)); }
-.rae-ledger__table th { position: sticky; top: -12px; z-index: 1; background: var(--chakra-colors-canvas-bg); text-align: left; font-weight: 600; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); padding: 8px 10px; border-bottom: 1px solid var(--chakra-colors-fg); white-space: nowrap; cursor: pointer; user-select: none; }
-.rae-ledger__table th[aria-sort] { color: var(--chakra-colors-fg); }
-.rae-ledger__table th[aria-sort="descending"]::after { content: " ↓"; }
-.rae-ledger__table th[aria-sort="ascending"]::after { content: " ↑"; }
-.rae-ledger__table td { padding: 6px 10px; border-bottom: 1px solid var(--chakra-colors-border-muted); vertical-align: middle; }
-.rae-ledger__table tbody tr { cursor: pointer; }
-.rae-ledger__table tbody tr:hover td { background: var(--chakra-colors-bg-subtle); }
-.rae-ledger__table tbody tr[aria-selected="true"] td { background: var(--chakra-colors-selection-row-bg); }
-.rae-ledger__name { white-space: nowrap; font-family: var(--chakra-fonts-mono); }
-.rae-ledger__name svg { display: inline-block; color: var(--k); vertical-align: -2px; margin-right: 8px; }
-.rae-ledger__file { font-family: var(--chakra-fonts-mono); color: var(--chakra-colors-fg-subtle); max-width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
-.rae-ledger__side { font: calc(11.5px * var(--rae-text-scale, 1)) var(--chakra-fonts-mono); padding: 2px 6px; border-radius: 4px; background: var(--chakra-colors-boundary-server-subtle); color: var(--chakra-colors-boundary-server-fg); white-space: nowrap; }
-.rae-ledger__side[data-side="client"] { background: var(--chakra-colors-boundary-client-subtle); color: var(--chakra-colors-boundary-client-fg); }
-.rae-ledger__side[data-side="shared"] { background: var(--chakra-colors-boundary-shared-subtle); color: var(--chakra-colors-boundary-shared-fg); }
-.rae-ledger__bar { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.rae-ledger__bar i { display: block; height: 7px; min-width: 1px; border-radius: 2px; background: var(--chakra-colors-selection-solid); }
-.rae-ledger__bar--out i { background: var(--chakra-colors-fg-subtle); }
-.rae-ledger__num { font-variant-numeric: tabular-nums; font-family: var(--chakra-fonts-mono); }
-.rae-ledger__more { margin-top: 12px; }
-@container (max-width: 700px) { .rae-ledger__wide { display: none; } }
-.rae-ledger { container-type: inline-size; }
-
-/* a change letter (A / M / D) by an element's name */
-.rae-view__change { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 3px; font: 600 10px/1 var(--chakra-fonts-mono); color: #fff; background: var(--chakra-colors-diff-changed-solid); flex-shrink: 0; }
-.rae-view__change[data-change="added"] { background: var(--chakra-colors-diff-added-solid); }
-.rae-view__change[data-change="removed"] { background: var(--chakra-colors-diff-removed-solid); }
-.rae-ledger__name .rae-view__change { margin-left: 8px; vertical-align: 1px; }
-.rae-view__note { margin: 0; font-size: calc(12.5px * var(--rae-text-scale, 1)); padding: 6px 10px; border-radius: 6px; background: var(--chakra-colors-bg-subtle); }
-.rae-view__chip[aria-pressed="true"] { background: var(--chakra-colors-fg); color: var(--chakra-colors-bg); border-color: var(--chakra-colors-fg); }
-
-/* code / code diff buttons on a block or a row */
-.rae-view__acts { display: inline-flex; gap: 2px; flex-shrink: 0; }
-.rae-view__act { all: unset; box-sizing: border-box; width: 22px; height: 22px; display: inline-grid; place-items: center; border-radius: 4px; color: var(--chakra-colors-fg-muted); cursor: pointer; }
-.rae-view__act:hover { background: var(--chakra-colors-bg-emphasized); color: var(--chakra-colors-fg); }
-.rae-view__act:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); }
-.rae-stack__block .rae-view__acts { position: absolute; right: 4px; top: 4px; background: color-mix(in srgb, var(--chakra-colors-bg) 70%, transparent); border-radius: 5px; }
-.rae-ledger__code { width: 1%; white-space: nowrap; }
-.rae-stack__block:has(.rae-view__acts) { padding-right: 56px; }
-
-/* zooming: a block slides to its place in the new stack */
-.rae-stack__block { transition: left 220ms ease, width 220ms ease, top 220ms ease; }
-@media (prefers-reduced-motion: reduce) { .rae-stack__block { transition: none; } }
-.rae-stack__crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font: calc(12.5px * var(--rae-text-scale, 1))/1.4 var(--chakra-fonts-mono); color: var(--chakra-colors-fg-muted); }
-.rae-stack__crumbs b { color: var(--chakra-colors-fg); font-weight: 600; }
-.rae-stack__crumb { all: unset; cursor: pointer; padding: 2px 4px; border-radius: 4px; color: var(--chakra-colors-fg); text-decoration: underline; text-decoration-color: var(--chakra-colors-border-emphasized); text-underline-offset: 3px; }
+.rae-stack__crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font: calc(12.5px * var(--rae-text-scale, 1))/1.4 var(--chakra-fonts-mono); color: var(--fg-muted); }
+.rae-stack__crumbs b { color: var(--fg); font-weight: 600; }
+.rae-stack__crumb { all: unset; cursor: pointer; padding: 2px 4px; border-radius: 4px; color: var(--fg); text-decoration: underline; text-decoration-color: var(--chakra-colors-border-emphasized); text-underline-offset: 3px; }
 .rae-stack__crumb:hover { background: var(--chakra-colors-bg-muted); }
-.rae-stack__crumb:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); }
+.rae-stack__crumb:focus-visible { outline: 1.5px solid var(--sel); }
+
+/* the plot: a row per level — the condition's slot, then the block (StackView ROW / SLOT / BLOCK) */
+.rae-stack__plot { position: relative; }
+.rae-stack__block { position: absolute; box-sizing: border-box; cursor: pointer; outline: none; }
+/* a place change (a block zoomed into, Back…) is a view transition (RenderStackView): the visible
+   blocks, named rae-sb-<path> for it, glide to where they go; the rest crossfades. Zooming and
+   resizing never animate. */
+::view-transition-group(*) { animation-duration: 280ms; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+/* while one runs (RenderStackView): the page isn't captured (it stays live), only the stack's box
+   crossfades, and the whole transition is clipped to the box (--rae-vt-clip, set as it starts) */
+html.rae-stack-vt { view-transition-name: none; }
+html.rae-stack-vt::view-transition { clip-path: var(--rae-vt-clip, none); }
+html.rae-stack-vt .rae-view__scroll { view-transition-name: rae-stack-box; }
+::view-transition-old(rae-stack-box), ::view-transition-new(rae-stack-box) { animation-duration: 200ms; }
+/* plain boxes in the diagram's card colours (the block's data-kind sets them; the palette's tint too) */
+.rae-stack__block > .rae-card { border-radius: 4px; overflow: hidden; }
+/* a card's states, as canvas.css draws them on the diagram */
+.rae-stack__block:hover > .rae-card { border-color: var(--k-mid); background-color: var(--chakra-colors-card-bg-selected); }
+.rae-stack__block[aria-current="true"] > .rae-card { border: 1.5px solid var(--sel); box-shadow: 0 0 0 3px var(--sel-ring); background-color: var(--chakra-colors-card-bg-selected); overflow: visible; }
+.rae-stack__block:focus-visible > .rae-card { border: 1.5px solid var(--sel); }
+/* the diff: a 2px border in its colour (1.5px rounds to 1 on a 1× screen) and a letter by the name */
+.rae-stack__block:not([aria-current="true"]) > .rae-card[data-change] { border: 2px solid var(--d); }
+.rae-stack__block > .rae-card[data-change="added"] { background-color: color-mix(in oklab, var(--d-bg) 55%, var(--chakra-colors-card-bg)); }
+.rae-stack__block > .rae-card[data-change="removed"] { background-color: color-mix(in oklab, var(--d) 16%, var(--d-bg)); }
+.rae-stack__block:not([aria-current="true"]) > .rae-card[data-change="removed"] { border-style: dashed; }
+/* client code starts here (a client element under a server one) */
+.rae-stack__block[data-crosses]::after { content: ""; position: absolute; left: 6px; right: 6px; top: -1px; height: 3px; border-radius: 2px; background: var(--chakra-colors-boundary-client-solid); z-index: 3; }
+
+.rae-stack__body { position: relative; z-index: 1; height: 100%; box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; gap: 5px; padding: 0 10px; min-width: 0; }
+.rae-stack__row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rae-stack__row > svg { flex-shrink: 0; color: var(--k); }
+.rae-stack__name { flex: 1; min-width: 0; font: 600 calc(12.5px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rae-stack__name .rae-jsx { font-weight: 400; color: var(--k); }
+.rae-stack__role { font-size: calc(11px * var(--rae-text-scale, 1)); color: var(--fg-muted); white-space: nowrap; flex-shrink: 0; }
+.rae-stack__row .rae-chip { line-height: 17px; font-size: 10.5px; }
+
+/* badges: the functions, types and hooks a block's element uses; a click shows that one's details */
+.rae-stack__badges { display: flex; gap: 4px; min-width: 0; overflow: hidden; }
+.rae-stack__badge { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 6px; border-radius: 4px; flex-shrink: 0; cursor: pointer; white-space: nowrap;
+  font: 500 calc(10.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--fg); background: var(--chakra-colors-bg-subtle); box-shadow: inset 0 0 0 1px var(--chakra-colors-border); }
+.rae-stack__badge > svg { color: var(--k); }
+.rae-stack__badge:hover { box-shadow: inset 0 0 0 1px var(--k-mid); background: var(--k-soft); }
+.rae-stack__badge:focus-visible { outline: 1.5px solid var(--sel); }
+.rae-stack__badge[data-more] { color: var(--fg-muted); cursor: default; }
+.rae-stack__badge:first-child { flex-shrink: 1; min-width: 0; }
+.rae-stack__badge > svg { flex-shrink: 0; }
+.rae-stack__badge-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* a render condition, on the link between a parent and its child: parent ▸ (condition) ▸ child */
+.rae-stack__cond { position: absolute; box-sizing: border-box; height: 18px; display: inline-flex; align-items: center; padding: 0 7px; border-radius: 9px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: auto;
+  /* the renders relation's colour (a condition is part of a render link) — never amber / green / red: those say what a diff changed */
+  font: 500 calc(10.5px * var(--rae-text-scale, 1))/18px var(--chakra-fonts-mono); color: color-mix(in oklab, var(--chakra-colors-relation-renders) 70%, var(--chakra-colors-fg)); background: color-mix(in oklab, var(--chakra-colors-relation-renders) 14%, var(--chakra-colors-canvas-bg)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--chakra-colors-relation-renders) 45%, transparent); }
+.rae-stack__cond::before { content: ""; position: absolute; }
+.rae-stack__cond[data-plain] { color: var(--fg-subtle); background: transparent; box-shadow: inset 0 0 0 1px var(--chakra-colors-border); }
+
+/* code / code diff on a block wide enough */
+.rae-view__acts { display: inline-flex; gap: 2px; flex-shrink: 0; }
+.rae-view__act { all: unset; box-sizing: border-box; width: 20px; height: 20px; display: inline-grid; place-items: center; border-radius: 4px; color: var(--fg-muted); cursor: pointer; }
+.rae-view__act:hover { background: var(--chakra-colors-bg-emphasized); color: var(--fg); }
+.rae-view__act:focus-visible { outline: 1.5px solid var(--sel); }
+
+/* the bottom bar, as the diagram's status bar: the hint, then zoom */
+.rae-stack__foot { height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 8px; border-top: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg); font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--fg-subtle); }
+.rae-stack__hint { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rae-stack__zoom { width: 46px; text-align: center; font: calc(12px * var(--rae-text-scale, 1)) var(--chakra-fonts-mono); color: var(--fg); font-variant-numeric: tabular-nums; }
+.rae-stack__divider { width: 1px; height: 18px; margin: 0 4px; background: var(--chakra-colors-border); flex-shrink: 0; }
+.rae-stack__change { flex-shrink: 0; width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; font: 700 10px/1 var(--chakra-fonts-mono); color: #fff; background: var(--chakra-colors-diff-changed-solid); }
+.rae-stack__change[data-change="added"] { background: var(--chakra-colors-diff-added-solid); }
+.rae-stack__change[data-change="removed"] { background: var(--chakra-colors-diff-removed-solid); }
+.rae-stack__block > .rae-card[data-change="removed"] .rae-stack__name { text-decoration: line-through; color: var(--fg-subtle); }
+
+/* a block too narrow for text: one element, just its shape (RenderStackView TEXT_MIN) — not a
+   `.rae-card`: canvas.css gives component cards no border or background (their tag draws them) */
+.rae-stack__block.rae-stack__sliver { position: absolute; border-radius: 3px; padding: 0; box-sizing: border-box; background: var(--chakra-colors-card-bg); border: 1px solid var(--line); }
+.rae-stack__sliver:hover { border-color: var(--k-mid); background-color: var(--chakra-colors-card-bg-selected); }
+.rae-stack__sliver[aria-current="true"] { border: 1.5px solid var(--sel); box-shadow: 0 0 0 3px var(--sel-ring); }
+.rae-stack__sliver[data-change] { --d: var(--chakra-colors-diff-changed-solid); --d-bg: var(--chakra-colors-diff-changed-subtle); }
+.rae-stack__sliver[data-change="added"] { --d: var(--chakra-colors-diff-added-solid); --d-bg: var(--chakra-colors-diff-added-subtle); }
+.rae-stack__sliver[data-change="removed"] { --d: var(--chakra-colors-diff-removed-solid); --d-bg: var(--chakra-colors-diff-removed-subtle); }
+.rae-stack__sliver[data-change]:not([aria-current="true"]) { border: 2px solid var(--d); }
+.rae-stack__sliver[data-change="added"] { background-color: color-mix(in oklab, var(--d-bg) 55%, var(--chakra-colors-card-bg)); }
+.rae-stack__sliver[data-change="removed"] { background-color: color-mix(in oklab, var(--d) 16%, var(--d-bg)); border-style: dashed; }
+
+/* blocks are neutral, as folder nodes on the diagram — whatever the palette (Tinted would fill them
+   with their kind's colour: every component blue); the kind still colours its icon and badges */
+.rae-stack .rae-stack__block[data-kind] { --k-soft: var(--chakra-colors-bg-subtle); --k-mid: var(--chakra-colors-border-emphasized); }
+html[data-palette="tinted"] .rae-stack .rae-stack__block > .rae-card { --chakra-colors-card-bg: var(--chakra-colors-bg-subtle); --chakra-colors-card-bg-selected: var(--chakra-colors-bg-muted); --line: var(--chakra-colors-card-border); }
+html[data-palette="tinted"] .rae-stack .rae-stack__sliver { background-color: var(--chakra-colors-bg-subtle); }
