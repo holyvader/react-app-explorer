@@ -131,7 +131,6 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
 .rae-card__tag-ring { fill: none; stroke: var(--tag-ring); stroke-width: 7px; stroke-linejoin: round; }
 .rae-card__tag-line { fill: var(--tag-fill); stroke: var(--tag-line); stroke-width: var(--tag-width); stroke-dasharray: var(--tag-dash); stroke-linejoin: round; }
 .rae-card[data-kind="component"] .rae-card__body { padding: 0 18px; }
-.rae-card[data-kind="component"] .rae-card__actions { right: 16px; }
 .rae-card[data-kind="component"] .rae-card__big { padding: 0 20px; }
 .rae-jsx { font-weight: 400; color: var(--k); }
 .rae-card[data-kind="component"][data-missing] { --tag-dash: 4 3; }
@@ -189,32 +188,28 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
 .rae-card__extra[data-boundary="shared"] { color: var(--chakra-colors-boundary-shared-fg); }
 .rae-card__boundary { flex-shrink: 0; }
 .rae-card__badges { display: flex; gap: 4px; flex-shrink: 0; }
-/* the actions take its place on hover / selection */
-.react-flow__node-card:hover .rae-card__boundary,
-.react-flow__node-card.selected .rae-card__boundary,
-.react-flow__node-card:hover .rae-card__badges,
-.react-flow__node-card.selected .rae-card__badges { visibility: hidden; }
 
-/* actions: a small inset group on the right, shown on hover / when selected */
-.rae-card__actions {
+/* Code, code diff and remove, always shown: a small card on the node's top-right corner, half
+   over its border (NodeTab). Above the node's chips; its other actions are in the details panel. */
+.rae-tab {
   position: absolute;
-  z-index: 2;
+  z-index: 4;
+  top: 0;
   right: 12px;
-  top: 50%;
   transform: translateY(-50%);
-  padding: 2px;
+  display: flex;
+  padding: 1px;
   border-radius: 6px;
-  background: var(--chakra-colors-bg-emphasized);
-  visibility: hidden;
+  background: var(--chakra-colors-card-bg);
+  border: 1px solid var(--line);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
 }
-.react-flow__node-card:hover .rae-card__actions,
-.react-flow__node-card:focus-within .rae-card__actions,
-.react-flow__node-card.selected .rae-card__actions {
-  visibility: visible;
-}
-.rae-card[data-kind="hook"] .rae-card__actions,
-.rae-card[data-kind="external"] .rae-card__actions { right: 14px; border-radius: 999px; }
-.rae-card__actions .rae-icon-btn { width: 22px; height: 22px; border-radius: 5px; }
+.rae-tab .rae-icon-btn { width: 20px; height: 18px; border-radius: 4px; color: var(--fg-subtle); }
+.rae-tab .rae-icon-btn:hover { color: var(--fg); }
+.react-flow__node.selected .rae-tab { border-color: var(--sel); }
+.rae-card[data-kind="component"] .rae-tab { right: 22px; }
+.rae-card[data-kind="hook"] .rae-tab,
+.rae-card[data-kind="external"] .rae-tab { right: 18px; }
 
 /* ---- shared text, badges and chips (cards and frames) ----------------------------------- */
 .rae-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -312,10 +307,6 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
 .rae-frame__title { min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 8px; overflow: hidden; }
 .rae-frame__title .rae-name { font-family: var(--chakra-fonts-mono); font-size: 13px; font-weight: 400; flex-shrink: 1; }
 .rae-frame__title .rae-sub { flex-shrink: 10; }
-.rae-frame__header .rae-actions { visibility: hidden; padding: 2px; border-radius: 6px; background: var(--chakra-colors-bg-emphasized); }
-.rae-frame__header:hover .rae-actions,
-.rae-frame__header:focus-within .rae-actions,
-.react-flow__node.selected > .rae-frame .rae-frame__header .rae-actions { visibility: visible; }
 .rae-frame__room { flex: 1; }
 
 /* ---- a file: its header, then its declarations as rows (graph/layout.ts: FILE_HEADER 62,
@@ -333,9 +324,6 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
 .rae-route__header .rae-icon { margin-top: 2px; }
 .rae-route__header :is(.rae-chip, .rae-badge) { margin-top: 1px; flex-shrink: 0; }
 .rae-route__name { font-size: 15px; line-height: 20px; font-weight: 700; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rae-route__header .rae-actions { position: absolute; right: 8px; top: 6px; }
-/* the file's actions over the header's right end, on hover */
-.rae-file__header .rae-actions { position: absolute; right: 8px; top: 8px; }
 
 .rae-row {
   position: relative;
@@ -365,10 +353,10 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
 .react-flow__node.rae-related .rae-row__mark { background: var(--sel-related); }
 .react-flow__node.selected .rae-row { --row-fill: var(--chakra-colors-selection-row-bg); }
 .react-flow__node.selected .rae-row__mark { background: var(--sel); }
-.rae-row__actions { position: absolute; right: 6px; top: 50%; translate: 0 -50%; display: flex; padding: 2px; border-radius: 6px; background: var(--chakra-colors-bg-emphasized); visibility: hidden; }
-.react-flow__node-card:hover .rae-row__actions,
-.react-flow__node-card:focus-within .rae-row__actions,
-.react-flow__node-card.selected .rae-row__actions { visibility: visible; }
+/* a row's end: code / diff / remove, always (NodeTab inline); its other actions are in the details panel */
+.rae-row__actions { display: flex; align-items: center; flex-shrink: 0; margin-right: -6px; }
+.rae-actions--pinned .rae-icon-btn { width: 20px; height: 20px; color: var(--fg-subtle); }
+.rae-actions--pinned .rae-icon-btn:hover { color: var(--fg); }
 .rae-canvas[data-lod="compact"] .rae-row .rae-name { font-size: 16px; line-height: 20px; }
 /* diff: the bar in its change colour, the letter in a chip; removed: struck through */
 .rae-row[data-change] { --d: var(--chakra-colors-diff-changed-solid); --d-bg: var(--chakra-colors-diff-changed-subtle); --d-fg: var(--chakra-colors-diff-changed-fg); }
@@ -602,30 +590,32 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
 }
 /* code tokens (.rae-tok--*): syntax.css, shared with the details panel and the code diff */
 
-/* The "+ n" on a file's bottom border: what it contains that isn't drawn. */
+/* What a file declares that isn't drawn: one more row at the foot of a file's list ("+ 3 more", in
+   the room layout.ts FILE_PADDING_MORE leaves) or of a lone file's card ("+ show all", the card a
+   row taller: cardHeightOf). A click adds them all. */
 .rae-contains {
   all: unset;
   box-sizing: border-box;
   position: absolute;
-  left: 50%;
-  bottom: 0;
-  transform: translate(-50%, 50%);
-  min-width: 26px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 4px;
+  left: 0;
+  right: 0;
+  bottom: 8px;
+  height: 30px;
+  padding: 0 14px;
+  gap: 8px;
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  font: 10.5px/1 var(--chakra-fonts-mono);
-  background: var(--chakra-colors-bg-subtle);
-  color: var(--chakra-colors-kind-module-fg);
-  border: 1px solid var(--chakra-colors-border-emphasized);
+  border-top: 1px dashed var(--chakra-colors-border);
+  font: 12px/1 var(--chakra-fonts-mono);
+  color: var(--chakra-colors-fg-muted);
   z-index: 3;
   cursor: pointer;
 }
+/* in a card: the row is the card's foot, its body keeps the card's usual height above it */
+.rae-card .rae-contains { bottom: 0; border-radius: 0 0 8px 8px; }
+.rae-card[data-more] > .rae-card__body { height: 52px; }
 .rae-contains:hover { color: var(--fg); background: var(--chakra-colors-bg-muted); }
-.rae-contains:focus-visible { outline: 1.5px solid var(--sel); outline-offset: 1px; }
+.rae-contains:focus-visible { outline: 1.5px solid var(--sel); outline-offset: -1px; }
 
 /* An imported project file that doesn't exist: faded, dashed outline */
 .rae-card[data-missing] .rae-card__body { opacity: 0.6; }

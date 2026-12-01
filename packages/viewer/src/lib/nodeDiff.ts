@@ -41,12 +41,12 @@ export const isWholeFile = (node: GraphNode) => node.kind === "module" || !!node
 
 /**
  * The two sides of a node's change: the base (changed / removed) and the head (changed / added).
- * `wholeFile`: a declaration's whole file rather than its own lines.
+ * A declaration covers its own lines, a file (or a declaration standing for one) all of it.
  */
-export function sidesOf(snapshot: Snapshot, node: GraphNode, wholeFile = false): { before?: DiffSide; after?: DiffSide; whole: boolean } {
+export function sidesOf(snapshot: Snapshot, node: GraphNode): { before?: DiffSide; after?: DiffSide; whole: boolean } {
   const diff = snapshot.diff!;
   const change = diff.nodes[node.id];
-  const whole = wholeFile || isWholeFile(node);
+  const whole = isWholeFile(node);
   const was = change === "changed" ? diff.before[node.id] : change === "removed" ? node : undefined;
   return {
     whole,
@@ -82,13 +82,13 @@ export function diffOf(before: { text?: string; side?: DiffSide }, after: { text
 const loaded = new WeakMap<Snapshot, Map<string, Promise<NodeDiff>>>();
 
 /** Loads (once per snapshot and node) a node's code diff. A failure isn't kept: the next ask tries again. */
-export function loadNodeDiff(snapshot: Snapshot, node: GraphNode, wholeFile = false): Promise<NodeDiff> {
+export function loadNodeDiff(snapshot: Snapshot, node: GraphNode): Promise<NodeDiff> {
   let m = loaded.get(snapshot);
   if (!m) loaded.set(snapshot, (m = new Map()));
-  const id = wholeFile ? `${node.id}|file` : node.id;
+  const id = node.id;
   const known = m.get(id);
   if (known) return known;
-  const { before, after } = sidesOf(snapshot, node, wholeFile);
+  const { before, after } = sidesOf(snapshot, node);
   const read = (side?: DiffSide) => (side ? fetchSource(snapshot.rootDir, side.sha, side.node.filePath) : Promise.resolve(undefined));
   const p = Promise.all([read(before), read(after)]).then(([b, a]) => ({
     ...diffOf({ text: b?.text, side: before }, { text: a?.text, side: after }),
@@ -100,19 +100,19 @@ export function loadNodeDiff(snapshot: Snapshot, node: GraphNode, wholeFile = fa
 }
 
 /** A node's code diff, loaded when `enabled` (an external system: the server reads git). */
-export function useNodeDiff(snapshot: Snapshot | undefined, node: GraphNode, enabled = true, wholeFile = false): { diff?: NodeDiff; error?: string } {
-  const key = snapshot?.diff ? `${node.id}|${wholeFile}|${snapshot.diff.compared}|${snapshot.diff.head.sha}` : "";
+export function useNodeDiff(snapshot: Snapshot | undefined, node: GraphNode, enabled = true): { diff?: NodeDiff; error?: string } {
+  const key = snapshot?.diff ? `${node.id}|${snapshot.diff.compared}|${snapshot.diff.head.sha}` : "";
   const [state, setState] = useState<{ key: string; diff?: NodeDiff; error?: string }>();
   useEffect(() => {
     if (!enabled || !snapshot?.diff || !key) return;
     let live = true;
-    loadNodeDiff(snapshot, node, wholeFile)
+    loadNodeDiff(snapshot, node)
       .then((d) => live && setState({ key, diff: d }))
       .catch((e: Error) => live && setState({ key, error: e.message }));
     return () => {
       live = false;
     };
-  }, [enabled, snapshot, node, key, wholeFile]);
+  }, [enabled, snapshot, node, key]);
   return state?.key === key ? state : {};
 }
 

@@ -1,5 +1,5 @@
 import type { DrawnElement, DrawnGraph } from "./drawn.ts";
-import { CARD_HEIGHT, cardWidthOf, FILE_PADDING, fileListOf, isFileFrame, leastWidthOf, paddingOf, type PlacedElement, ROW_HEIGHT, SPACING } from "./layout.ts";
+import { CARD_HEIGHT, cardHeightOf, cardWidthOf, FILE_PADDING, fileListOf, isFileFrame, leastWidthOf, paddingOf, type PlacedElement, ROW_HEIGHT, SPACING } from "./layout.ts";
 
 /*
  * Incremental placement:
@@ -76,7 +76,14 @@ function workspaceOf(previous: readonly PlacedElement[], graph: DrawnGraph) {
     if (!r || !was) continue;
     // a file's row out of its file (the file removed, its declarations kept): a card again
     const wasRow = !was.holds && isFileFrame(was.element.parent === null ? undefined : before.get(was.element.parent)?.element) && !isFileFrame(e.parent === null ? undefined : byId.get(e.parent));
-    const next = (kidsOf(e.id).length === 0 && was.holds) || wasRow ? { ...r, width: cardWidthOf(e), height: CARD_HEIGHT } : r;
+    // a card (not a file's row) takes its height: a lone file gains or loses its "+ show all" row
+    const isRowNow = e.parent !== null && isFileFrame(byId.get(e.parent));
+    const next =
+      (kidsOf(e.id).length === 0 && was.holds) || wasRow
+        ? { ...r, width: cardWidthOf(e), height: cardHeightOf(e) }
+        : kidsOf(e.id).length === 0 && !isRowNow && r.height !== cardHeightOf(e)
+          ? { ...r, height: cardHeightOf(e) }
+          : r;
     rects.set(e.id, next);
     if (!same(next, r)) resized.push({ id: e.id, old: r });
   }
@@ -210,7 +217,7 @@ function workspaceOf(previous: readonly PlacedElement[], graph: DrawnGraph) {
     if (!kids.length) return true;
     const list = fileListOf(e, kids);
     for (const r of list.rows) rects.set(r.element.id, { x: frame.x + FILE_PADDING.left, y: frame.y + FILE_PADDING.top + r.y, width: list.width, height: ROW_HEIGHT });
-    const next = { x: frame.x, y: frame.y, width: list.width, height: FILE_PADDING.top + list.innerHeight + FILE_PADDING.bottom };
+    const next = { x: frame.x, y: frame.y, width: list.width, height: FILE_PADDING.top + list.innerHeight + paddingOf(e).bottom };
     if (same(next, frame)) return true;
     rects.set(id, next);
     return pushAround(id, frame) && fit(e.parent);
@@ -337,17 +344,17 @@ export function placeLocally(previous: readonly PlacedElement[], graph: DrawnGra
         width: container.width - pad.left - pad.right,
         height: container.height - pad.top - pad.bottom,
       };
-      rects.set(e.id, spotFor(width, CARD_HEIGHT, siblings, siblings, siblings.length ? null : { x: room.x, y: room.y }, room));
+      rects.set(e.id, spotFor(width, cardHeightOf(e), siblings, siblings, siblings.length ? null : { x: room.x, y: room.y }, room));
       return fit(e.parent);
     }
     const roots = placedKids(null).map((k) => rects.get(k.id)!);
     if (point) {
-      rects.set(e.id, spotFor(width, CARD_HEIGHT, roots, roots, { x: point.x - width / 2, y: point.y - CARD_HEIGHT / 2 }, null));
+      rects.set(e.id, spotFor(width, cardHeightOf(e), roots, roots, { x: point.x - width / 2, y: point.y - cardHeightOf(e) / 2 }, null));
       return true;
     }
     const top = card === null ? null : (ancestorsOf(card).at(-1) ?? card);
     const from = (top ? rects.get(top) : undefined) ?? anchorRect;
-    rects.set(e.id, spotFor(width, CARD_HEIGHT, [from, ...roots], roots, null, null));
+    rects.set(e.id, spotFor(width, cardHeightOf(e), [from, ...roots], roots, null, null));
     return true;
   };
 
@@ -359,7 +366,8 @@ export function placeLocally(previous: readonly PlacedElement[], graph: DrawnGra
     const rows = Math.ceil(sorted.length / cols);
     const cell = Math.max(...sorted.map((e) => cardWidthOf(e)));
     const width = cols * cell + (cols - 1) * SPACING;
-    const height = rows * CARD_HEIGHT + (rows - 1) * SPACING;
+    const cellH = Math.max(...sorted.map((e) => cardHeightOf(e)));
+    const height = rows * cellH + (rows - 1) * SPACING;
     let spot: Rect;
     if (parent !== null) {
       const container = rects.get(parent);
@@ -380,7 +388,7 @@ export function placeLocally(previous: readonly PlacedElement[], graph: DrawnGra
     sorted.forEach((e, i) => {
       const c = i % cols;
       const r = Math.floor(i / cols);
-      rects.set(e.id, { x: spot.x + c * (cell + SPACING), y: spot.y + r * (CARD_HEIGHT + SPACING), width: cardWidthOf(e), height: CARD_HEIGHT });
+      rects.set(e.id, { x: spot.x + c * (cell + SPACING), y: spot.y + r * (cellH + SPACING), width: cardWidthOf(e), height: cardHeightOf(e) });
     });
     return fit(parent);
   };

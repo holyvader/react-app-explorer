@@ -75,6 +75,7 @@ export interface ScanState {
 
 /** The diff view: nothing marked, the overlay (colours, ghosts), or the overlay plus the selection's changed lines. */
 export type DiffMode = "off" | "overlay" | "code";
+export type TreeView = "project" | "diff";
 export const diffModeOf = (s: { diffOverlay: boolean; diffCode: boolean }): DiffMode => (!s.diffOverlay ? "off" : s.diffCode ? "code" : "overlay");
 
 interface ExplorerState {
@@ -131,6 +132,8 @@ interface ExplorerState {
   /** The file tree on the left: open (else a thin strip), and its width. */
   treeOpen: boolean;
   treeWidth: number;
+  /** What the left panel shows, picked in its activity bar: the project's files, or the diff's changes. */
+  treeView: TreeView;
   /** The details panel: open, or minimized to a thin strip. */
   detailsOpen: boolean;
   /** Draw folders as frames around file modules. */
@@ -147,7 +150,7 @@ interface ExplorerState {
   /** Right-click on the canvas: the picker opens there (client coordinates); else above the canvas's foot. */
   searchAt?: { x: number; y: number };
   /** Open context menu: a node's actions, or what a file contains (its "+" button). */
-  menu: { id: string; x: number; y: number; mode: "node" | "contains" } | null;
+  menu: { id: string; x: number; y: number; mode: "node" } | null;
   pending?: PendingExpansion;
   focusId?: string;
   fitIds?: string[];
@@ -217,6 +220,8 @@ interface ExplorerState {
   setDiffMode: (mode: DiffMode) => void;
   /** Opens (an id) or closes (undefined) an element's code diff dialog. */
   /** Opens an element's code diff (a new history), or closes the code dialog. */
+  /** The open code dialog's tab, for the element shown: its code, or its diff. */
+  codeTab: (diff: boolean) => void;
   showCodeDiff: (id: string | undefined) => void;
   /** Opens an element's code (a new history), or closes the code dialog. */
   showCode: (id: string | undefined) => void;
@@ -233,6 +238,8 @@ interface ExplorerState {
   setRoutes: (on: boolean) => void;
   setSidebarWidth: (width: number) => void;
   setTreeOpen: (open: boolean) => void;
+  /** Shows that view on the left (opening the panel); the diff view turns the diagram's diff overlay on. */
+  setTreeView: (view: TreeView) => void;
   setDetailsOpen: (open: boolean) => void;
   inspect: (id: string | undefined) => void;
   setTreeWidth: (width: number) => void;
@@ -352,6 +359,7 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     sidebarWidth: readSetting(KEYS.sidebar, SIDEBAR_WIDTH),
     treeOpen: readSetting(KEYS.treeOpen, true),
     treeWidth: readSetting(KEYS.treeWidth, TREE_WIDTH),
+    treeView: "project",
     detailsOpen: readSetting(KEYS.detailsOpen, true),
     folders: false,
     editor: readSetting<EditorKind>(KEYS.editor, "idea"),
@@ -364,6 +372,9 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     impactOpen: false,
 
     setSnapshot: (snapshot, name) => {
+      // a comparison opens on its changes; back on a plain project, its files
+      const comparing = isComparison(snapshot);
+      if (comparing !== (!!get().snapshot && isComparison(get().snapshot!))) set({ treeView: comparing ? "diff" : "project" });
       set({
         snapshot,
         snapshotName: name,
@@ -640,6 +651,12 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       set({ treeOpen: open });
     },
 
+    setTreeView: (view) => {
+      set({ treeView: view });
+      if (!get().treeOpen) get().setTreeOpen(true);
+      if (view === "diff" && get().snapshot && isComparison(get().snapshot!) && !get().diffOverlay) get().setDiffMode("overlay");
+    },
+
     setDetailsOpen: (open) => {
       writeSetting(KEYS.detailsOpen, open);
       set({ detailsOpen: open });
@@ -690,6 +707,12 @@ export const useExplorer = create<ExplorerState>((set, get) => {
 
     showCodeDiff: (id) => set({ codeView: id ? { stack: [{ id, diff: true }], at: 0 } : undefined }),
     showCode: (id) => set({ codeView: id ? { stack: [{ id, diff: false }], at: 0 } : undefined }),
+    codeTab: (diff) => {
+      const { codeView } = get();
+      if (!codeView || codeView.stack[codeView.at]!.diff === diff) return;
+      const stack = codeView.stack.map((e, i) => (i === codeView.at ? { ...e, diff } : e));
+      set({ codeView: { ...codeView, stack } });
+    },
     codeGo: (id) => {
       const { codeView, snapshot } = get();
       if (!codeView) return;

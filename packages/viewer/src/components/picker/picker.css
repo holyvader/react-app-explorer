@@ -114,18 +114,6 @@
 .rae-tree__row[data-selected] .rae-tree__note { color: var(--chakra-colors-fg-muted); }
 /* a file past the big-file limits (Settings → Code health) */
 .rae-tree__big { flex-shrink: 0; padding: 0 5px; border-radius: 4px; font: 500 calc(10px * var(--rae-text-scale, 1))/calc(15px * var(--rae-text-scale, 1)) var(--chakra-fonts-mono); color: var(--chakra-colors-red-fg); background: var(--chakra-colors-red-subtle); }
-.rae-tree__add {
-  margin-left: auto;
-  flex-shrink: 0;
-  width: 20px; height: 20px;
-  border-radius: 5px;
-  display: inline-flex; align-items: center; justify-content: center;
-  color: var(--chakra-colors-fg-muted);
-  opacity: 0.45;
-}
-.rae-tree__row:hover .rae-tree__add, .rae-tree__row:focus-visible .rae-tree__add { opacity: 1; }
-.rae-tree__add:hover { background: var(--chakra-colors-bg-emphasized); color: var(--chakra-colors-fg); }
-.rae-tree__add + .rae-tree__note { margin-left: 0; }
 .rae-tree__more { padding: 6px 12px; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); }
 .rae-tree__empty { padding: 16px 12px; font-size: calc(13px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); text-align: center; }
 /* how ticking works: one dimmed line across the picker, above its buttons */

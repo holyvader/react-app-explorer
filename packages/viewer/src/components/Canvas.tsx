@@ -1,3 +1,4 @@
+import { CANVAS_ADD } from "../lib/features.ts";
 import { useReview } from "../lib/review.ts";
 import { TREE_DRAG_TYPE } from "../lib/treeDrag.ts";
 import { ReviewPopover } from "./review/ReviewThreads.tsx";
@@ -22,7 +23,8 @@ import { layoutOffThread } from "../graph/layoutOffThread.ts";
 import type { PlacedElement } from "../graph/layout.ts";
 import { absoluteRect } from "../graph/placement.ts";
 import { KIND_META } from "../lib/kinds.tsx";
-import { diagramKey, useExplorer, useRelationFilter } from "../store.ts";
+import { diagramKey, relationFilterOf, useExplorer, useRelationFilter } from "../store.ts";
+import { withContents } from "../graph/folder.ts";
 import "./canvas.css";
 import { CanvasStatusBar } from "./canvas/CanvasChrome.tsx";
 import { ScriptsConsole } from "./scripts/ScriptsConsole.tsx";
@@ -37,10 +39,9 @@ import { atStart, glideOf, GLIDE_MS, useGlide } from "./canvas/useGlide.ts";
 import { useNodeDrag } from "./canvas/useNodeDrag.ts";
 import { useNodeTooltip } from "./canvas/useNodeTooltip.ts";
 import { ConditionEdge } from "./ConditionEdge.tsx";
-import { NodeCodeModal } from "./NodeCodeModal.tsx";
-import { NodeDiffModal } from "./NodeDiffModal.tsx";
+import { NodeCodeDialog } from "./NodeCodeDialog.tsx";
 import { collapseLevelOf, type Lod, LodContext, lodOf, nextLod } from "./lod.ts";
-import { containsEntries, nodeMenuEntries } from "./nodeMenu.tsx";
+import { nodeMenuEntries } from "./nodeMenu.tsx";
 import { ExplorationPicker } from "./picker/ExplorationPicker.tsx";
 import { NodeTooltip } from "./NodeTooltip.tsx";
 import { CardNode } from "./nodes/CardNode.tsx";
@@ -58,9 +59,13 @@ const nodeTypes = { card: CardNode, frame: FrameNode };
 const edgeTypes = { condition: ConditionEdge };
 
 const SHORTCUTS: Shortcut[] = [
-  { keys: ["Space"], does: "Add to the diagram" },
-  { keys: ["⌘ K", "Ctrl K"], does: "Search and add" },
-  { keys: ["Right-click"], does: "On the empty canvas, add an element there" },
+  ...(CANVAS_ADD
+    ? [
+        { keys: ["Space"], does: "Add to the diagram" },
+        { keys: ["⌘ K", "Ctrl K"], does: "Search and add" },
+        { keys: ["Right-click"], does: "On the empty canvas, add an element there" },
+      ]
+    : []),
   { keys: ["Right-click"], does: "On an element, all its actions and relations" },
   { keys: ["Double-click"], does: "Zoom in (also inside a frame)" },
   { keys: ["Drag"], does: "Pan, also inside a file or folder frame" },
@@ -98,12 +103,9 @@ function whenReady(attempt: () => boolean | Promise<boolean>, tries = 10) {
 
 export function Canvas() {
   const snapshot = useExplorer((s) => s.snapshot);
-  // the code diff dialog (diff snapshots), opened from a card's action or its tooltip
   // the code dialog: the element its history is at, as code or as its diff (components/codeNav.tsx)
   const codeEntry = useExplorer((s) => s.codeView?.stack[s.codeView.at]);
   const codeNode = codeEntry ? snapshot?.nodes[codeEntry.id] : undefined;
-  const codeOf = codeEntry && !codeEntry.diff ? codeNode : undefined;
-  const codeDiffOf = codeEntry?.diff ? codeNode : undefined;
   const index = useExplorer((s) => s.index);
   const graph = useExplorer((s) => s.graph);
   const placed = useExplorer((s) => s.placed);
@@ -312,7 +314,7 @@ export function Canvas() {
   const colorMode = useColorMode();
   const [minimap, setMinimap] = useMinimap();
   const menuNode = menu ? snapshot?.nodes[menu.id] : undefined;
-  const menuEntries = useMemo(() => (menu ? (menu.mode === "contains" ? containsEntries(menu.id) : nodeMenuEntries(menu.id)) : []), [menu]);
+  const menuEntries = useMemo(() => (menu ? nodeMenuEntries(menu.id) : []), [menu]);
 
   return (
     <div className="rae-canvas-shell" ref={shellRef}>
@@ -338,10 +340,13 @@ export function Canvas() {
           const raw = e.dataTransfer.getData(TREE_DRAG_TYPE);
           if (!raw) return;
           e.preventDefault();
-          const ids = JSON.parse(raw) as string[];
+          const dragged = JSON.parse(raw) as string[];
           const at = flow.screenToFlowPosition({ x: e.clientX, y: e.clientY });
-          if (ids.length === 1) useExplorer.getState().addNodes(ids, { anchor: at, select: ids[0] });
-          else useExplorer.getState().requestAdd(ids, `${ids.length} elements from the tree`, at);
+          // a folder or a file comes with everything inside it, not empty
+          const st = useExplorer.getState();
+          const ids = st.snapshot ? withContents(st.snapshot, dragged, relationFilterOf(st).libraries) : dragged;
+          if (ids.length === 1) st.addNodes(ids, { anchor: at, select: ids[0] });
+          else st.requestAdd(ids, dragged.length === 1 ? `Everything in ${dragged[0]!.replace(FOLDER_PREFIX, "")}` : `${dragged.length} elements from the tree`, at);
         }}
         // Pressing on the diagram takes focus from any field, so the diagram's shortcuts apply.
         onPointerDown={(e) => {
@@ -395,7 +400,7 @@ export function Canvas() {
               const s = useExplorer.getState();
               // Quick add: a small picker right there; what's picked lands at that point.
               // the picker, right there: what's ticked in it lands at that point
-              if (s.snapshot) s.setSearchOpen(true, flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }), { x: e.clientX, y: e.clientY });
+              if (CANVAS_ADD && s.snapshot) s.setSearchOpen(true, flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }), { x: e.clientX, y: e.clientY });
             }}
             onNodeDragStart={drag.onNodeDragStart}
             onNodeDrag={drag.onNodeDrag}
@@ -418,13 +423,12 @@ export function Canvas() {
           </EdgeLabelLayer.Provider>
         </LodContext.Provider>
         {/* a removed element takes its tooltip with it (the pointer never "left" it) */}
-        {!drag.dragging && !menu && !codeDiffOf && !codeOf && (
+        {!drag.dragging && !menu && !codeNode && (
           <NodeTooltip tip={tip && placed.some((p) => p.element.id === tip.id) ? tip : null} snapshot={snapshot} index={index} {...tooltip.tooltipProps} />
         )}
-        {codeOf && snapshot && <NodeCodeModal node={codeOf} snapshot={snapshot} onClose={() => useExplorer.getState().showCode(undefined)} />}
-        {codeDiffOf && snapshot && <NodeDiffModal node={codeDiffOf} snapshot={snapshot} open onOpenChange={(open) => !open && useExplorer.getState().showCodeDiff(undefined)} />}
+        {codeNode && codeEntry && snapshot && <NodeCodeDialog node={codeNode} snapshot={snapshot} diff={codeEntry.diff} />}
         {marquee.box && <div className="rae-marquee" style={marquee.box} />}
-        <ExplorationPicker />
+        {CANVAS_ADD && <ExplorationPicker />}
         <ReviewPopover />
         <ContextMenu
           at={menu && { x: menu.x, y: menu.y }}

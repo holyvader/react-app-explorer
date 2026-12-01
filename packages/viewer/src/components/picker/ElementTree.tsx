@@ -1,4 +1,4 @@
-import { IconChevronDown, IconChevronRight, IconClose, IconFolder, IconLibrary, IconPlus } from "@rae/design-system/icons";
+import { IconChevronDown, IconChevronRight, IconClose, IconFolder, IconLibrary } from "@rae/design-system/icons";
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { buildTree, changesTree, openKeys, type TreeNode, visibleRows } from "../../graph/tree.ts";
 import { bigFileOf, fileSize } from "../../lib/bigFile.ts";
@@ -30,8 +30,6 @@ export interface ElementTreeProps {
   hideFilter?: boolean;
   /** Browse mode: whether a row's element is on the diagram (no + then; a click goes to it). */
   drawn?: (node: TreeNode) => boolean;
-  /** Browse mode: the + next to a row's name. */
-  onAdd?: (node: TreeNode) => void;
   /** Browse mode: the selected element's id; its row is marked, and opened up to when it changes. */
   selectedId?: string;
   /** Diff snapshots: only what the diff touched (and the folders / files down to it), all opened at first. */
@@ -80,7 +78,7 @@ function kindOfRow(n: TreeNode, nodes: Record<string, { kind: NodeKind }> | unde
  * The scanned model as a tree under a filter box. ↓ from the box steps into the tree; ↑/↓ move,
  * →/← (or the chevron) open/close, Enter or Space activates the row — folders included.
  */
-export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef, placeholder, hideFilter, drawn, onAdd, selectedId, changesOnly, emptyText, commands, onRowMenu, picked, onPick }: ElementTreeProps) {
+export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef, placeholder, hideFilter, drawn, selectedId, changesOnly, emptyText, commands, onRowMenu, picked, onPick }: ElementTreeProps) {
   const snapshot = useExplorer((s) => s.snapshot);
   const filter = useRelationFilter({ allGroups: true });
   const diffOverlay = useExplorer((s) => s.diffOverlay);
@@ -119,7 +117,11 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
   }, [snapshot, filter, changesOnly, fileChanges]);
   // the changes view starts with everything open (it's short); the full tree closed
   const [open, setOpen] = useState<Set<string>>(() => (changesOnly ? openKeys(roots) : new Set()));
-  const { rows, truncated } = useMemo(() => visibleRows(roots, open, query, keep, accept), [roots, open, query, keep, accept]);
+  // rows closed by hand while filtering (a filter opens everything holding a match); a new filter starts over
+  const filterKey = `${query}|${[...kinds].join(",")}`;
+  const [closed, setClosed] = useState<{ filter: string; keys: ReadonlySet<string> }>({ filter: "", keys: new Set() });
+  const closedNow = closed.filter === filterKey ? closed.keys : undefined;
+  const { rows, truncated } = useMemo(() => visibleRows(roots, open, query, keep, accept, closedNow), [roots, open, query, keep, accept, closedNow]);
 
   // browse mode: a newly selected element's row comes into sight (its folders opened)
   const [revealed, setRevealed] = useState<string>();
@@ -127,6 +129,8 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
     setRevealed(selectedId);
     const chain = pathTo(roots, selectedId);
     if (chain && chain.some((k) => !open.has(k))) setOpen(new Set([...open, ...chain]));
+    // closed by hand while filtering: opened again down to it
+    if (chain && closedNow && chain.some((k) => closedNow.has(k))) setClosed({ filter: filterKey, keys: new Set([...closedNow].filter((k) => !chain.includes(k))) });
   }
   useEffect(() => {
     if (mode !== "browse" || !selectedId) return;
@@ -134,20 +138,29 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
     row?.scrollIntoView({ block: "nearest" });
   }, [mode, selectedId, rows]);
 
-  const toggleOpen = (key: string, to?: boolean) =>
+  // opens / closes a row as it's shown now (a filter may hold it open without it being in `open`)
+  const toggleOpen = (key: string, to?: boolean) => {
+    const shown = rows.find((r) => r.node.key === key)?.open ?? open.has(key);
+    const opening = to ?? !shown;
     setOpen((prev) => {
       const next = new Set(prev);
-      if (to ?? !next.has(key)) next.add(key);
+      if (opening) next.add(key);
       else next.delete(key);
       return next;
     });
+    const keys = new Set(closedNow);
+    if (opening) keys.delete(key);
+    else keys.add(key);
+    setClosed({ filter: filterKey, keys });
+  };
 
   const focusRow = (i: number) => (list.current?.querySelectorAll<HTMLElement>("[role=treeitem]")[i])?.focus();
 
   const activate = (n: TreeNode) => {
-    // browse: a row opens / closes, and the panel goes to it if it's on the diagram
+    // browse: a click on a file opens it (never closes it: only its chevron or ← does); folders and
+    // groups open / close; the row is then shown (details, or its code in the code dialog)
     if (mode === "browse") {
-      if (n.children.length) toggleOpen(n.key);
+      if (n.children.length) toggleOpen(n.key, n.kind === "file" ? true : undefined);
       return onActivate(n);
     }
     const note = inactive?.(n);
@@ -360,21 +373,6 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
                 </span>
               )}
               {dirChanged && <span className="rae-tree__change" data-change="dir" title={n.kind === "file" ? "Unchanged file: elements in it changed" : "Changes inside"} />}
-              {mode === "browse" && onAdd && (n.id || n.kind === "folder") && !drawn?.(n) && (
-                <span
-                  role="button"
-                  tabIndex={-1}
-                  className="rae-tree__add"
-                  aria-label={`Add ${n.name} to the diagram`}
-                  title="Add to the diagram"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onAdd(n);
-                  }}
-                >
-                  <IconPlus size={13} />
-                </span>
-              )}
               {note && <span className="rae-tree__note">{note}</span>}
               {gitFile && (
                 <span className="rae-tree__note" title={gitFile.from ? `renamed from ${gitFile.from}` : undefined}>

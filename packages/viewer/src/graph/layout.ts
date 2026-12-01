@@ -16,6 +16,10 @@ export interface PlacedElement {
 }
 
 export const CARD_HEIGHT = 52;
+/** A card's height: a lone file with declarations not drawn has one more row, "+ show all" (ROW_HEIGHT). */
+export function cardHeightOf(e: Pick<DrawnElement, "kind" | "undrawn">): number {
+  return e.kind === "module" && e.undrawn ? CARD_HEIGHT + ROW_HEIGHT : CARD_HEIGHT;
+}
 /** How far each end of a component card (a tag, `< >`) comes to a point (px). Also `--tag-depth` in canvas.css. */
 export const TAG_DEPTH = 13;
 const MIN_WIDTH = 240;
@@ -54,12 +58,15 @@ export const ROW_HEIGHT = 30;
 export const GROUP_GAP = 8;
 /** Room round a file's rows: the header (+6), none at the sides (rows span the frame), 8 below. */
 export const FILE_PADDING = { top: FILE_HEADER + 6, left: 0, bottom: 8, right: 0 } as const;
+/** A file with declarations not drawn: its last row is "+N" (adds them all), under the list. */
+export const FILE_PADDING_MORE = { ...FILE_PADDING, bottom: FILE_PADDING.bottom + ROW_HEIGHT } as const;
 const FILE_MIN = 260;
 const FILE_MAX = 380;
 
 export const isFileFrame = (e: Pick<DrawnElement, "kind"> | undefined | null) => e?.kind === "module";
 /** The room round what a frame holds: a file's, or a folder's / route's. */
-export const paddingOf = (e: Pick<DrawnElement, "kind"> | undefined | null) => (isFileFrame(e) ? FILE_PADDING : e?.kind === "route" ? ROUTE_PADDING : PADDING);
+export const paddingOf = (e: Pick<DrawnElement, "kind" | "undrawn"> | undefined | null) =>
+  isFileFrame(e) ? (e?.undrawn ? FILE_PADDING_MORE : FILE_PADDING) : e?.kind === "route" ? ROUTE_PADDING : PADDING;
 /** A frame's least width: a file's is its list's (`fileListOf`), a folder's / route's its header's. */
 export const leastWidthOf = (e: Pick<DrawnElement, "kind" | "name">) => (isFileFrame(e) ? 0 : frameWidthOf(e.name));
 
@@ -70,9 +77,9 @@ export const rowRank = (e: Pick<DrawnElement, "kind">) => RANK[e.kind] ?? 5;
 export const rowOrder = <T extends Pick<DrawnElement, "kind" | "name" | "id">>(kids: readonly T[]): T[] =>
   [...kids].sort((a, b) => rowRank(a) - rowRank(b) || a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id));
 
-/** A row's width: icon, name (`<Name />` for components), a word of meta, its badges. */
+/** A row's width: icon, name (`<Name />` for components), a word of meta, code / remove (42), its badges. */
 const rowWidthOf = (e: Pick<DrawnElement, "kind" | "name" | "badges">) =>
-  14 + 14 + 8 + (e.kind === "component" ? e.name.length + 4 : e.name.length) * 7.4 + 64 + (e.badges ?? []).reduce((w, b) => w + b.length * 6.6 + 20, 0) + 12;
+  14 + 14 + 8 + (e.kind === "component" ? e.name.length + 4 : e.name.length) * 7.4 + 64 + 42 + (e.badges ?? []).reduce((w, b) => w + b.length * 6.6 + 20, 0) + 12;
 /**
  * The header's width: icon, the file's name at 16px, room for its chips (client / server, a Next
  * role) and the lock. Its folder path isn't counted: a long one ends in an ellipsis (whole on hover).

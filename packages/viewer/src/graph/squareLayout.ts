@@ -1,5 +1,5 @@
 import { type DrawnElement, type DrawnGraph, type DrawnKind, FOLDER_PREFIX } from "./drawn.ts";
-import { CARD_HEIGHT, cardWidthOf, FILE_PADDING, fileListOf, isFileFrame, leastWidthOf, paddingOf, type PlacedElement, ROW_HEIGHT } from "./layout.ts";
+import { CARD_HEIGHT, cardHeightOf, cardWidthOf, FILE_PADDING, fileListOf, isFileFrame, leastWidthOf, paddingOf, type PlacedElement, ROW_HEIGHT } from "./layout.ts";
 
 /*
  * Full placement by relations (after noesis' layout-by-relations): each container's elements are set
@@ -567,7 +567,7 @@ function placerOf(root: DrawnElement | null, kidsOf: (parent: string | null) => 
     return out;
   };
   const sizeOf = (e: DrawnElement) => {
-    if (!kidsOf(e.id).length) return { width: cardWidthOf(e), height: CARD_HEIGHT, holds: false, inside: [] as PlacedElement[] };
+    if (!kidsOf(e.id).length) return { width: cardWidthOf(e), height: cardHeightOf(e), holds: false, inside: [] as PlacedElement[] };
     const round = roundOf(e.id);
     const held = block(e.id);
     return { width: Math.max(round.least, held.width + round.across), height: Math.max(isGroup(e.id) ? 0 : CARD_HEIGHT, held.height + round.down), holds: true, inside: held.placed };

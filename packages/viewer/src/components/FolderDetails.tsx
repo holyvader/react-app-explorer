@@ -4,7 +4,6 @@ import {
   Box,
   Button,
   Flex,
-  HStack,
   KindTile,
   Panel,
   PanelHeader,
@@ -13,11 +12,12 @@ import {
   Text,
   Wrap,
 } from "@rae/design-system";
-import { IconClose, IconCopy, IconDetailsClose, IconFocus, IconFolder, IconFolderUp, IconLayout, IconPlus, IconRemove } from "@rae/design-system/icons";
+import { IconClose, IconCopy, IconDetailsClose, IconFocus, IconFolder, IconFolderUp, IconPlus } from "@rae/design-system/icons";
 import { useMemo } from "react";
 import { FOLDER_PREFIX } from "../graph/drawn.ts";
 import { folderContents, folderPath, parentFolders } from "../graph/folder.ts";
 import { KIND_META } from "../lib/kinds.tsx";
+import { NodeActionBar } from "./details/NodeActionBar.tsx";
 import { DetailsStrip } from "./DetailsStrip.tsx";
 import { useExplorer, SIDEBAR_WIDTH } from "../store.ts";
 import { Section } from "./Section.tsx";
@@ -33,7 +33,7 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
   const setSidebarWidth = useExplorer((s) => s.setSidebarWidth);
   const snapshot = useExplorer((s) => s.snapshot);
   const graph = useExplorer((s) => s.graph);
-  const { select, addNodes, hideNode, arrange, showParentFolders } = useExplorer.getState();
+  const { select, addNodes, showParentFolders } = useExplorer.getState();
   const path = folderPath(id);
   const c = useMemo(() => (snapshot ? folderContents(snapshot, path) : undefined), [snapshot, path]);
   const drawn = useMemo(() => new Set(graph.elements.map((e) => e.id)), [graph]);
@@ -96,13 +96,11 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
               <IconPlus size={15} /> Add to diagram
             </Button>
           )}
-          <ActionIconButton label="Show the parent folder" icon={<IconFolderUp />} size="sm" variant="outline" disabled={!canParent} onClick={() => showParentFolders(id, false)} />
+          {!onDiagram && <ActionIconButton label="Show the parent folder" icon={<IconFolderUp />} size="sm" variant="outline" disabled={!canParent} onClick={() => showParentFolders(id, false)} />}
+          {onDiagram && <ActionIconButton label="Center on canvas" icon={<IconFocus />} size="xs" variant="outline" onClick={() => addNodes([], { focus: id })} />}
           <Box flex="1" />
-          <HStack gap="0" borderWidth="1px" borderColor="border.muted" rounded="l2" p="0.5">
-            <ActionIconButton label="Center on canvas" icon={<IconFocus />} size="xs" onClick={() => addNodes([], { focus: id })} />
-            <ActionIconButton label="Tidy up inside" icon={<IconLayout />} size="xs" onClick={() => void arrange(id)} />
-            <ActionIconButton label="Remove with everything inside" icon={<IconRemove />} size="xs" onClick={() => hideNode(id)} />
-          </HStack>
+          {/* drawn: what its node offers (moved here from the node's hover: parents, what's inside, tidy up, remove only the folder) */}
+          {onDiagram && <NodeActionBar id={id} />}
         </Flex>
       </PanelHeader>
 
