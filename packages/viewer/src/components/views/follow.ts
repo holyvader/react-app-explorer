@@ -1,6 +1,6 @@
 import { FOLDER_PREFIX } from "../../graph/drawn.ts";
 import { biggestRoot, placeHolds, rootHolding, stackRoots } from "../../graph/renderStack.ts";
-import { relationFilterOf, useExplorer } from "../../store.ts";
+import { isStackView, relationFilterOf, useExplorer } from "../../store.ts";
 
 /**
  * A tree row clicked while the render stack is the main view: go there in it. Already in the part
@@ -10,7 +10,7 @@ import { relationFilterOf, useExplorer } from "../../store.ts";
  */
 export function followInView(id: string) {
   const st = useExplorer.getState();
-  if (st.viewMode !== "stack" || !st.snapshot || !st.index) return;
+  if (!isStackView(st.viewMode) || !st.snapshot || !st.index) return;
   if (id.startsWith(FOLDER_PREFIX)) return;
   const filter = relationFilterOf(st).libraries;
   const place = st.stackPlace;

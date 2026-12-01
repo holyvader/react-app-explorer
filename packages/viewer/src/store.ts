@@ -76,8 +76,10 @@ export interface ScanState {
 /** The diff view: nothing marked, the overlay (colours, ghosts), or the overlay plus the selection's changed lines. */
 export type DiffMode = "off" | "overlay" | "code";
 export type TreeView = "project" | "diff";
-/** What fills the middle: the diagram, or one entry point's render stack. */
-export type ViewMode = "diagram" | "stack";
+/** What fills the middle: the diagram, or one entry point's render tree — as a stack (an icicle) or as a tree. */
+export type ViewMode = "diagram" | "stack" | "tree";
+/** The views of an entry point's render tree: they share its places (Back / Forward, the details kept with each). */
+export const isStackView = (mode: ViewMode) => mode === "stack" || mode === "tree";
 /**
  * Where the render stack is: an entry point (none yet: the biggest one), the path of the block zoomed
  * into, and the element whose details were shown there (kept up to date while it's the place shown).
@@ -389,7 +391,7 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     treeWidth: readSetting(KEYS.treeWidth, TREE_WIDTH),
     treeView: "project",
     // a view no longer offered (the ledger, 0.1.38) reads as the diagram
-    viewMode: readSetting<string>(KEYS.viewMode, "diagram") === "stack" ? "stack" : "diagram",
+    viewMode: ((m) => (m === "stack" || m === "tree" ? m : "diagram"))(readSetting<string>(KEYS.viewMode, "diagram")),
     stackPlace: { path: [] },
     stackPast: [],
     stackFuture: [],
@@ -690,7 +692,7 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       writeSetting(KEYS.viewMode, mode);
       set({ viewMode: mode });
       // the stack's place now has the details open when it was opened
-      if (mode === "stack") set((s) => ({ stackPlace: { ...s.stackPlace, shown: s.inspectedId ?? s.selectedId } }));
+      if (isStackView(mode)) set((s) => ({ stackPlace: { ...s.stackPlace, shown: s.inspectedId ?? s.selectedId } }));
     },
     stackGo: (place) => {
       const { stackPlace: at, stackPast } = get();
@@ -909,7 +911,7 @@ useExplorer.subscribe((s, prev) => {
 // While the render stack is shown, the place shown keeps the element whose details are open (a block,
 // a badge, a link in the details…), so Back / Forward bring those details back with the place.
 useExplorer.subscribe((s, prev) => {
-  if (s.viewMode !== "stack") return;
+  if (!isStackView(s.viewMode)) return;
   const id = s.inspectedId ?? s.selectedId;
   if (id === (prev.inspectedId ?? prev.selectedId) || s.stackPlace.shown === id) return;
   useExplorer.setState({ stackPlace: { ...s.stackPlace, shown: id } });

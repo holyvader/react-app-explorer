@@ -116,3 +116,39 @@ html.rae-stack-vt .rae-view__scroll { view-transition-name: rae-stack-box; }
 .rae-stack .rae-stack__block[data-kind] { --k-soft: var(--chakra-colors-bg-subtle); --k-mid: var(--chakra-colors-border-emphasized); }
 html[data-palette="tinted"] .rae-stack .rae-stack__block > .rae-card { --chakra-colors-card-bg: var(--chakra-colors-bg-subtle); --chakra-colors-card-bg-selected: var(--chakra-colors-bg-muted); --line: var(--chakra-colors-card-border); }
 html[data-palette="tinted"] .rae-stack .rae-stack__sliver { background-color: var(--chakra-colors-bg-subtle); }
+
+/* ---- the render tree (RenderTreeView): the same places as the stack, as an indented tree ---- */
+.rae-rtree__list { width: max-content; min-width: 100%; padding: 4px 0; }
+.rae-rtree__row { position: relative; display: flex; align-items: center; gap: 6px; min-height: calc(30px * var(--rae-text-scale, 1)); box-sizing: border-box; padding-block: calc(6px * var(--rae-text-scale, 1)); padding-right: 10px; border-radius: 4px; cursor: pointer; white-space: nowrap; outline: none; }
+.rae-rtree__line { display: flex; align-items: center; gap: 6px; min-height: 18px; }
+.rae-rtree__row > .rae-view__acts { align-self: center; margin-left: 4px; }
+/* changed: the name itself in the diff colour, beside its letter */
+.rae-rtree__row[data-change="added"] .rae-rtree__name, .rae-rtree__row[data-change="added"] .rae-rtree__name .rae-jsx { color: var(--chakra-colors-diff-added-fg); }
+.rae-rtree__row[data-change="changed"] .rae-rtree__name, .rae-rtree__row[data-change="changed"] .rae-rtree__name .rae-jsx { color: var(--chakra-colors-diff-changed-fg); }
+.rae-rtree__row[data-change="removed"] .rae-rtree__name, .rae-rtree__row[data-change="removed"] .rae-rtree__name .rae-jsx { color: var(--chakra-colors-diff-removed-fg); }
+/* a library a component renders (when that's all it renders) */
+.rae-rtree__lib { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 7px; border-radius: 9px; font: 500 calc(10.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--k); box-shadow: inset 0 0 0 1px var(--k-mid); }
+.rae-rtree__row:hover { background: var(--chakra-colors-bg-subtle); }
+.rae-rtree__row:focus-visible { box-shadow: inset 0 0 0 1.5px var(--sel); }
+.rae-rtree__row[aria-current="true"] { background: var(--chakra-colors-selection-row-bg); box-shadow: inset 3px 0 0 var(--sel); }
+.rae-rtree__row[data-change] { --d: var(--chakra-colors-diff-changed-solid); }
+.rae-rtree__row[data-change="added"] { --d: var(--chakra-colors-diff-added-solid); }
+.rae-rtree__row[data-change="removed"] { --d: var(--chakra-colors-diff-removed-solid); }
+.rae-rtree__row[data-change]:not([aria-current="true"]) { box-shadow: inset 3px 0 0 var(--d); }
+.rae-rtree__row[data-change="removed"] .rae-rtree__name { text-decoration: line-through; }
+.rae-rtree__guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--chakra-colors-border-muted); pointer-events: none; }
+.rae-rtree__chev { width: 16px; height: 16px; flex-shrink: 0; display: inline-grid; place-items: center; color: var(--fg-subtle); border-radius: 3px; }
+.rae-rtree__row[aria-expanded] .rae-rtree__chev:hover { background: var(--chakra-colors-bg-emphasized); color: var(--fg); }
+.rae-rtree__icon { flex-shrink: 0; color: var(--k); }
+.rae-rtree__name { font: 600 calc(13px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); }
+.rae-rtree__name .rae-jsx { font-weight: 400; color: var(--k); }
+.rae-rtree__count { font-size: calc(11px * var(--rae-text-scale, 1)); color: var(--fg-subtle); }
+.rae-rtree__uses { display: inline-flex; gap: 6px; margin-left: 2px; font: 500 calc(11px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); }
+.rae-rtree__uses > [data-kind] { color: var(--k); }
+.rae-rtree__extra { font: calc(11px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--fg-subtle); }
+.rae-rtree__group { position: relative; display: flex; align-items: center; min-height: calc(24px * var(--rae-text-scale, 1)); padding-right: 10px; white-space: nowrap; }
+.rae-rtree__group-text { margin-left: 6px; font: calc(11.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--fg-subtle); }
+/* the render stack too: a changed element's name in its diff colour, beside its letter (every view does) */
+.rae-stack__block > .rae-card[data-change="added"] .rae-stack__name, .rae-stack__block > .rae-card[data-change="added"] .rae-stack__name .rae-jsx { color: var(--chakra-colors-diff-added-fg); }
+.rae-stack__block > .rae-card[data-change="changed"] .rae-stack__name, .rae-stack__block > .rae-card[data-change="changed"] .rae-stack__name .rae-jsx { color: var(--chakra-colors-diff-changed-fg); }
+.rae-stack__block > .rae-card[data-change="removed"] .rae-stack__name .rae-jsx { color: var(--chakra-colors-diff-removed-fg); }

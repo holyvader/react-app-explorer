@@ -9,7 +9,7 @@
  * web view has no browser toolbar) and ⌘[ / ⌘] in both; a browser's own Back / Forward too.
  */
 import { useSyncExternalStore } from "react";
-import { useExplorer } from "../store.ts";
+import { isStackView, useExplorer } from "../store.ts";
 import { serverIsDesktop } from "./api.ts";
 import { stackTransition } from "../components/views/stackTransition.ts";
 
@@ -41,7 +41,7 @@ useExplorer.subscribe((s, prev) => {
 useExplorer.subscribe((s, prev) => {
   if (navigating || s.selectedId === prev.selectedId) return;
   // the render stack: the details belong to its place (Back brings them back with it), no entry
-  if (s.viewMode === "stack" && s.snapshotName === prev.snapshotName) return;
+  if (isStackView(s.viewMode) && s.snapshotName === prev.snapshotName) return;
   // another snapshot: a fresh start, no stepping back into the old one's nodes
   if (s.snapshotName !== prev.snapshotName) {
     index = last = 0;
@@ -72,11 +72,11 @@ window.addEventListener("popstate", (e) => {
   navigating = true;
   try {
     // in the stack, an entry from before its first step is where it started (place 0)
-    const stackAt = entry.stack ?? (s.viewMode === "stack" && s.stackPast.length > 0 ? 0 : undefined);
+    const stackAt = entry.stack ?? (isStackView(s.viewMode) && s.stackPast.length > 0 ? 0 : undefined);
     if (stackAt !== undefined) {
       // a render stack place: step there (it brings its details); on the diagram, pass over it the
       // way the user was going (to the selection before or after it)
-      if (s.viewMode !== "stack") {
+      if (!isStackView(s.viewMode)) {
         if (index < from && index > 0) history.back();
         else if (index > from && index < last) history.forward();
         return;
@@ -111,7 +111,7 @@ window.addEventListener("popstate", (e) => {
   }
 });
 
-const inStack = () => useExplorer.getState().viewMode === "stack";
+const inStack = () => isStackView(useExplorer.getState().viewMode);
 // in the stack, within its places (the browser's history holds them as entries: one path for all)
 export const goBack = () => (inStack() ? useExplorer.getState().stackPast.length > 0 && history.back() : snapshot.canBack && history.back());
 export const goForward = () => (inStack() ? useExplorer.getState().stackFuture.length > 0 && history.forward() : snapshot.canForward && history.forward());

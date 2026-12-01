@@ -9,6 +9,7 @@ import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
 import { SettingsSheet } from "./components/settings/SettingsSheet.tsx";
 import { RenderStackView } from "./components/views/RenderStackView.tsx";
+import { RenderTreeView } from "./components/views/RenderTreeView.tsx";
 import { ActivityBar } from "./components/ActivityBar.tsx";
 import { FileTree } from "./components/FileTree.tsx";
 import { LibrariesModal } from "./components/LibrariesModal.tsx";
@@ -200,6 +201,7 @@ export function App() {
                 </div>
                 {/* the toolbar's View menu: the render stack over the diagram (which stays as it is) */}
                 {viewMode === "stack" && <RenderStackView />}
+                {viewMode === "tree" && <RenderTreeView />}
                 {viewMode === "diagram" && visible.length === 0 && (
                   <Flex position="absolute" inset="0" align="center" justify="center" pointerEvents="none">
                     <Box pointerEvents="all">

@@ -10,6 +10,7 @@ import {
   IconViewDiagram,
   IconViewOptions,
   IconViewStack,
+  IconRenderTree,
 } from "@rae/design-system/icons";
 import { useState } from "react";
 import type { SnapshotList } from "../lib/api.ts";
@@ -123,12 +124,13 @@ function SettingsButton() {
 
 const VIEWS: { value: ViewMode; label: string; hint: string; icon: React.ReactNode }[] = [
   { value: "diagram", label: "Diagram", hint: "Elements on a canvas", icon: <IconViewDiagram size={15} /> },
-  { value: "stack", label: "Render stack", hint: "A route's render tree", icon: <IconViewStack size={15} /> },
+  { value: "stack", label: "Render stack", hint: "A route's render tree, as a stack", icon: <IconViewStack size={15} /> },
+  { value: "tree", label: "Render tree", hint: "A route's render tree, as a tree", icon: <IconRenderTree size={15} /> },
 ];
 
 /**
- * The main view (diagram, render stack): a button showing the current one's icon, opening a
- * menu of the two. The choice is kept (`rae.viewMode`).
+ * The main view (diagram, render stack, render tree): a button showing the current one's icon,
+ * opening a menu of the three. The choice is kept (`rae.viewMode`).
  */
 function ViewButton() {
   const mode = useExplorer((s) => s.viewMode);
