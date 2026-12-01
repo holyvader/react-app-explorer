@@ -237,10 +237,13 @@ const typed = await page.evaluate(() => (window as any).__rae.getState().snapsho
 if (!typed) fail("the typed snapshot should replace the structure-only one after the type pass");
 const root = await store<string>("s.snapshot.rootDir");
 if (!root.endsWith("react-app")) fail(`expected scanned react-app snapshot to be loaded, got "${root}"`);
-// Settings → View: the render stack (no routes here: root components) and the ledger, then back.
-await page.keyboard.press(process.platform === "darwin" ? "Meta+," : "Control+,");
-const views = page.getByRole("radiogroup", { name: "Main view" });
-await views.getByRole("radio", { name: "Render stack" }).click();
+// The toolbar's View menu: the render stack (no routes here: root components) and the ledger, then back; kept.
+const pickView = async (name: string) => {
+  await page.getByRole("button", { name: /^View: / }).click();
+  await page.getByRole("menuitem", { name: new RegExp(`^${name}`) }).click();
+};
+await pickView("Render stack");
+if ((await page.evaluate(() => localStorage.getItem("rae.viewMode"))) !== '"stack"') fail("the view should be kept in localStorage");
 await page.locator(".rae-stack__block").first().waitFor();
 if ((await page.getByRole("radiogroup", { name: "Component" }).getByRole("radio").count()) === 0) fail("the render stack should offer root components without routes");
 // a click on a block with something under it zooms into it; its top block (or the breadcrumb) goes back up
@@ -252,15 +255,14 @@ if ((await inner.count()) > 0) {
   await page.locator(".rae-stack__crumb").first().click();
   if ((await page.locator(".rae-stack__block").count()) !== blocksAtTop) fail("the breadcrumb should lead back to the whole stack");
 }
-await views.getByRole("radio", { name: "Ledger" }).click();
+await pickView("Ledger");
 await page.locator(".rae-ledger__table tbody tr").first().click();
 if (!(await store<string | undefined>("s.inspectedId ?? s.selectedId"))) fail("a ledger row should show its element's details");
 // a tree click lands on its row in the ledger
 await page.getByRole("tree", { name: "Files" }).locator('[role=treeitem]').filter({ hasText: "App" }).first().click();
 await page.locator('.rae-ledger__table tr[aria-selected="true"]').first().waitFor();
-await views.getByRole("radio", { name: "Diagram" }).click();
+await pickView("Diagram");
 if ((await page.locator(".rae-view").count()) !== 0) fail("the diagram view should hide the other views");
-await page.keyboard.press(process.platform === "darwin" ? "Meta+," : "Control+,");
 if (errors.length) fail(`console errors:\n${errors.join("\n")}`);
 if (!process.exitCode) console.log(`✔ viewer smoke test passed (${onCanvas} nodes on canvas)`);
 await browser.close();
