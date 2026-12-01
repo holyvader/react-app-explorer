@@ -83,6 +83,10 @@ function Swatch({ color, shape = "square", on }: { color: string; shape?: Toggle
 export interface SegmentOption {
   value: string;
   label: ReactNode;
+  /** Shown but not pickable (say why in `title`). */
+  disabled?: boolean;
+  /** The segment's tooltip (the browser's). */
+  title?: string;
 }
 
 /**
@@ -101,17 +105,24 @@ export function SegmentedControl({ value, options, onValueChange, label, tone }:
             type="button"
             role="radio"
             aria-checked={on}
+            disabled={o.disabled}
+            title={o.title}
             onClick={() => onValueChange(o.value)}
             h="6"
             px="2.5"
             rounded="5px"
+            // centred on its own line box: placed in a heading (a dialog's title) it would inherit its line height
+            display="inline-flex"
+            alignItems="center"
+            lineHeight="1"
             fontSize={textPx(12)}
             whiteSpace="nowrap"
             cursor="pointer"
             fontWeight={on ? "semibold" : "normal"}
             color={on ? (tone ? "bg" : "fg") : tone ? `${tone}.fg` : "fg.muted"}
             bg={on ? (tone ? `${tone}.fg` : "border.emphasized") : "transparent"}
-            _hover={on ? undefined : { color: tone ? `${tone}.fg` : "fg", bg: tone ? "blackAlpha.200" : "border" }}
+            _hover={on || o.disabled ? undefined : { color: tone ? `${tone}.fg` : "fg", bg: tone ? "blackAlpha.200" : "border" }}
+            _disabled={{ opacity: 0.4, cursor: "default" }}
             _focusVisible={{ outline: "1.5px solid var(--chakra-colors-selection-solid)", outlineOffset: "1px" }}
           >
             {o.label}

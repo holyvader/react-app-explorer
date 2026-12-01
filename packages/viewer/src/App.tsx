@@ -1,3 +1,4 @@
+import { CANVAS_ADD } from "./lib/features.ts";
 import { Box, BrandMark, Button, EmptyState, Flex, Spinner, Text } from "@rae/design-system";
 import { IconFolderOpen, IconPlus, IconSelect } from "@rae/design-system/icons";
 import { ReactFlowProvider } from "@xyflow/react";
@@ -7,6 +8,7 @@ import { Canvas } from "./components/Canvas.tsx";
 import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
 import { SettingsSheet } from "./components/settings/SettingsSheet.tsx";
+import { ActivityBar } from "./components/ActivityBar.tsx";
 import { FileTree } from "./components/FileTree.tsx";
 import { LibrariesModal } from "./components/LibrariesModal.tsx";
 import { ScanModal } from "./components/ScanModal.tsx";
@@ -146,7 +148,7 @@ export function App() {
         a.setOpen(!a.open);
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && useExplorer.getState().snapshot) {
+      if (CANVAS_ADD && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k" && useExplorer.getState().snapshot) {
         e.preventDefault();
         setSearchOpen(true);
       }
@@ -167,6 +169,7 @@ export function App() {
         )}
         {/* docked side by side, flush: file tree, canvas, details */}
         <Flex flex="1" minH="0">
+          <ActivityBar />
           <FileTree />
           <Box flex="1" position="relative" minW="0" bg="canvas.bg" overflow="hidden">
             <ScanProgress />
@@ -196,8 +199,13 @@ export function App() {
                       <EmptyState
                         icon={<IconPlus />}
                         title="Empty diagram"
-                        description={`${Object.keys(snapshot.nodes).length} elements. Add one to start exploring.`}
+                        description={
+                          CANVAS_ADD
+                            ? `${Object.keys(snapshot.nodes).length} elements. Add one to start exploring.`
+                            : `${Object.keys(snapshot.nodes).length} elements. Drag files, folders or elements from the Project tree onto it: a file or folder comes with everything inside.`
+                        }
                       >
+                        {CANVAS_ADD && (<>
                         <Button colorPalette="accent" size="sm" onClick={() => setSearchOpen(true)}>
                           <IconPlus size={15} /> Start exploration
                         </Button>
@@ -208,6 +216,7 @@ export function App() {
                           <IconSelect size={15} />
                           Right-click anywhere on the diagram to add an element there
                         </Flex>
+                        </>)}
                       </EmptyState>
                     </Box>
                   </Flex>

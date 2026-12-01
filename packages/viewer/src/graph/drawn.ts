@@ -24,6 +24,8 @@ export interface DrawnElement {
   parent: string | null;
   /** Chips on a card beside its name (a declaration standing for its file: `page`, `server`): the card widens for them. */
   badges?: string[];
+  /** A file: how many of its declarations aren't drawn (its "+N" row, the last in its list). */
+  undrawn?: number;
 }
 
 export interface DrawnRelation {
@@ -145,7 +147,8 @@ export function drawnGraph(snapshot: Snapshot, visible: readonly string[], opts:
     // a component's props chip ("2 + 39 props") widens its card like the badges
     const props = propsCount(n);
     if (props) badges.push(propsChipLabel(props));
-    elements.push({ id, kind: n.kind, name: displayName(n), parent: parentOf.get(id) ?? null, ...(badges.length ? { badges } : {}) });
+    const undrawn = n.kind === "module" ? undrawnDeclarations(snapshot, id, shown, index).length : 0;
+    elements.push({ id, kind: n.kind, name: displayName(n), parent: parentOf.get(id) ?? null, ...(badges.length ? { badges } : {}), ...(undrawn ? { undrawn } : {}) });
   }
 
   // Whether one is drawn inside the other: an edge would only run to its own border.
@@ -374,3 +377,9 @@ export function nodesUnderFolder(snapshot: Snapshot, visible: readonly string[],
 }
 
 export type { GraphNode };
+
+/** What a file declares that isn't drawn (its "+N" row adds them). */
+export function undrawnDeclarations(snapshot: Snapshot, file: string, drawn: ReadonlySet<string>, index?: GraphIndex): string[] {
+  const declared = index ? (index.out.get(file) ?? []).filter((e) => e.kind === "declares").map((e) => e.to) : snapshot.edges.filter((e) => e.kind === "declares" && e.from === file).map((e) => e.to);
+  return declared.filter((id) => !drawn.has(id) && !!snapshot.nodes[id]);
+}

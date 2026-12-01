@@ -1,5 +1,6 @@
 import type { GraphNode, NodeKind, Snapshot } from "@rae/schema";
 import { FOLDER_PREFIX } from "./drawn.ts";
+import { isFiltered, type LibraryFilter } from "./packages.ts";
 
 /** What a folder holds in the scanned model (not just what's drawn). */
 export interface FolderContents {
@@ -81,4 +82,21 @@ export function parentFolders(id: string, all: boolean): string[] {
     if (!all) break;
   }
   return out;
+}
+
+/**
+ * What a drop from the tree draws: each folder with everything inside it (files and their
+ * declarations, folders below too), each file with what it declares; other ids as they are.
+ * Libraries and assets the filter hides are left out.
+ */
+export function withContents(s: Snapshot, ids: readonly string[], filter?: LibraryFilter): string[] {
+  const out = new Set<string>();
+  const files = new Set<string>();
+  for (const id of ids) {
+    out.add(id);
+    if (id.startsWith(FOLDER_PREFIX)) for (const c of folderExpansion(s, folderPath(id), true)) out.add(c);
+    else if (s.nodes[id]?.kind === "module") files.add(s.nodes[id]!.filePath);
+  }
+  if (files.size) for (const n of Object.values(s.nodes)) if (n.kind !== "module" && n.kind !== "external" && files.has(n.filePath)) out.add(n.id);
+  return [...out].filter((id) => id.startsWith(FOLDER_PREFIX) || (s.nodes[id] && (!filter || !isFiltered(s.nodes[id]!, filter))));
 }

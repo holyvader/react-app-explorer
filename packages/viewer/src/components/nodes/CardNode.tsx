@@ -9,7 +9,7 @@ import { isBlocks, useLod } from "../lod.ts";
 import { useExplorer } from "../../store.ts";
 import { propsChipLabel, propsCount } from "../../lib/propsCount.ts";
 import { ReviewBadge } from "../review/ReviewThreads.tsx";
-import { ContainsButton, NodeActions } from "./NodeActions.tsx";
+import { ContainsButton, NodeTab } from "./NodeActions.tsx";
 import { TagOutline } from "./TagOutline.tsx";
 import { type CardFlowNode, HIDDEN_HANDLE } from "./types.ts";
 import { boundaryOf } from "../../lib/boundary.ts";
@@ -86,7 +86,7 @@ function RowCard({ data, node }: { data: CardFlowNode["data"]; node: GraphNode }
       )}
       {full && (
         <span className="rae-row__actions">
-          <NodeActions data={data} />
+          <NodeTab data={data} inline />
         </span>
       )}
       <Handle type="source" position={Position.Bottom} isConnectable={false} style={HIDDEN_HANDLE} />
@@ -131,9 +131,7 @@ function CardNodeImpl({ data, width, height }: NodeProps<CardFlowNode>) {
             </div>
           </div>
         </div>
-        <div className="rae-card__actions">
-          <NodeActions data={data} />
-        </div>
+        <NodeTab data={data} />
         <Handle type="source" position={Position.Bottom} isConnectable={false} style={HIDDEN_HANDLE} />
       </div>
     );
@@ -166,7 +164,7 @@ function CardNodeImpl({ data, width, height }: NodeProps<CardFlowNode>) {
     ),
   ].filter(Boolean);
   return (
-    <div className="rae-card" data-kind={node.kind} data-missing={node.missing || undefined} data-change={data.change}>
+    <div className="rae-card" data-kind={node.kind} data-missing={node.missing || undefined} data-change={data.change} data-more={data.undrawnContents ? "" : undefined}>
       {tag}
       {data.change && (
         <span className="rae-change" data-change={data.change} title={`${CHANGE_WORD[data.change]} in this diff`}>
@@ -227,10 +225,8 @@ function CardNodeImpl({ data, width, height }: NodeProps<CardFlowNode>) {
       </div>
       {full && (
         <>
-          <div className="rae-card__actions">
-            <NodeActions data={data} />
-          </div>
-          <ContainsButton data={data} />
+          <NodeTab data={data} />
+          <ContainsButton data={data} label="show all" />
         </>
       )}
       <Handle type="source" position={Position.Bottom} isConnectable={false} style={HIDDEN_HANDLE} />

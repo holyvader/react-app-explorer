@@ -281,25 +281,6 @@ export function nodeMenuEntries(id: string): MenuEntry[] {
 }
 
 
-/** The file's "+" menu: what it declares that isn't drawn — all at once, then each. */
-export function containsEntries(id: string): MenuEntry[] {
-  const st = useExplorer.getState();
-  const { snapshot: s, index } = st;
-  if (!s || !index) return [];
-  const drawn = new Set(st.graph.elements.map((e) => e.id));
-  const missing = (index.out.get(id) ?? []).filter((e) => e.kind === "declares" && !drawn.has(e.to)).map((e) => e.to);
-  if (!missing.length) return [{ type: "label", label: "Everything inside is drawn" }];
-  return [
-    { type: "item", value: "all", label: `Show all ${missing.length}`, onSelect: () => st.requestAdd(missing, `Everything ${displayName(s.nodes[id]!)} declares`, id) },
-    { type: "separator" },
-    ...missing.map((m): MenuEntry => {
-      const n = s.nodes[m]!;
-      const Icon = KIND_META[n.kind].icon;
-      return { type: "item", value: m, label: displayName(n), icon: <Icon size={I} />, hint: KIND_META[n.kind].label, onSelect: () => st.addNodes([m], { anchor: id }) };
-    }),
-  ];
-}
-
 /** A folder's "Subfolders" submenu: add all of them, or any one (as folders on the diagram). */
 function subfolderMenu(id: string, path: string, drawn: ReadonlySet<string>): MenuEntry[] {
   const st = useExplorer.getState();

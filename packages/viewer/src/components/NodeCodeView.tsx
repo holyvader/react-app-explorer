@@ -1,10 +1,9 @@
-import { Alert, Button, Flex, HStack, Modal, Spinner, Text, textPx } from "@rae/design-system";
+import { Alert, Flex, HStack, Spinner, Text, textPx } from "@rae/design-system";
 import type { GraphNode, NodeId, Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useState } from "react";
 import { fetchSource } from "../lib/api.ts";
 import { codeLinks } from "../lib/codeLinks.ts";
 import { sideLabel } from "../lib/diff.ts";
-import { displayName } from "../lib/displayName.ts";
 import { isWholeFile } from "../lib/nodeDiff.ts";
 import { lexSource, type TokLine } from "../lib/syntax.ts";
 import { useExplorer } from "../store.ts";
@@ -23,17 +22,16 @@ function sourceOf(s: Snapshot): { sha: string; label: string } {
 }
 
 /**
- * A node's code: its declaration's lines (or its whole file), coloured, with line numbers. Names
- * that refer to other elements — what it renders, calls, imports, its types — are links: a click
- * opens that element's code here (components/codeNav.tsx: Back / Forward, Show on diagram).
+ * A node's code (NodeCodeDialog's Code tab): its declaration's lines (or its whole file), coloured,
+ * with line numbers. Names that refer to other elements — what it renders, calls, imports, its
+ * types — are links: a click opens that element's code here (components/codeNav.tsx: Back /
+ * Forward, Show on diagram).
  */
-export function NodeCodeModal({ node, snapshot, onClose }: { node: GraphNode; snapshot: Snapshot; onClose: () => void }) {
+export function NodeCodeView({ node, snapshot }: { node: GraphNode; snapshot: Snapshot }) {
   const index = useExplorer((s) => s.index);
-  const fileOnly = isWholeFile(node);
-  // the whole-file choice is the element's: moving to another starts from its own lines
-  const [wholeOf, setWholeOf] = useState<string>();
-  const whole = fileOnly || wholeOf === node.id;
-  const setWhole = (on: boolean) => setWholeOf(on ? node.id : undefined);
+  // a file (or a declaration standing for its file) shows all of it; a declaration its own lines.
+  // No switch: the file itself is a click away (the tree, the "in" chip).
+  const whole = isWholeFile(node);
   const source = sourceOf(snapshot);
   const key = `${snapshot.rootDir}|${source.sha}|${node.filePath}`;
   const [state, setState] = useState<{ key: string; text?: string; truncated?: boolean; missing?: boolean; error?: string }>();
@@ -62,39 +60,19 @@ export function NodeCodeModal({ node, snapshot, onClose }: { node: GraphNode; sn
 
   const where = `${node.filePath}${!whole && node.loc ? `:${node.loc.line}` : ""}`;
   return (
-    <Modal
-      open
-      onOpenChange={(open) => !open && onClose()}
-      size="cover"
-      title={
-        <Flex gap="3" align="baseline" wrap="wrap">
-          <span>{displayName(node)}</span>
-          <Text as="span" fontSize="sm" fontWeight="normal" color="fg.muted" fontFamily="mono">
-            {where}
-          </Text>
-          <Text as="span" fontSize="xs" fontWeight="normal" color="fg.subtle">
-            {source.label}
-          </Text>
-        </Flex>
-      }
-    >
       <CodeNavContext.Provider value={nav}>
       <Flex direction="column" gap="3" h="full" minH="0">
         <HStack gap="3" wrap="wrap">
           <CodeNavBar id={node.id} />
+          <Text as="span" fontSize="xs" color="fg.muted" fontFamily="mono">
+            {where}
+          </Text>
+          <Text as="span" fontSize="xs" color="fg.subtle">
+            {source.label}
+          </Text>
           <Text fontSize="xs" color="fg.subtle" flex="1">
             {links.size ? "Underlined names open what they refer to." : "Nothing in this code refers to other elements of the project."}
           </Text>
-          {!fileOnly && (
-            <HStack gap="1">
-              <Button size="2xs" variant={whole ? "ghost" : "subtle"} rounded="l2" onClick={() => setWhole(false)}>
-                {displayName(node)} only
-              </Button>
-              <Button size="2xs" variant={whole ? "subtle" : "ghost"} rounded="l2" onClick={() => setWhole(true)}>
-                Whole file
-              </Button>
-            </HStack>
-          )}
         </HStack>
         {loaded?.error && <Alert status="error" title="Couldn't read the code">{loaded.error}</Alert>}
         {loaded?.missing && <Alert status="warning" title="The file isn't there">{node.filePath} is missing in the {source.label}.</Alert>}
@@ -122,6 +100,5 @@ export function NodeCodeModal({ node, snapshot, onClose }: { node: GraphNode; sn
         )}
       </Flex>
       </CodeNavContext.Provider>
-    </Modal>
   );
 }

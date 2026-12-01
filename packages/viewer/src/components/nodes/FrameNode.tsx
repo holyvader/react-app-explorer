@@ -7,7 +7,7 @@ import { KIND_META, renderingKey, renderingLabel, routeCaption } from "../../lib
 import { useExplorer } from "../../store.ts";
 import { COMPACT_BELOW, useLod } from "../lod.ts";
 import { ReviewBadge } from "../review/ReviewThreads.tsx";
-import { ContainsButton, NodeActions } from "./NodeActions.tsx";
+import { ContainsButton, NodeTab } from "./NodeActions.tsx";
 import { FRAME_HANDLE, type FrameFlowNode, HIDDEN_HANDLE } from "./types.ts";
 
 /** How far a pointer may move between press and release and still be a click. */
@@ -139,7 +139,6 @@ function FrameNodeImpl({ id, data }: NodeProps<FrameFlowNode>) {
           <span className="rae-file__lock" title="Its declarations keep their order: drag the file to move them">
             <IconLock size={13} />
           </span>
-          {detailed && <NodeActions data={data} frame />}
         </div>
       ) : route && node ? (
         // a route: its URL in bold, its folder and what it serves dimmed below
@@ -160,7 +159,6 @@ function FrameNodeImpl({ id, data }: NodeProps<FrameFlowNode>) {
               {renderingLabel(route.rendering)}
             </span>
           )}
-          {detailed && <NodeActions data={data} frame />}
         </div>
       ) : (
       <div className={`rae-frame__header ${FRAME_HANDLE}`}>
@@ -182,11 +180,11 @@ function FrameNodeImpl({ id, data }: NodeProps<FrameFlowNode>) {
         )}
         {detailed && node?.nextRole && <span className="rae-badge rae-badge--role">{node.nextRole}</span>}
         {detailed && node?.moduleType && <span className="rae-chip" data-boundary={node.moduleType}>{node.moduleType}</span>}
-        {detailed && <NodeActions data={data} frame />}
       </div>
       )}
       <div className="rae-frame__room nopan" {...room} />
       {detailed && <ContainsButton data={data} />}
+      {detailed && <NodeTab data={data} frame />}
       <Handle type="source" position={Position.Bottom} isConnectable={false} style={HIDDEN_HANDLE} />
     </div>
   );

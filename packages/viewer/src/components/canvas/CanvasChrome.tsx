@@ -1,3 +1,4 @@
+import { CANVAS_ADD } from "../../lib/features.ts";
 import { ActionIconButton, Box, Flex, Popover, SegmentedToggles, type Shortcut, ShortcutList, Text, textPx, tokenVar, type ToggleItem } from "@rae/design-system";
 import { IconBack, IconChevronDown, IconFilter, IconFit, IconForward, IconKeyboard, IconMinimap, IconMinus, IconPlus, IconSelect } from "@rae/design-system/icons";
 import { type FitViewOptions, useReactFlow, useStore } from "@xyflow/react";
@@ -79,7 +80,7 @@ export function CanvasStatusBar({ shortcuts, minimap, onMinimap, fitPadding }: S
       <Flex flex="1" minW="0" justify="center" align="center" gap="1.5" px="3" color="fg.subtle" fontSize={textPx(11.5)}>
         <IconSelect size={13} style={{ flexShrink: 0 }} />
         <Text as="span" truncate>
-          Right-click empty space to add · Space to search
+          {CANVAS_ADD ? "Right-click empty space to add · Space to search" : "Drag from the Project tree to add: files and folders with everything inside"}
         </Text>
       </Flex>
       <BarIcon label="Back: the previously selected element (⌘ [)" icon={<IconBack />} onClick={goBack} disabled={!canBack} />

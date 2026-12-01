@@ -1,0 +1,115 @@
+import { ActionIconButton, Checkbox, Flex, Modal, SegmentedControl, Text, textPx } from "@rae/design-system";
+import { IconPanelClose, IconPanelOpen } from "@rae/design-system/icons";
+import type { GraphNode, Snapshot } from "@rae/schema";
+import { useCallback, useMemo, useRef } from "react";
+import type { TreeNode } from "../graph/tree.ts";
+import { changeOf } from "../lib/diff.ts";
+import { displayName } from "../lib/displayName.ts";
+import { hasCode } from "../lib/nodeDiff.ts";
+import { usePersistentState } from "../lib/settings.ts";
+import { useExplorer } from "../store.ts";
+import { NodeCodeView } from "./NodeCodeView.tsx";
+import { NodeDiffView } from "./NodeDiffView.tsx";
+import { ElementTree } from "./picker/ElementTree.tsx";
+
+/** The dialog's project tree: open (else a thin strip), remembered. */
+const TREE_KEY = "rae.codeTreeOpen";
+/** The tree leaves out what has no code to show here (assets, missing files, libraries): remembered, on by default. */
+const HIDE_KEY = "rae.codeTreeHideNoCode";
+const TREE_WIDTH = 280;
+
+/**
+ * One dialog for an element's code, two tabs: Code (as it is now) and Diff (before → after, only
+ * for what the comparison changed). The node's code and diff buttons open it on their tab
+ * (`showCode` / `showCodeDiff`); the tab is the code view's current entry (`codeView`, `codeTab`),
+ * so Back / Forward keep each step's tab. On the left, the project's tree (collapsible): a row with
+ * code opens it here, as a step of the same history (`codeGo`).
+ */
+export function NodeCodeDialog({ node, snapshot, diff }: { node: GraphNode; snapshot: Snapshot; diff: boolean }) {
+  const change = changeOf(snapshot, node.id);
+  const canDiff = !!change && hasCode(node);
+  const tab = diff && canDiff ? "diff" : "code";
+  const [treeOpen, setTreeOpen] = usePersistentState(TREE_KEY, true);
+  const filterRef = useRef<HTMLInputElement>(null);
+  // assets (images, styles…), missing files and libraries can't be shown on the right (yet): left out
+  // unless asked for; a folder holding nothing else goes with them
+  const [hideNoCode, setHideNoCode] = usePersistentState(HIDE_KEY, true);
+  const keep = useMemo(() => {
+    if (!hideNoCode) return undefined;
+    const memo = new Map<TreeNode, boolean>();
+    const shows = (n: TreeNode): boolean => {
+      const known = memo.get(n);
+      if (known !== undefined) return known;
+      const target = n.id ? snapshot.nodes[n.id] : undefined;
+      const ok = n.kind === "library" ? false : target ? hasCode(target) || n.children.some(shows) : n.children.some(shows);
+      memo.set(n, ok);
+      return ok;
+    };
+    return shows;
+  }, [hideNoCode, snapshot]);
+  const graph = useExplorer((s) => s.graph);
+  const onDiagram = useMemo(() => new Set(graph.elements.map((e) => e.id)), [graph]);
+  const drawn = useCallback((n: TreeNode) => onDiagram.has(n.id ?? n.key), [onDiagram]);
+  const open = useCallback(
+    (n: TreeNode) => {
+      const target = n.id ? snapshot.nodes[n.id] : undefined;
+      if (target && hasCode(target)) useExplorer.getState().codeGo(target.id);
+    },
+    [snapshot],
+  );
+
+  const title = (
+    <Flex align="center" gap="3" minW="0" pr="8">
+      <Text truncate>{displayName(node)}</Text>
+      <Text as="span" fontFamily="mono" fontSize={textPx(12)} color="fg.subtle" fontWeight="normal" truncate>
+        {node.filePath}
+      </Text>
+      <SegmentedControl
+        label="Code or diff"
+        value={tab}
+        onValueChange={(v) => useExplorer.getState().codeTab(v === "diff")}
+        options={[
+          { value: "code", label: "Code" },
+          {
+            value: "diff",
+            label: "Diff",
+            disabled: !canDiff,
+            title: canDiff ? "What changed in this diff" : snapshot.diff ? "Not changed in this diff" : "Compare (in the toolbar) to see what changed",
+          },
+        ]}
+      />
+    </Flex>
+  );
+  return (
+    <Modal open onOpenChange={(o) => !o && useExplorer.getState().showCode(undefined)} title={title} size="cover">
+      {/* the window less the dialog's margins and title: the tree and the code scroll each on their own */}
+      <Flex h="calc(100dvh - 190px)" minH="0" gap="3">
+        {treeOpen ? (
+          <Flex direction="column" w={`${TREE_WIDTH}px`} flexShrink={0} minH="0" borderWidth="1px" borderColor="border" rounded="lg" overflow="hidden" bg="panel.bg">
+            <Flex align="center" h="32px" pl="3" pr="1" flexShrink={0} borderBottomWidth="1px" borderColor="border">
+              <Text flex="1" fontSize={textPx(11)} fontWeight="semibold" color="fg.muted" textTransform="uppercase" letterSpacing="wider">
+                Project
+              </Text>
+              <ActionIconButton label="Hide the project tree" icon={<IconPanelClose />} size="2xs" color="fg.subtle" onClick={() => setTreeOpen(false)} />
+            </Flex>
+            <Flex direction="column" flex="1" minH="0" className="rae-filetree">
+              <ElementTree mode="browse" onActivate={open} drawn={drawn} selectedId={node.id} inputRef={filterRef} placeholder="Filter files…" keep={keep} />
+            </Flex>
+            <Flex align="center" px="3" py="2" flexShrink={0} borderTopWidth="1px" borderColor="border" title="Assets (images, styles…), missing files and libraries: their code can't be shown here">
+              <Checkbox checked={hideNoCode} onCheckedChange={setHideNoCode}>
+                <Text fontSize={textPx(12)}>Hide files without code (assets)</Text>
+              </Checkbox>
+            </Flex>
+          </Flex>
+        ) : (
+          <Flex direction="column" align="center" py="1" flexShrink={0} borderWidth="1px" borderColor="border" rounded="lg" bg="panel.bg">
+            <ActionIconButton label="Show the project tree" icon={<IconPanelOpen />} size="2xs" color="fg.subtle" onClick={() => setTreeOpen(true)} />
+          </Flex>
+        )}
+        <Flex direction="column" flex="1" minW="0" minH="0" overflowY="auto">
+          {tab === "diff" ? <NodeDiffView node={node} snapshot={snapshot} /> : <NodeCodeView node={node} snapshot={snapshot} />}
+        </Flex>
+      </Flex>
+    </Modal>
+  );
+}

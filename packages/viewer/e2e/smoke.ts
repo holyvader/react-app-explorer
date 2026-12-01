@@ -55,39 +55,50 @@ await page
     throw new Error("the snapshot merged single-declaration files: scan with `--no-merge`");
   });
 await page.getByText("Empty diagram").waitFor();
-// Adding: "Start exploration" opens the picker; filter, Enter picks the first match.
-await page.getByRole("button", { name: "Start exploration" }).click();
-await page.getByLabel("Filter elements").fill("HomePage");
-await page.keyboard.press("Enter");
-await page.getByRole("button", { name: "Done" }).click();
-// Select it so the details panel opens.
-await page.locator('.react-flow__node[data-id="app/page.tsx#HomePage"]').click({ position: { x: 60, y: 14 } });
-await page.locator(".react-flow__node").first().waitFor();
+// Adding goes through the Project tree (the canvas's own picker is off: CANVAS_ADD in lib/features.ts).
+// The left activity bar: Project and Diff.
+await page.getByRole("tab", { name: "Project" }).waitFor();
+await page.getByRole("tab", { name: /^Diff/ }).waitFor();
+// Rows are dragged onto the canvas (no + on them).
+const addFromTree = async (filter: string, id: string) => {
+  if (!(await page.locator('input[aria-label="Filter files"]').isVisible())) await page.getByRole("button", { name: "Filter files" }).click();
+  await page.locator('input[aria-label="Filter files"]').fill(filter);
+  await page.locator(`[role=treeitem][data-id="${id}"]`).dragTo(page.locator(".react-flow__pane"), { targetPosition: { x: 300, y: 200 } });
+};
+if ((await page.locator(".rae-tree__add").count()) !== 0) fail("tree rows must have no +");
+if ((await page.getByLabel("Filter elements").count()) !== 0) fail("the canvas picker must be off");
+await page.keyboard.press(" ");
+await page.waitForTimeout(200);
+if ((await page.getByLabel("Filter elements").count()) !== 0) fail("Space must not open the picker");
+await addFromTree("HomePage", "app/page.tsx#HomePage");
+// One element dropped is selected: the details panel opens.
+await page.locator('.react-flow__node[data-id="app/page.tsx#HomePage"]').waitFor();
+await page.getByText("Render tree").first().waitFor({ timeout: 5000 }).catch(() => {});
 if ((await page.getByText("Render tree").count()) === 0) fail("details panel did not open");
 // A declaration comes with its file (Settings → "Add with their file"): drawn as the file's row.
 if ((await page.locator('.react-flow__node-frame[data-id="app/page.tsx"]').count()) !== 1) fail("adding a component must draw it in its file");
 if ((await store<string[]>("s.visible")).length !== 2) fail("adding a component must draw it and its file only");
 
-// One level at a time from the node's buttons, and the deep ones ("the render tree"…) offered too.
+// One level at a time from the node's actions — in the details panel now, none on the node's hover.
+const nodeActions = page.getByRole("toolbar", { name: "Node actions" });
 await page.locator('.react-flow__node[data-id="app/page.tsx#HomePage"]').hover();
-await page.getByRole("button", { name: /^Renders \(/ }).first().click();
+if ((await page.locator('.react-flow__node[data-id="app/page.tsx#HomePage"]').getByRole("button", { name: /^Renders \(/ }).count()) !== 0) fail("the node shows no expand actions on hover");
+if ((await page.locator('.react-flow__node[data-id="app/page.tsx#HomePage"]').getByRole("button", { name: "Show the code" }).count()) !== 1) fail("the node's tab shows its code button");
+await nodeActions.getByRole("button", { name: /^Renders \(/ }).click();
 await page.waitForTimeout(600);
 const onCanvas = await store<number>("s.visible.length");
 if (!(onCanvas > 2)) fail(`expected expansion to add nodes, got ${onCanvas}`);
-await page.locator('.react-flow__node[data-id="app/page.tsx#HomePage"]').hover();
-if ((await page.getByRole("button", { name: "Show the render tree" }).count()) + (await store<number>("s.visible.length")) === 0) fail("the render tree should be offered");
+if ((await nodeActions.getByRole("button", { name: "Show the render tree" }).count()) + (await store<number>("s.visible.length")) === 0) fail("the render tree should be offered");
 if (outDir) await page.screenshot({ path: `${outDir}/smoke.png` });
 
 if ((await page.locator('.react-flow__node[data-id="ext:react"]').count()) !== 0) fail("react should be hidden by default");
 // Read-only diagram: no handle can start a connection.
 if ((await page.locator(".react-flow__handle.connectable").count()) !== 0) fail("handles must not be connectable");
 
-// Nesting: TodoItem added from the picker comes in a frame of its file.
+// A file dropped comes with everything it declares: TodoItem in a frame of its file.
 // Folders are nodes of their own: never drawn automatically around files.
-await page.keyboard.press(" ");
-await page.getByLabel("Filter elements").fill("TodoItem");
-await page.locator('[role=treeitem][data-id="components/TodoItem.tsx#TodoItem"]').click();
-await page.getByRole("button", { name: "Done" }).click();
+await addFromTree("TodoItem", "components/TodoItem.tsx");
+await page.locator('.react-flow__node[data-id="components/TodoItem.tsx#TodoItem"]').waitFor({ state: "attached" });
 await page.locator('.react-flow__node-frame[data-id="components/TodoItem.tsx"]').waitFor({ state: "attached" });
 if ((await page.locator('.react-flow__node[data-id^="dir:"]').count()) !== 0) fail("no folder should be drawn around the file");
 
@@ -154,17 +165,18 @@ if (rb) {
   if ((await viewport()) === v0) fail("dragging inside a frame should pan the diagram");
 }
 
-// Space opens the picker.
-await page.keyboard.press(" ");
-await page.getByLabel("Filter elements").waitFor();
-await page.keyboard.press("Escape");
-await page.getByLabel("Filter elements").waitFor({ state: "detached" });
-
-// Right-click on the empty canvas: the same picker as Space, opened right there.
+// Right-click on the empty canvas opens nothing (quick add is off).
 await page.locator(".react-flow__pane").click({ button: "right", position: { x: 30, y: 120 } });
-await page.getByLabel("Filter elements").waitFor();
-await page.keyboard.press("Escape");
-await page.getByLabel("Filter elements").waitFor({ state: "detached" });
+await page.waitForTimeout(200);
+if ((await page.getByLabel("Filter elements").count()) !== 0) fail("a right-click on empty space must not open the picker");
+
+// The activity bar: Diff without a comparison says so; the active icon again folds the panel.
+await page.getByRole("tab", { name: /^Diff/ }).click();
+await page.getByText("Not comparing").waitFor();
+await page.getByRole("tab", { name: /^Diff/ }).click();
+if (await store<boolean>("s.treeOpen")) fail("the active view's icon should fold the panel");
+await page.getByRole("tab", { name: "Project" }).click();
+if (!(await store<boolean>("s.treeOpen")) || (await store<string>("s.treeView")) !== "project") fail("Project should open the file tree");
 
 // Delete removes the selection; undo brings it back, redo removes it again.
 const count = () => page.locator(".react-flow__node").count();

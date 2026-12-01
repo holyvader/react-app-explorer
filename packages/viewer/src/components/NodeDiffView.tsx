@@ -1,4 +1,4 @@
-import { Alert, Button, Flex, HStack, Modal, Spinner, Text, textPx } from "@rae/design-system";
+import { Alert, Button, Flex, HStack, Spinner, Text, textPx } from "@rae/design-system";
 import { IconInline, IconSplit } from "@rae/design-system/icons";
 import type { GraphNode, ReviewThread, Snapshot } from "@rae/schema";
 import { Fragment, useMemo, useState } from "react";
@@ -7,7 +7,6 @@ import { type Coloured, isWholeFile, sidesOf, useColoured, useNodeDiff } from ".
 import { DiffCode, InlineRow } from "./DiffCode.tsx";
 import { usePersistentState } from "../lib/settings.ts";
 import { plural } from "../lib/text.ts";
-import { displayName } from "../lib/displayName.ts";
 import { codeLinks } from "../lib/codeLinks.ts";
 import { useExplorer } from "../store.ts";
 import { CodeNavBar } from "./codeNav.tsx";
@@ -53,15 +52,10 @@ function ThreadRows({ threads, cols, split }: { threads: ReviewThread[]; cols: n
 export type DiffMode = "split" | "inline";
 
 const MODE_KEY = "rae.codeDiffMode";
-/** A declaration's diff: its own lines, or its whole file (remembered). */
-const SCOPE_KEY = "rae.codeDiffScope";
-type Scope = "declaration" | "file";
 
-export interface NodeDiffModalProps {
+export interface NodeDiffViewProps {
   node: GraphNode;
   snapshot: Snapshot;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
 }
 
 /**
@@ -70,17 +64,15 @@ export interface NodeDiffModalProps {
  * is the compared commit, or the working tree for uncommitted changes. Files come from git
  * (`git show`), so nothing in the checkout is touched.
  */
-export function NodeDiffModal({ node, snapshot, open, onOpenChange }: NodeDiffModalProps) {
-  const [scope, pickScope] = usePersistentState<Scope>(SCOPE_KEY, "declaration");
-  // modules and merged files are a whole file anyway: no choice to make
+export function NodeDiffView({ node, snapshot }: NodeDiffViewProps) {
+  // a declaration: its own lines; a file (or a merged one): all of it. No switch: the file is a click away.
   const declaration = !isWholeFile(node);
-  const wholeFile = declaration && scope === "file";
-  const { before, after, whole } = useMemo(() => sidesOf(snapshot, node, wholeFile), [snapshot, node, wholeFile]);
+  const { before, after, whole } = useMemo(() => sidesOf(snapshot, node), [snapshot, node]);
   const [mode, pickMode] = usePersistentState<DiffMode>(MODE_KEY, "split");
   const [showAll, setShowAll] = useState(false);
 
   // both versions from git, and their line diff (shared with the details' "In this diff" header)
-  const { diff: loaded, error } = useNodeDiff(snapshot, node, open, wholeFile);
+  const { diff: loaded, error } = useNodeDiff(snapshot, node);
   const lines: DiffLine[] | undefined = loaded?.lines;
   const coloured = useColoured(loaded);
   // the request's review threads on this file: under their line; the rest of this element's above the code
@@ -101,19 +93,17 @@ export function NodeDiffModal({ node, snapshot, open, onOpenChange }: NodeDiffMo
   const index = useExplorer((s) => s.index);
   const nav = useMemo(() => ({ snapshot, links: index ? codeLinks(snapshot, index, node, whole) : new Map<string, string>() }), [snapshot, index, node, whole]);
 
-  const title = (
-    <Flex align="baseline" gap="2" minW="0">
-      <Text truncate>{displayName(node)}</Text>
-      <Text as="span" fontFamily="mono" fontSize={textPx(12)} color="fg.subtle" fontWeight="normal" truncate>
-        {before && after && before.node.filePath !== after.node.filePath ? `${before.node.filePath} → ${after.node.filePath}` : node.filePath}
-      </Text>
-    </Flex>
-  );
+  // renamed: both paths (the dialog's title has the current one)
+  const renamed = before && after && before.node.filePath !== after.node.filePath ? `${before.node.filePath} → ${after.node.filePath}` : undefined;
   return (
-    <Modal open={open} onOpenChange={onOpenChange} title={title} size="cover">
       <CodeNavContext.Provider value={nav}>
       <Flex align="center" gap="3" mb="2.5" fontSize={textPx(12)} wrap="wrap">
         <CodeNavBar id={node.id} />
+        {renamed && (
+          <Text fontFamily="mono" color="fg.subtle">
+            {renamed}
+          </Text>
+        )}
         <Text fontFamily="mono" color="diff.removed.fg">
           − {before?.label ?? "(new)"}
         </Text>
@@ -132,12 +122,6 @@ export function NodeDiffModal({ node, snapshot, open, onOpenChange }: NodeDiffMo
           </Text>
         )}
         <Flex flex="1" />
-        {declaration && (
-          <HStack gap="0" bg="bg.emphasized" rounded="l2" p="2px" role="radiogroup" aria-label="What to compare">
-            <ModeButton on={!wholeFile} onClick={() => pickScope("declaration")} label={`${node.name} only`} />
-            <ModeButton on={wholeFile} onClick={() => pickScope("file")} label="Whole file" />
-          </HStack>
-        )}
         <Button size="xs" variant="ghost" rounded="l2" onClick={() => setShowAll(!showAll)}>
           {showAll ? "Fold unchanged lines" : "Show all lines"}
         </Button>
@@ -170,14 +154,15 @@ export function NodeDiffModal({ node, snapshot, open, onOpenChange }: NodeDiffMo
       {lines && lines.length === 0 && <Text color="fg.muted">No lines.</Text>}
       {lines && lines.length > 0 && (mode === "split" ? <SplitView lines={lines} coloured={coloured} showAll={showAll} onExpand={() => setShowAll(true)} threadsAt={review.threadsAt} /> : <InlineView lines={lines} coloured={coloured} showAll={showAll} onExpand={() => setShowAll(true)} threadsAt={review.threadsAt} />)}
       </CodeNavContext.Provider>
-    </Modal>
   );
 }
 
+/** One option of a few side by side (Split / Inline): the chosen one filled in the accent colour. */
 function ModeButton({ on, onClick, icon, label }: { on: boolean; onClick: () => void; icon?: React.ReactNode; label: string }) {
   return (
     <Button size="2xs" variant={on ? "solid" : "ghost"} colorPalette={on ? "accent" : undefined} rounded="l1" role="radio" aria-checked={on} onClick={onClick} gap="1.5">
-      {icon} {label}
+      {icon}
+      {label}
     </Button>
   );
 }

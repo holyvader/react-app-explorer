@@ -193,8 +193,7 @@ export function useCanvasNodes({ snapshot, index, placed, filter, showDiff, coll
           big: node ? bigFileOf(fileSize(snapshot, index, node), bigFile) : undefined,
           review: review.size ? reviewOf(id, node?.kind === "module" ? (index.out.get(id) ?? []).filter((e) => e.kind === "declares" && !drawn.has(e.to)).map((e) => e.to) : [], review) : undefined,
           row: isRow(p) ? { groupStart: groupStarts.has(id) } : undefined,
-          undrawnContents:
-            node?.kind === "module" ? (index.out.get(id) ?? []).filter((e) => e.kind === "declares" && !drawn.has(e.to)).length : undefined,
+          undrawnContents: p.element.undrawn,
         },
       } as ElementFlowNode;
     });

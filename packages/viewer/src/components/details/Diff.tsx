@@ -4,7 +4,6 @@ import { IconCodeDiff } from "@rae/design-system/icons";
 import { type ReactNode, useState } from "react";
 import { type ParamSide, propsTypeName, type SignatureChange, signatureChanges } from "../../lib/diff.ts";
 import { useExplorer } from "../../store.ts";
-import { NodeDiffModal } from "../NodeDiffModal.tsx";
 import { hasCode, useNodeDiff } from "../../lib/nodeDiff.ts";
 import { TypeText } from "../TypeText.tsx";
 import { shownType } from "../../lib/typeText.ts";
@@ -59,7 +58,6 @@ const DIFF_ITEMS = 5;
 export function DiffView({ node, change }: { node: GraphNode; change: "added" | "removed" | "changed" }) {
   const snapshot = useExplorer((s) => s.snapshot);
   const [more, setMore] = useState(false);
-  const [codeOpen, setCodeOpen] = useState(false);
   const [propsOpen, setPropsOpen] = useState(false);
   const diff = snapshot?.diff;
   if (!snapshot || !diff) return null;
@@ -83,7 +81,7 @@ export function DiffView({ node, change }: { node: GraphNode; change: "added" | 
                 ? `Signature changed${count > DIFF_ITEMS ? ` (${count})` : ""}:`
                 : "Same signature: the code diff shows what changed."}
         </Text>
-        {hasCode(node) && <ActionIconButton label="Show the code diff" icon={<IconCodeDiff />} size="2xs" variant="outline" onClick={() => setCodeOpen(true)} />}
+        {hasCode(node) && <ActionIconButton label="Show the code diff" icon={<IconCodeDiff />} size="2xs" variant="outline" onClick={() => useExplorer.getState().showCodeDiff(node.id)} />}
       </Flex>
       {props && (
         <Box minW="0">
@@ -124,7 +122,6 @@ export function DiffView({ node, change }: { node: GraphNode; change: "added" | 
           {more ? "Show less" : `Show more (${items.length - DIFF_ITEMS})`}
         </Button>
       )}
-      {codeOpen && <NodeDiffModal node={node} snapshot={snapshot} open={codeOpen} onOpenChange={setCodeOpen} />}
     </Stack>
   );
 }

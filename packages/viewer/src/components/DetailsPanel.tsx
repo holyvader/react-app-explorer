@@ -22,7 +22,9 @@ import { ComponentProps, Generics, Signature } from "./details/Signature.tsx";
 import { CacheView, MiddlewareView, RouteInfoView } from "./details/Route.tsx";
 import { NodeChip, RelationList } from "./details/Relations.tsx";
 import { DiffLines, DiffView } from "./details/Diff.tsx";
+import { NodeActionBar } from "./details/NodeActionBar.tsx";
 import { boundaryOf } from "../lib/boundary.ts";
+import { DECLARES_SECTION } from "../lib/features.ts";
 import { displayName, indexFolderOf } from "../lib/displayName.ts";
 import { contextsProvided, contextsRead, contextUses } from "../lib/contexts.ts";
 
@@ -219,7 +221,7 @@ export function DetailsPanel() {
             </Button>
           )}
           {onDiagram && <ActionIconButton label="Center on canvas" icon={<IconFocus />} size="xs" variant="outline" onClick={() => addNodes([node.id], { focus: node.id })} />}
-          {snapshot && routeOf(snapshot, node.id) && (
+          {!onDiagram && snapshot && routeOf(snapshot, node.id) && (
             <ActionIconButton
               label={`Show the route chain of ${snapshot.nodes[routeOf(snapshot, node.id)!]!.route!.url} (layouts down to the page)`}
               icon={<IconRouteChain />}
@@ -229,6 +231,10 @@ export function DetailsPanel() {
             />
           )}
           <Box flex="1" />
+          {/* drawn: what its node offers (moved here from the node's hover); else the basic expansions */}
+          {onDiagram ? (
+            <NodeActionBar id={node.id} />
+          ) : (
           <HStack gap="0" bg="bg.emphasized" rounded="l2" p="2px">
             <ActionIconButton label={node.kind === "component" ? "Rendered by" : "Show parents"} icon={node.kind === "component" ? <IconRenderedBy /> : <IconArrowUp />} size="2xs" onClick={() => expand(node.id, "parents", false)} />
             {node.kind === "component" ? (
@@ -244,6 +250,7 @@ export function DetailsPanel() {
               </>
             )}
           </HStack>
+          )}
         </Flex>
       </PanelHeader>
 
@@ -381,7 +388,7 @@ export function DetailsPanel() {
         </Section>
       )}
 
-      {declared.length > 0 && (
+      {DECLARES_SECTION && declared.length > 0 && (
         <Section title="Declares" count={declared.length}>
           <Wrap gap="1.5">
             {declared.map((d) => (

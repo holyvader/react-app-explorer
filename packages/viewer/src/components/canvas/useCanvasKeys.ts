@@ -1,3 +1,4 @@
+import { CANVAS_ADD } from "../../lib/features.ts";
 import { useEffect, useState } from "react";
 import { isFolder } from "../../graph/drawn.ts";
 import { useExplorer } from "../../store.ts";
@@ -33,7 +34,7 @@ export function useCanvasKeys() {
       if (isTyping(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
       const key = e.key.toLowerCase();
-      if (e.key === " " && !mod && !e.repeat && s.snapshot) {
+      if (CANVAS_ADD && e.key === " " && !mod && !e.repeat && s.snapshot) {
         e.preventDefault();
         s.setSearchOpen(true);
       } else if (mod && key === "a" && !e.altKey) {

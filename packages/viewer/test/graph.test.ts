@@ -165,7 +165,9 @@ describe("placement", async () => {
     const p3 = placeLocally(p1, g3, null)!;
     const file = p3.find((p) => p.element.id === "app/page.tsx")!;
     expect(file.holds).toBe(false);
-    expect(file.height).toBe(CARD_HEIGHT);
+    // a card again, with its "+ show all" row: what it declares isn't drawn
+    expect(file.element.undrawn).toBeGreaterThan(0);
+    expect(file.height).toBe(CARD_HEIGHT + ROW_HEIGHT);
   });
 });
 
