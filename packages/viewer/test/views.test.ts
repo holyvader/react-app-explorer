@@ -3,7 +3,7 @@ import type { GraphNode, JsxNode, Snapshot } from "@rae/schema";
 import { scan } from "../../scanner/src/scan.ts";
 import { DEFAULT_EXCLUDED } from "../src/graph/packages.ts";
 import { buildIndex } from "../src/graph/relations.ts";
-import { badgesOf, placeHolds, renderStack, rootHolding, type StackNode, stackRoots } from "../src/graph/renderStack.ts";
+import { badgesOf, placeHolds, renderForest, renderStack, rootHolding, type StackNode, stackRoots } from "../src/graph/renderStack.ts";
 
 // A fresh snapshot of the Next.js fixture (not merged: pages are modules declaring their component).
 let cached: Promise<Snapshot> | undefined;
@@ -81,4 +81,21 @@ describe("render stack", () => {
     expect(surface.kids.map((k) => k.id)).toEqual(["Switch", "Editor"]);
     expect(surface.kids[0]!.conditions).toEqual([{ kind: "prop", expr: "switcher" }]);
   });
+
+  test("the render tree starts at the entry files; render helpers' JSX sits under their caller; the rest at the end", () => {
+    const loc = { line: 1, col: 1 };
+    const node = (id: string, kind: string) => ({ id, kind, name: id, filePath: `${id}.tsx`, loc }) as unknown as GraphNode;
+    const nodes = Object.fromEntries(
+      [node("main", "module"), node("app.tsx", "module"), node("App", "component"), node("sections", "function"), node("Section", "component"), node("Orphan", "component"), node("Leaf", "component")].map((n) => [n.id, n]),
+    );
+    const e = (from: string, to: string, kind: string) => ({ from, to, kind });
+    // main.tsx renders <App />; App calls sections(), which returns <Section />; Orphan (a library renders it) renders <Leaf />
+    const edges = [e("main", "App", "renders"), e("app.tsx", "App", "declares"), e("App", "sections", "invokes"), e("sections", "Section", "renders"), e("Orphan", "Leaf", "renders")];
+    const s = { nodes, edges } as unknown as Snapshot;
+    const f = renderForest(s, buildIndex(s), filter);
+    expect(f.entries.map((n) => n.id)).toEqual(["main"]);
+    expect(ids(f.entries[0]!)).toEqual(["main", "App", "Section"]);
+    expect(f.rest.map((n) => n.id)).toEqual(["Orphan"]);
+  });
 });
+

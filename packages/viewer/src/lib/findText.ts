@@ -1,0 +1,50 @@
+/**
+ * Find in text on the page, marked without touching React's DOM: the CSS Custom Highlight API
+ * (`::highlight(rae-find)` / `::highlight(rae-find-current)` in index.css). Each scope (a code line,
+ * an element's name) is searched as one string, so a match may span its token spans.
+ */
+export function findRanges(root: ParentNode, query: string, scopes: string): Range[] {
+  const q = query.toLowerCase();
+  if (!q) return [];
+  const out: Range[] = [];
+  for (const scope of root.querySelectorAll(scopes)) {
+    const nodes: Text[] = [];
+    const starts: number[] = [];
+    let text = "";
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) {
+      nodes.push(n);
+      starts.push(text.length);
+      text += n.data;
+    }
+    const lower = text.toLowerCase();
+    // the text node holding an offset, and the offset in it
+    const at = (pos: number, end: boolean): [Text, number] => {
+      let i = nodes.length - 1;
+      while (i > 0 && (end ? starts[i]! >= pos : starts[i]! > pos)) i--;
+      return [nodes[i]!, pos - starts[i]!];
+    };
+    for (let i = lower.indexOf(q); i >= 0; i = lower.indexOf(q, i + q.length)) {
+      const r = new Range();
+      r.setStart(...at(i, false));
+      r.setEnd(...at(i + q.length, true));
+      out.push(r);
+    }
+  }
+  return out;
+}
+
+type HighlightCtor = new (...ranges: Range[]) => unknown;
+const registry = () => (globalThis.CSS as unknown as { highlights?: Map<string, unknown> } | undefined)?.highlights;
+
+/** Marks the ranges under a highlight's name (none: clears it). A browser without the API marks nothing. */
+export function paintRanges(name: string, ranges: Range[]) {
+  const H = (globalThis as unknown as { Highlight?: HighlightCtor }).Highlight;
+  const reg = registry();
+  if (!H || !reg) return;
+  if (ranges.length) reg.set(name, new H(...ranges));
+  else reg.delete(name);
+}
+
+/** ⌘F / Ctrl+F (not with Shift or Alt). */
+export const isFindKey = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f";

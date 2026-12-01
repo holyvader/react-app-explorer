@@ -17,7 +17,7 @@ export function formatCondition(c: Condition): string {
     case "render-prop":
       return `render prop ${c.expr}`;
     case "prop":
-      return `as prop "${c.expr}"`;
+      return `{${c.expr}}`; // handed to another element as this prop
     case "suspense":
       return `inside <Suspense>${c.expr ? ` (fallback ${c.expr})` : ""}`;
     case "error-boundary":

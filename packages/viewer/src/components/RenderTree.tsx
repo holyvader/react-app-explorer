@@ -55,6 +55,7 @@ function RenderTreeNode({ node, depth, openDepth }: { node: JsxNode; depth: numb
   const onDiagramView = useExplorer((s) => s.viewMode === "diagram");
   const target = node.targetId ? snapshot?.nodes[node.targetId] : undefined;
   const hasChildren = node.children.length > 0;
+  const prop = node.conditions.find((c) => c.kind === "prop")?.expr;
   const indent = depth * 14;
 
   return (
@@ -70,6 +71,12 @@ function RenderTreeNode({ node, depth, openDepth }: { node: JsxNode; depth: numb
         >
           {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
         </Box>
+        {/* handed to the element above as a prop: the prop's name first, as in the render tree view */}
+        {prop && (
+          <Text as="span" fontFamily="mono" fontSize="2xs" color="fg.muted" bg="bg.emphasized" px="1.5" py="0.5" rounded="l1" title={`passed as the prop "${prop}"`}>
+            {`{${prop}}`}
+          </Text>
+        )}
         <Text
           as="button"
           fontWeight={node.native ? "normal" : "semibold"}
@@ -92,7 +99,7 @@ function RenderTreeNode({ node, depth, openDepth }: { node: JsxNode; depth: numb
           </Text>
         )}
         {/* when it renders, right after what: the condition reads as part of the row */}
-        {node.conditions.map((c, i) => (
+        {node.conditions.filter((c) => c.kind !== "prop").map((c, i) => (
           <TagChip key={i} color={CONDITION_COLOR[c.kind] ?? "kind.serverAction.solid"} mono title={`${c.kind}: ${c.expr}`}>
             <Text as="span" fontWeight="bold">
               {CONDITION_LABEL[c.kind]}

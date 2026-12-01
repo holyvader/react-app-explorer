@@ -67,6 +67,7 @@ const SHORTCUTS: Shortcut[] = [
       ]
     : []),
   { keys: ["Right-click"], does: "On an element, all its actions and relations" },
+  { keys: ["⌘ F", "Ctrl F"], does: "Find an element in the view (in the code dialog: in the code)" },
   { keys: ["Double-click"], does: "Zoom in (also inside a frame)" },
   { keys: ["Drag"], does: "Pan, also inside a file or folder frame" },
   { keys: ["⌘", "Ctrl", "⇧"], does: "With a click, add to the selection" },

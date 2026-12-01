@@ -54,7 +54,7 @@ const RELATIONS: { kinds: EdgeKind[]; out: string; in: string }[] = [
 ];
 
 /** "Ask Claude about this": the element (or the whole selection it's part of) attached to the next message. */
-function askClaude(id: string, selection: string[]): MenuEntry {
+export function askClaude(id: string, selection: string[]): MenuEntry {
   const ids = selection.length > 1 && selection.includes(id) ? selection : [id];
   return { type: "item", value: "ask-claude", label: ids.length > 1 ? `Ask Claude about ${ids.length} selected` : "Ask Claude about this", icon: <IconAgent size={I} />, onSelect: () => useAgent.getState().attach(ids) };
 }

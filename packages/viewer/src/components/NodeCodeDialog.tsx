@@ -1,4 +1,4 @@
-import { ActionIconButton, Checkbox, Flex, Modal, SegmentedControl, Text, textPx } from "@rae/design-system";
+import { ActionIconButton, Box, Checkbox, Flex, Modal, SegmentedControl, Text, textPx } from "@rae/design-system";
 import { IconPanelClose, IconPanelOpen } from "@rae/design-system/icons";
 import type { GraphNode, Snapshot } from "@rae/schema";
 import { useCallback, useMemo, useRef } from "react";
@@ -8,6 +8,7 @@ import { displayName } from "../lib/displayName.ts";
 import { hasCode } from "../lib/nodeDiff.ts";
 import { usePersistentState } from "../lib/settings.ts";
 import { useExplorer } from "../store.ts";
+import { CodeFind } from "./CodeFind.tsx";
 import { NodeCodeView } from "./NodeCodeView.tsx";
 import { NodeDiffView } from "./NodeDiffView.tsx";
 import { ElementTree } from "./picker/ElementTree.tsx";
@@ -31,6 +32,7 @@ export function NodeCodeDialog({ node, snapshot, diff }: { node: GraphNode; snap
   const tab = diff && canDiff ? "diff" : "code";
   const [treeOpen, setTreeOpen] = usePersistentState(TREE_KEY, true);
   const filterRef = useRef<HTMLInputElement>(null);
+  const codeArea = useRef<HTMLDivElement>(null);
   // assets (images, styles…), missing files and libraries can't be shown on the right (yet): left out
   // unless asked for; a folder holding nothing else goes with them
   const [hideNoCode, setHideNoCode] = usePersistentState(HIDE_KEY, true);
@@ -106,9 +108,13 @@ export function NodeCodeDialog({ node, snapshot, diff }: { node: GraphNode; snap
             <ActionIconButton label="Show the project tree" icon={<IconPanelOpen />} size="2xs" color="fg.subtle" onClick={() => setTreeOpen(true)} />
           </Flex>
         )}
-        <Flex direction="column" flex="1" minW="0" minH="0" overflowY="auto">
-          {tab === "diff" ? <NodeDiffView node={node} snapshot={snapshot} /> : <NodeCodeView node={node} snapshot={snapshot} />}
-        </Flex>
+        {/* the code, and ⌘F's bar over its top-right corner (it doesn't scroll with it) */}
+        <Box position="relative" flex="1" minW="0" minH="0" display="flex">
+          <Flex ref={codeArea} direction="column" flex="1" minW="0" minH="0" overflowY="auto">
+            {tab === "diff" ? <NodeDiffView node={node} snapshot={snapshot} /> : <NodeCodeView node={node} snapshot={snapshot} />}
+          </Flex>
+          <CodeFind area={codeArea} />
+        </Box>
       </Flex>
     </Modal>
   );

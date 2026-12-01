@@ -1,4 +1,4 @@
-import { ActionIconButton } from "@rae/design-system";
+import { ActionIconButton, ContextMenu, type MenuEntry } from "@rae/design-system";
 import { IconBack, IconFit, IconForward, IconMinus, IconPlus, IconSelect } from "@rae/design-system/icons";
 import type { GraphNode } from "@rae/schema";
 import { type KeyboardEvent, type MouseEvent, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -14,6 +14,7 @@ import { useExplorer, useRelationFilter } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
 import { setStackTransitionRunner, stackTransition } from "./stackTransition.ts";
 import { CodeActions } from "./ViewParts.tsx";
+import { viewMenuEntries } from "./viewMenu.tsx";
 import "./views.css";
 
 /**
@@ -38,6 +39,8 @@ interface Block {
   /** On the link from its parent: a render condition, `{children}` or `calls`. */
   chip?: { text: string; plain: boolean; title: string };
   badges: StackBadge[];
+  /** Handed to its parent as this prop: `{switcher}` before its name (and not on the link). */
+  prop?: string;
 }
 
 /** A level: the condition's slot (on the link from the parent), then the block. */
@@ -114,6 +117,8 @@ export function RenderStackView() {
   const [fit, setFit] = useState(0);
   const [boxHeight, setBoxHeight] = useState(0);
   const [zoom, setZoom] = useState(1);
+  // a block's right-click menu (its code, diff, editor…)
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[] }>();
   // what the blocks' contents and the drawn range follow: the zoom and scroll once they've settled
   const [settled, setSettled] = useState({ zoom: 1, left: 0, top: 0 });
   const settledRef = useRef(settled);
@@ -208,7 +213,8 @@ export function RenderStackView() {
       const name = nameOf(el, n.id);
       const role = el?.nextRole ?? (el?.kind === "serverAction" ? "server action" : undefined);
       const side = el && el.kind !== "external" ? boundaryOf(el) : undefined;
-      const conds = n.via === "renders" ? n.conditions : undefined;
+      const prop = n.via === "renders" ? n.conditions?.find((c) => c.kind === "prop")?.expr : undefined;
+      const conds = n.via === "renders" ? n.conditions?.filter((c) => c.kind !== "prop") : undefined;
       const cond = summarize(conds, 200);
       const chipText = cond ?? (n.via === "children" ? "{children}" : n.via === "calls" ? "calls" : undefined);
       out.push({
@@ -229,6 +235,7 @@ export function RenderStackView() {
             ? { text: chipText, plain: !cond, title: conds?.length ? `rendered ${conds.map(formatCondition).join(" ∧ ")}` : chipText === "calls" ? "calls this server action" : "rendered as the layout's children" }
             : undefined,
         badges: badgesOf(snapshot, index, n.id, filter),
+        prop,
       });
       let at = left;
       n.kids.forEach((k, i) => {
@@ -342,6 +349,10 @@ export function RenderStackView() {
   // step changes only the plot's width: these stay the same objects, React skips them)
   const items = useMemo(() => {
     if (!snapshot) return [];
+    const blockMenu = (e: MouseEvent, b: Block) => {
+      e.preventDefault();
+      setMenu({ at: { x: e.clientX, y: e.clientY }, entries: viewMenuEntries(b.node.id) });
+    };
     const pick = (b: Block) => {
       const open = b.el && b.el.kind !== "external" ? () => showDetails(b.el!.id) : undefined;
       // the stack from it (its top block: a level up), then its details — in that order, so the place
@@ -393,6 +404,7 @@ export function RenderStackView() {
             title={b.tip}
             style={{ left: pct(b.fx), width: `calc(${pct(b.fw)} - 2px)`, top: b.y * ROW + SLOT, height: BLOCK }}
             onClick={() => pick(b)}
+            onContextMenu={(e) => blockMenu(e, b)}
           />,
         ];
       return [
@@ -419,6 +431,7 @@ export function RenderStackView() {
           title={b.tip}
           style={{ left: pct(b.fx), width: `calc(${pct(b.fw)} - 2px)`, top: b.y * ROW + SLOT, height: BLOCK }}
           onClick={() => pick(b)}
+          onContextMenu={(e) => blockMenu(e, b)}
           onKeyDown={(e) => onKey(e, b)}
         >
           <div className="rae-card" data-change={change}>
@@ -431,6 +444,11 @@ export function RenderStackView() {
                     </span>
                   )}
                   {Icon && el?.kind !== "component" && <Icon size={13} aria-hidden />}
+                  {b.prop && (
+                    <span className="rae-rtree__prop" title={`passed to its parent as the prop "${b.prop}"`}>
+                      {`{${b.prop}}`}
+                    </span>
+                  )}
                   <span className="rae-stack__name">
                     {el?.kind === "component" ? (
                       <>
@@ -568,6 +586,7 @@ export function RenderStackView() {
         <ActionIconButton label="Zoom in" icon={<IconPlus />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" disabled={zoom >= ZOOM_MAX} onClick={() => zoomBy(ZOOM_STEP)} />
         <ActionIconButton label="Fit the width" icon={<IconFit />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => zoomTo(1)} />
       </div>
+      <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu?.entries ?? []} />
     </div>
   );
 }

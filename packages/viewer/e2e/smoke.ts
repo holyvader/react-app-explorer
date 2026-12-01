@@ -284,7 +284,7 @@ await files.locator('[role=treeitem][data-id^="src/App.tsx"]').first().click();
 await page.locator('.rae-stack__block[aria-current="true"]').first().waitFor();
 // the render tree: the same entry points, as a tree; a row shows its details
 await pickView("Render tree");
-const rtree = page.getByRole("tree", { name: /^Render tree of/ });
+const rtree = page.getByRole("tree", { name: "Render tree" });
 await rtree.getByRole("treeitem").first().waitFor();
 await rtree.getByRole("treeitem").nth(1).click();
 if (!(await store<string | undefined>("s.inspectedId ?? s.selectedId"))) fail("a render tree row should show its element's details");

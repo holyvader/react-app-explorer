@@ -131,9 +131,9 @@ html[data-palette="tinted"] .rae-stack .rae-stack__sliver { background-color: va
 .rae-rtree__row:hover { background: var(--chakra-colors-bg-subtle); }
 .rae-rtree__row:focus-visible { box-shadow: inset 0 0 0 1.5px var(--sel); }
 .rae-rtree__row[aria-current="true"] { background: var(--chakra-colors-selection-row-bg); box-shadow: inset 3px 0 0 var(--sel); }
-.rae-rtree__row[data-change] { --d: var(--chakra-colors-diff-changed-solid); }
-.rae-rtree__row[data-change="added"] { --d: var(--chakra-colors-diff-added-solid); }
-.rae-rtree__row[data-change="removed"] { --d: var(--chakra-colors-diff-removed-solid); }
+.rae-rtree__row[data-change], .rae-rtree__group[data-change] { --d: var(--chakra-colors-diff-changed-solid); }
+.rae-rtree__row[data-change="added"], .rae-rtree__group[data-change="added"] { --d: var(--chakra-colors-diff-added-solid); }
+.rae-rtree__row[data-change="removed"], .rae-rtree__group[data-change="removed"] { --d: var(--chakra-colors-diff-removed-solid); }
 .rae-rtree__row[data-change]:not([aria-current="true"]) { box-shadow: inset 3px 0 0 var(--d); }
 .rae-rtree__row[data-change="removed"] .rae-rtree__name { text-decoration: line-through; }
 .rae-rtree__guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--chakra-colors-border-muted); pointer-events: none; }
@@ -144,11 +144,31 @@ html[data-palette="tinted"] .rae-stack .rae-stack__sliver { background-color: va
 .rae-rtree__name .rae-jsx { font-weight: 400; color: var(--k); }
 .rae-rtree__count { font-size: calc(11px * var(--rae-text-scale, 1)); color: var(--fg-subtle); }
 .rae-rtree__uses { display: inline-flex; gap: 6px; margin-left: 2px; font: 500 calc(11px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); }
-.rae-rtree__uses > [data-kind] { color: var(--k); }
-.rae-rtree__extra { font: calc(11px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--fg-subtle); }
+.rae-rtree__uses > [data-kind] { all: unset; color: var(--k); cursor: pointer; padding: 2px 3px; margin: -2px -3px; border-radius: 3px; }
+.rae-rtree__uses > [data-kind]:hover { background: var(--k-soft); }
+.rae-rtree__uses > [data-kind]:focus-visible { outline: 1.5px solid var(--sel); }
+/* handed to its parent as a prop: `{switcher}` before the name */
+.rae-rtree__prop { font: 500 calc(11px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--fg-muted); padding: 2px 5px; border-radius: 4px; background: var(--chakra-colors-bg-emphasized); }
+/* the top bar: a warning when the tree was cut, Expand / Collapse all on the right */
+.rae-rtree__tools { display: flex; align-items: center; gap: 4px; min-height: 28px; }
+.rae-rtree__tools-gap { flex: 1; }
+.rae-rtree__warn { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 11px; font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-diff-changed-fg); background: var(--chakra-colors-diff-changed-subtle); cursor: default; white-space: nowrap; }
+/* a double-click opens a branch: no text selected by it */
+.rae-rtree__row { user-select: none; }
+.rae-rtree__section-name { font-size: calc(12.5px * var(--rae-text-scale, 1)); font-weight: 600; color: var(--fg-muted); }
+.rae-rtree__section { margin-top: 8px; border-top: 1px solid var(--chakra-colors-border-muted); border-radius: 0; }
 .rae-rtree__group { position: relative; display: flex; align-items: center; min-height: calc(24px * var(--rae-text-scale, 1)); padding-right: 10px; white-space: nowrap; }
+/* one element's condition: tight above its name, lined up with it (past the chevron) */
+/* …and it's part of that element's item: no overlap (the hover would cover it), one background for both */
+.rae-rtree__group[data-own] { min-height: calc(18px * var(--rae-text-scale, 1)); padding-top: 5px; border-radius: 4px 4px 0 0; cursor: pointer; }
+.rae-rtree__group[data-own] + .rae-rtree__row { padding-top: 2px; min-height: calc(24px * var(--rae-text-scale, 1)); border-top-left-radius: 0; border-top-right-radius: 0; }
+.rae-rtree__group[data-own]:hover, .rae-rtree__group[data-own]:has(+ .rae-rtree__row:hover), .rae-rtree__group[data-own]:hover + .rae-rtree__row { background: var(--chakra-colors-bg-subtle); }
+.rae-rtree__group[data-own]:has(+ .rae-rtree__row[aria-current="true"]) { background: var(--chakra-colors-selection-row-bg); box-shadow: inset 3px 0 0 var(--sel); }
+.rae-rtree__group[data-own]:has(+ .rae-rtree__row[data-change]:not([aria-current="true"])) { box-shadow: inset 3px 0 0 var(--d); }
+.rae-rtree__group[data-own] .rae-rtree__group-text { margin-left: 22px; }
 .rae-rtree__group-text { margin-left: 6px; font: calc(11.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--fg-subtle); }
 /* the render stack too: a changed element's name in its diff colour, beside its letter (every view does) */
 .rae-stack__block > .rae-card[data-change="added"] .rae-stack__name, .rae-stack__block > .rae-card[data-change="added"] .rae-stack__name .rae-jsx { color: var(--chakra-colors-diff-added-fg); }
 .rae-stack__block > .rae-card[data-change="changed"] .rae-stack__name, .rae-stack__block > .rae-card[data-change="changed"] .rae-stack__name .rae-jsx { color: var(--chakra-colors-diff-changed-fg); }
 .rae-stack__block > .rae-card[data-change="removed"] .rae-stack__name .rae-jsx { color: var(--chakra-colors-diff-removed-fg); }
+.rae-rtree > .rae-view__bar { padding: 6px 12px 6px 16px; }

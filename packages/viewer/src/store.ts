@@ -151,6 +151,9 @@ interface ExplorerState {
   viewMode: ViewMode;
   /** Where the render stack is (kept per session), and the places Back / Forward lead to while it's shown. */
   stackPlace: StackPlace;
+  /** The render tree's entry point picked to stay in (its tree only; Find searches only it); none: all of them. */
+  treeEntry?: string;
+  setTreeEntry: (id: string | undefined) => void;
   stackPast: StackPlace[];
   stackFuture: StackPlace[];
   /** An element (or file / folder) the render stack should go to: set from the tree; `n` tells requests apart. */
@@ -393,6 +396,8 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     // a view no longer offered (the ledger, 0.1.38) reads as the diagram
     viewMode: ((m) => (m === "stack" || m === "tree" ? m : "diagram"))(readSetting<string>(KEYS.viewMode, "diagram")),
     stackPlace: { path: [] },
+    treeEntry: undefined,
+    setTreeEntry: (id) => set({ treeEntry: id }),
     stackPast: [],
     stackFuture: [],
     detailsOpen: readSetting(KEYS.detailsOpen, true),

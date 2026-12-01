@@ -62,7 +62,7 @@ function computeRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): St
     return roots;
   }
   // rendered by another component (an entry file's render() call doesn't count: that's where it starts)
-  const rendered = new Set(s.edges.filter((e) => e.kind === "renders" && s.nodes[e.from]?.kind === "component").map((e) => e.to));
+  const rendered = new Set(s.edges.filter((e) => e.kind === "renders" && (s.nodes[e.from]?.kind === "component" || s.nodes[e.from]?.kind === "function")).map((e) => e.to));
   const roots = Object.values(s.nodes).filter((n) => n.kind === "component" && !rendered.has(n.id) && !isFiltered(n, filter) && (index.out.get(n.id) ?? []).some((e) => e.kind === "renders"));
   const size = (id: string) => (index.out.get(id) ?? []).filter((e) => e.kind === "renders").length;
   return roots.sort((a, b) => size(b.id) - size(a.id) || a.name.localeCompare(b.name)).slice(0, 40).map((n) => ({ id: n.id, label: displayName(n) }));
@@ -72,11 +72,33 @@ function computeRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): St
 function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: LibraryFilter): { tree: StackNode; truncated: boolean } {
   let count = 0;
   let truncated = false;
-  const own = new Map<string, Placed[]>();
+  const placedMemo = new Map<string, Placed[]>();
   const placedIn = (id: string) => {
-    let p = own.get(id);
-    if (!p) own.set(id, (p = placeJsx(s, s.nodes[id]?.renderTree ?? [])));
+    let p = placedMemo.get(id);
+    if (!p) placedMemo.set(id, (p = placeJsx(s, s.nodes[id]?.renderTree ?? [])));
     return p;
+  };
+  // the JSX the functions an element calls render (and the functions they call), not filtered out
+  const helperMemo = new Map<string, { to: string; conditions?: Condition[] }[]>();
+  const helperRenders = (id: string) => {
+    const known = helperMemo.get(id);
+    if (known) return known;
+    const out: { to: string; conditions?: Condition[] }[] = [];
+    const seenFns = new Set<string>();
+    const visit = (from: string) => {
+      for (const e of index.out.get(from) ?? []) {
+        if (e.kind !== "invokes" || seenFns.has(e.to) || s.nodes[e.to]?.kind !== "function") continue;
+        seenFns.add(e.to);
+        for (const r of index.out.get(e.to) ?? []) {
+          const to = s.nodes[r.to];
+          if (r.kind === "renders" && to && !isFiltered(to, filter) && to.kind === "component") out.push({ to: r.to, conditions: r.conditions });
+        }
+        visit(e.to);
+      }
+    };
+    visit(id);
+    helperMemo.set(id, out);
+    return out;
   };
   /** `passed`: JSX another component wrote inside this one's element (its children, its props). */
   const grow = (id: string, via: StackNode["via"], seen: ReadonlySet<string>, conditions?: Condition[], passed: JsxNode[] = []): StackNode => {
@@ -101,6 +123,13 @@ function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: Li
       if (!to || isFiltered(to, filter)) continue;
       if (e.kind === "renders" && handed.has(e.to) && !direct.has(e.to)) continue;
       if (!add(e.to, e.kind === "invokesAction" ? "calls" : "renders", e.conditions, innerOf(mine, e.to, s))) break;
+    }
+    // what the functions it calls render for it (render helpers: `sections()` returning JSX), as its own
+    const own = new Set(node.kids.map((k) => k.id));
+    for (const h of helperRenders(id)) {
+      if (own.has(h.to)) continue;
+      own.add(h.to);
+      if (!add(h.to, "renders", h.conditions)) break;
     }
     // what it was handed, where it renders it
     const given = placeJsx(s, passed);
@@ -254,6 +283,60 @@ export function stackRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter
 }
 
 /** One entry point's stack: a route's layouts around its page, or a component, and everything under them. Cached. */
+/**
+ * Every entry point's render tree, side by side (the render tree view): a route app's routes (each
+ * one's layouts around its page); else the files that render the project's components without
+ * declaring any (`main.tsx`, a router's route files), the ones nothing imports first; with none, the
+ * components nothing renders. `rest`: the components nothing renders that none of them reach (a
+ * library renders them: a `nodeTypes` map, a router's object), each with its own tree.
+ */
+export interface RenderForest {
+  entries: StackNode[];
+  rest: StackNode[];
+  truncated: boolean;
+  /** The entry points (and the rest) whose tree stopped at `STACK_LIMIT` elements. */
+  cut: string[];
+}
+
+export function renderForest(s: Snapshot, index: GraphIndex, filter: LibraryFilter): RenderForest {
+  return cached(s, "forest", filter, () => {
+    let truncated = false;
+    const cut: string[] = [];
+    const grown = (id: string) => {
+      const st = renderStack(s, index, id, filter);
+      if (st.truncated) cut.push(id);
+      truncated ||= st.truncated;
+      return st.tree;
+    };
+    const roots = stackRoots(s, index, filter);
+    const isRoute = (id: string) => s.nodes[id]?.kind === "route";
+    let entries: StackNode[];
+    if (roots.some((r) => isRoute(r.id))) {
+      // a route: its row, its stack under it
+      entries = roots.map((r) => {
+        const tree = grown(r.id);
+        return { id: r.id, via: "root", kids: [{ ...tree, via: "children" }], leaves: tree.leaves };
+      });
+      return { entries, rest: [], truncated, cut };
+    }
+    const declaresComponent = (m: string) => (index.out.get(m) ?? []).some((e) => e.kind === "declares" && s.nodes[e.to]?.kind === "component");
+    const files = Object.values(s.nodes)
+      .filter((n) => n.kind === "module" && !declaresComponent(n.id) && (index.out.get(n.id) ?? []).some((e) => e.kind === "renders" && s.nodes[e.to]?.kind === "component" && !isFiltered(s.nodes[e.to]!, filter)))
+      .map((n) => ({ id: n.id, imported: (index.in.get(n.id) ?? []).some((e) => e.kind === "imports") }))
+      .sort((a, b) => Number(a.imported) - Number(b.imported) || a.id.localeCompare(b.id));
+    if (!files.length) {
+      const all = roots.map((r) => grown(r.id));
+      return { entries: all, rest: [], truncated, cut };
+    }
+    entries = files.map((f) => grown(f.id));
+    const reached = new Set<string>();
+    const mark = (n: StackNode) => (reached.add(n.id), n.kids.forEach(mark));
+    entries.forEach(mark);
+    const rest = roots.filter((r) => !reached.has(r.id)).map((r) => grown(r.id));
+    return { entries, rest, truncated, cut };
+  });
+}
+
 export function renderStack(s: Snapshot, index: GraphIndex, rootId: string, filter: LibraryFilter): { tree: StackNode; truncated: boolean } {
   return cached(s, `stack|${rootId}`, filter, () => computeStack(s, index, rootId, filter));
 }
