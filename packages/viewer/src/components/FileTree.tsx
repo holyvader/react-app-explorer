@@ -6,6 +6,7 @@ import type { TreeNode } from "../graph/tree.ts";
 import { relationFilterOf, TREE_WIDTH, useExplorer } from "../store.ts";
 import { withContents } from "../graph/folder.ts";
 import { ChangesList } from "./ChangesList.tsx";
+import { followInView } from "./views/follow.ts";
 import { ElementTree } from "./picker/ElementTree.tsx";
 import { routesEntry, treeMenuEntries } from "./treeMenu.tsx";
 
@@ -76,6 +77,8 @@ export function FileTree() {
         st.select(undefined);
         st.inspect(id);
       }
+      // the render stack or the ledger as the main view: go there in it too
+      followInView(id);
     },
     [onDiagram],
   );

@@ -8,6 +8,8 @@ import { Canvas } from "./components/Canvas.tsx";
 import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
 import { SettingsSheet } from "./components/settings/SettingsSheet.tsx";
+import { LedgerView } from "./components/views/LedgerView.tsx";
+import { RenderStackView } from "./components/views/RenderStackView.tsx";
 import { ActivityBar } from "./components/ActivityBar.tsx";
 import { FileTree } from "./components/FileTree.tsx";
 import { LibrariesModal } from "./components/LibrariesModal.tsx";
@@ -32,6 +34,7 @@ let startupRefreshDone = false;
 export function App() {
   const snapshot = useExplorer((s) => s.snapshot);
   const visible = useExplorer((s) => s.visible);
+  const viewMode = useExplorer((s) => s.viewMode);
   const { setSnapshot, setSearchOpen } = useExplorer.getState();
   const [list, setList] = useState<SnapshotList>();
   const [loading, setLoading] = useState(false);
@@ -193,7 +196,10 @@ export function App() {
             ) : (
               <>
                 <Canvas />
-                {visible.length === 0 && (
+                {/* Settings → View: the render stack or the ledger over the diagram (which stays as it is) */}
+                {viewMode === "stack" && <RenderStackView />}
+                {viewMode === "ledger" && <LedgerView />}
+                {viewMode === "diagram" && visible.length === 0 && (
                   <Flex position="absolute" inset="0" align="center" justify="center" pointerEvents="none">
                     <Box pointerEvents="all">
                       <EmptyState

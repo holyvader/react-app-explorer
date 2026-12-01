@@ -28,17 +28,22 @@ import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
 import type { LayoutMode } from "../../graph/squareLayout.ts";
 import { EDITORS, type EditorKind } from "../../lib/editor.ts";
 import { readSetting, writeSetting } from "../../lib/settings.ts";
-import { useExplorer } from "../../store.ts";
+import { useExplorer, type ViewMode } from "../../store.ts";
 
 /** The sheet's width (px) until resized: docked beside the canvas, which narrows instead of being covered. */
 export const SETTINGS_WIDTH = 360;
 const WIDTH_KEY = "rae.settingsWidth";
 
+const VIEW_MODES = [
+  { value: "diagram", label: "Diagram", hint: "Elements on a canvas" },
+  { value: "stack", label: "Render stack", hint: "A route's render tree" },
+  { value: "ledger", label: "Ledger", hint: "Every element, in a table" },
+];
 const LAYOUT_MODES = [
   { value: "tree", label: "Tree" },
   { value: "square", label: "Squares" },
 ];
-const SECTIONS = ["Appearance", "Diagram", "Code health", "Editor", "This diagram"] as const;
+const SECTIONS = ["View", "Appearance", "Diagram", "Code health", "Editor", "This diagram"] as const;
 
 /**
  * One setting: where it's listed, what it's called, a quieter line under it, more words search
@@ -125,6 +130,7 @@ export function SettingsSheet({ onLibraries }: { onLibraries: () => void }) {
   const addWithFile = useExplorer((s) => s.addWithFile);
   const bigFile = useExplorer((s) => s.bigFile);
   const layoutMode = useExplorer((s) => s.layoutMode);
+  const viewMode = useExplorer((s) => s.viewMode);
   const hasDiagram = useExplorer((s) => s.visible.length > 0);
   const { setEditor, setShowAssets, setAnimateEdges, setConfirmAbove, setAddWithFile, setBigFile, setLayoutMode, clear, setSettingsOpen } = useExplorer.getState();
 
@@ -141,6 +147,14 @@ export function SettingsSheet({ onLibraries }: { onLibraries: () => void }) {
 
   const editorOptions = editors ? EDITORS.filter((e) => editors.includes(e.value)) : EDITORS;
   const settings: Setting[] = [
+    {
+      id: "view",
+      section: "View",
+      label: "Main view",
+      hint: VIEW_MODES.find((v) => v.value === viewMode)?.hint,
+      keywords: "render stack icicle ledger table index list diagram canvas mode",
+      control: <SegmentedControl label="Main view" value={viewMode} onValueChange={(v) => useExplorer.getState().setViewMode(v as ViewMode)} options={VIEW_MODES} />,
+    },
     {
       id: "theme",
       section: "Appearance",
