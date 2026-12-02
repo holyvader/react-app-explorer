@@ -340,7 +340,7 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
                 })
               }
               onKeyDown={(e) => onRowKey(e, i)}
-              title={n.path || n.name}
+              title={note && mode === "browse" ? `${n.path || n.name} — ${note}` : n.path || n.name}
             >
               <span
                 aria-hidden
@@ -375,7 +375,8 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
                 </span>
               )}
               {dirChanged && <span className="rae-tree__change" data-change="dir" title={n.kind === "file" ? "Unchanged file: elements in it changed" : "Changes inside"} />}
-              {note && <span className="rae-tree__note">{note}</span>}
+              {/* the picker says why a row can't be added; the file tree only greys it (the why in its tooltip) */}
+              {note && mode !== "browse" && <span className="rae-tree__note">{note}</span>}
               {gitFile && (
                 <span className="rae-tree__note" title={gitFile.from ? `renamed from ${gitFile.from}` : undefined}>
                   +{gitFile.additions} −{gitFile.deletions}

@@ -30,7 +30,7 @@ export function followInView(id: string) {
  */
 export function openLinked(id: string, opts: Parameters<ReturnType<typeof useExplorer.getState>["addNodes"]>[1] = {}) {
   const st = useExplorer.getState();
-  if (!isStackView(st.viewMode)) return st.addNodes([id], { select: id, focus: id, ...opts });
+  if (st.viewMode === "diagram") return st.addNodes([id], { select: id, focus: id, ...opts });
   showDetails(id);
   followInView(id);
 }

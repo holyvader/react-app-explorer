@@ -7,6 +7,7 @@ import { relationFilterOf, TREE_WIDTH, useExplorer } from "../store.ts";
 import { withContents } from "../graph/folder.ts";
 import { ChangesList } from "./ChangesList.tsx";
 import { followInView } from "./views/follow.ts";
+import { hasCallTree } from "../graph/callTree.ts";
 import { ElementTree } from "./picker/ElementTree.tsx";
 import { routesEntry, treeMenuEntries } from "./treeMenu.tsx";
 
@@ -63,6 +64,21 @@ export function FileTree() {
 
   // adding (picking rows, dragging them, the panel's routes) is the diagram's: not in the stack or tree
   const diagramView = useExplorer((s) => s.viewMode === "diagram");
+  // the call tree as the main view: what has no call tree to show is greyed out (still clickable: it says why)
+  const callsView = useExplorer((s) => s.viewMode === "calls");
+  const index = useExplorer((s) => s.index);
+  const noCalls = useMemo(() => {
+    if (!callsView || !snapshot || !index) return undefined;
+    const memo = new Map<TreeNode, boolean>();
+    const has = (n: TreeNode): boolean => {
+      const known = memo.get(n);
+      if (known !== undefined) return known;
+      const v = n.id ? hasCallTree(snapshot, index, n.id) || n.children.some(has) : n.kind === "folder" ? n.children.some(has) : false;
+      memo.set(n, v);
+      return v;
+    };
+    return (n: TreeNode) => (has(n) ? null : "No call tree: it calls nothing");
+  }, [callsView, snapshot, index]);
   const onDiagram = useMemo(() => new Set(graph.elements.map((e) => e.id)), [graph]);
   const drawn = useCallback((n: TreeNode) => onDiagram.has(n.id ?? n.key), [onDiagram]);
   // a row: its details (on the diagram, as the main view → selected and centred there; else shown in the details)
@@ -142,9 +158,9 @@ export function FileTree() {
             <EmptyState icon={<IconDiff />} title="Not comparing" description="Compare (in the toolbar) with a branch or a pull request: its changes show here." />
           </Flex>
         ) : showChanges ? (
-          <ChangesList onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} />
+          <ChangesList onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} />
         ) : (
-          <ElementTree mode="browse" onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inputRef={inputRef} placeholder="Filter files…" hideFilter={!filtering} />
+          <ElementTree mode="browse" onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} inputRef={inputRef} placeholder="Filter files…" hideFilter={!filtering} />
         )}
       </Flex>
       {diagramView && picked.size > 0 && (

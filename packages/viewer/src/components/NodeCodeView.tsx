@@ -27,7 +27,7 @@ function sourceOf(s: Snapshot): { sha: string; label: string } {
  * types — are links: a click opens that element's code here (components/codeNav.tsx: Back /
  * Forward, Show on diagram).
  */
-export function NodeCodeView({ node, snapshot }: { node: GraphNode; snapshot: Snapshot }) {
+export function NodeCodeView({ node, snapshot, line: at }: { node: GraphNode; snapshot: Snapshot; line?: number }) {
   const index = useExplorer((s) => s.index);
   // a file (or a declaration standing for its file) shows all of it; a declaration its own lines.
   // No switch: the file itself is a click away (the tree, the "in" chip).
@@ -84,7 +84,7 @@ export function NodeCodeView({ node, snapshot }: { node: GraphNode; snapshot: Sn
         {loaded?.text !== undefined && (
           <div className="rae-code-view" style={{ fontSize: textPx(12.5) }}>
             {lines.map((line, n) => (
-              <div className="rae-code-view__line" key={n}>
+              <div className="rae-code-view__line" key={n} data-at={start + n === at || undefined} ref={start + n === at ? (el) => el?.scrollIntoView({ block: "center" }) : undefined}>
                 <span className="rae-code-view__no" aria-hidden>
                   {start + n}
                 </span>

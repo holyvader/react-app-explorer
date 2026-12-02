@@ -15,6 +15,8 @@ export interface ChangesListProps {
   onPick?: (keys: string[], how: "toggle" | "range" | "clear") => void;
   /** Rows can be dragged onto the canvas (the diagram is the main view). */
   canAdd?: boolean;
+  /** Rows greyed out, with why (the call tree view: what has none). */
+  inactive?: (node: TreeNode) => string | null;
   /** A row right-clicked. */
   onRowMenu?: (node: TreeNode, at: { x: number; y: number }) => void;
 }
@@ -24,7 +26,7 @@ export interface ChangesListProps {
  * with its changed elements (and files git didn't change whose elements did), all open at first.
  * Rows open and add like the file tree's (the + puts one on the diagram).
  */
-export function ChangesList({ onActivate, drawn, selectedId, onRowMenu, picked, onPick, canAdd }: ChangesListProps) {
+export function ChangesList({ onActivate, drawn, selectedId, onRowMenu, picked, onPick, canAdd, inactive }: ChangesListProps) {
   const diff = useExplorer((s) => s.snapshot?.diff);
   const inputRef = useRef<HTMLInputElement>(null);
   if (!diff) return null;
@@ -52,7 +54,7 @@ export function ChangesList({ onActivate, drawn, selectedId, onRowMenu, picked, 
           </Button>
         )}
       </Flex>
-      <ElementTree mode="browse" changesOnly onActivate={onActivate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={picked} onPick={onPick} canAdd={canAdd} inputRef={inputRef} hideFilter emptyText="No changes under this folder." />
+      <ElementTree mode="browse" changesOnly onActivate={onActivate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={picked} onPick={onPick} canAdd={canAdd} inactive={inactive} inputRef={inputRef} hideFilter emptyText="No changes under this folder." />
     </>
   );
 }

@@ -1,0 +1,405 @@
+import { ActionIconButton, ContextMenu, type MenuEntry, SegmentedControl } from "@rae/design-system";
+import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconSelect } from "@rae/design-system/icons";
+import type { GraphNode } from "@rae/schema";
+import { type MouseEvent, useMemo, useState } from "react";
+import { type CallMode, type CallRow, callersOf, callTree } from "../../graph/callTree.ts";
+import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
+import { displayName } from "../../lib/displayName.ts";
+import { KIND_META } from "../../lib/kinds.tsx";
+import { usePersistentState } from "../../lib/settings.ts";
+import { useExplorer } from "../../store.ts";
+import { showDetails } from "./showDetails.ts";
+import { viewMenuEntries } from "./viewMenu.tsx";
+import "./views.css";
+
+/** What a call tree starts from: something that calls (not a type, a file, a library). */
+const STARTS = new Set(["component", "hook", "function", "serverAction"]);
+/** Levels open at first. */
+const OPEN_DEPTH = 3;
+
+interface Flat {
+  row: CallRow;
+  key: string;
+  depth: number;
+  branch: boolean;
+}
+
+/**
+ * The toolbar's View → Call tree: what the selected component, hook or function calls — hooks,
+ * functions, server actions — down to its API calls, where it stops (the API may be another repo,
+ * another language). "Boundaries only" keeps hooks, actions and what touches data (API calls, React
+ * Query queries, mutations, invalidations), the pure helpers between them folded into one row; "All
+ * calls" every call. An invalidation lists the queries it refreshes and who reads them. Below: who
+ * calls it. Selecting something outside the tree starts it there; a double-click on a row too.
+ */
+export function CallTreeView() {
+  const snapshot = useExplorer((s) => s.snapshot);
+  const index = useExplorer((s) => s.index);
+  const selectedId = useExplorer((s) => s.inspectedId ?? s.selectedId);
+  const diffOverlay = useExplorer((s) => s.diffOverlay);
+  const [mode, setMode] = usePersistentState<CallMode>("rae.callMode", "boundaries");
+  const [root, setRoot] = useState<string>();
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[] }>();
+
+  // a file: each of its declarations that calls something, a group under its name (in source order),
+  // its own module-level calls first; a callable: its tree; anything else (a type…): nothing to show
+  const tree = useMemo((): { rows: CallRow[]; truncated: boolean; decls?: number } | undefined => {
+    const n = snapshot && index && root ? snapshot.nodes[root] : undefined;
+    if (!n || !snapshot || !index) return undefined;
+    if (n.kind === "module") {
+      const decls = (index.out.get(n.id) ?? [])
+        .filter((e) => e.kind === "declares")
+        .map((e) => snapshot.nodes[e.to])
+        .filter((d): d is GraphNode => !!d && STARTS.has(d.kind))
+        .sort((a, b) => (a.loc?.line ?? 0) - (b.loc?.line ?? 0));
+      const rows: CallRow[] = [];
+      let truncated = false;
+      const own = callTree(snapshot, index, n.id, mode);
+      if (own.rows.length) rows.push({ kind: "el", id: n.id, via: "call", kids: own.rows });
+      for (const d of decls) {
+        const t = callTree(snapshot, index, d.id, mode);
+        truncated ||= t.truncated;
+        if (t.rows.length) rows.push({ kind: "el", id: d.id, via: "call", kids: t.rows, site: d.loc ? { from: d.id, line: d.loc.line } : undefined });
+      }
+      return { rows, truncated, decls: decls.length };
+    }
+    return STARTS.has(n.kind) ? callTree(snapshot, index, n.id, mode) : { rows: [], truncated: false };
+  }, [snapshot, index, root, mode]);
+  // every row (folded or not), in order
+  const all = useMemo(() => {
+    const out: Flat[] = [];
+    const walk = (rows: CallRow[], path: string, depth: number) =>
+      rows.forEach((row, i) => {
+        const key = `${path}${i}`;
+        const kids = row.kind === "el" || row.kind === "invalidates" ? row.kids : [];
+        out.push({ row, key, depth, branch: kids.length > 0 });
+        walk(kids, `${key}.`, depth + 1);
+      });
+    walk(tree?.rows ?? [], "", 0);
+    return out;
+  }, [tree]);
+  const inTree = useMemo(() => new Set(all.flatMap((f) => (f.row.kind === "el" || f.row.kind === "query" ? [f.row.id] : f.row.kind === "helpers" ? f.row.ids : []))), [all]);
+
+  // the selection starts the tree — unless it's already in it (a row clicked, Find): then it's only marked
+  const [seenSelection, setSeenSelection] = useState<string>();
+  if (selectedId !== seenSelection) {
+    setSeenSelection(selectedId);
+    const n = selectedId ? snapshot?.nodes[selectedId] : undefined;
+    // (anything the project scanned: a callable, a file — its declarations' trees — or a type, which has none)
+    if (n && selectedId !== root && !inTree.has(selectedId!)) setRoot(selectedId);
+  }
+
+  const [open, setOpen] = useState<{ of?: unknown; keys: ReadonlySet<string> }>({ keys: new Set() });
+  // (a file: its declarations' groups start closed — open the ones you want)
+  const openKeys = useMemo(() => (open.of === tree ? open.keys : new Set(tree?.decls !== undefined ? [] : all.filter((f) => f.branch && f.depth < OPEN_DEPTH).map((f) => f.key))), [open, tree, all]);
+  const setKeys = (keys: ReadonlySet<string>) => setOpen({ of: tree, keys });
+  const toggle = (key: string) => {
+    const next = new Set(openKeys);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    setKeys(next);
+  };
+  const rows = useMemo(() => {
+    const out: Flat[] = [];
+    let skipBelow = Infinity;
+    for (const f of all) {
+      if (f.depth > skipBelow) continue;
+      skipBelow = Infinity;
+      out.push(f);
+      if (f.branch && !openKeys.has(f.key)) skipBelow = f.depth;
+    }
+    return out;
+  }, [all, openKeys]);
+
+  if (!snapshot || !index) return null;
+  const rootNode = root ? snapshot.nodes[root] : undefined;
+  if (!rootNode)
+    return (
+      <div className="rae-view rae-view--empty">
+        <p>Select a component, hook or function — in the file tree, with Find (⌘F), or in another view — to see what it calls, down to its API calls.</p>
+      </div>
+    );
+
+  // nothing that calls: a type, a library, a route… says so (a file shows its declarations' trees)
+  const isFile = rootNode.kind === "module";
+  if (!isFile && !STARTS.has(rootNode.kind))
+    return (
+      <div className="rae-view rae-view--empty">
+        <p>
+          <b>{displayName(rootNode)}</b> is {rootNode.kind === "external" ? "a library" : `a ${KIND_META[rootNode.kind].label.toLowerCase()}`}: it calls nothing, so there's no call tree to show. Select a component, hook, function or file.
+        </p>
+      </div>
+    );
+
+  // who calls it; a component isn't called but rendered: who renders it
+  const called = callersOf(snapshot, index, rootNode.id);
+  const rendered = rootNode.kind === "component" ? [...new Set((index.in.get(rootNode.id) ?? []).filter((e) => e.kind === "renders" && snapshot.nodes[e.from] && snapshot.nodes[e.from]!.kind !== "module").map((e) => e.from))] : [];
+  const byRender = !called.length && rendered.length > 0;
+  // a renderer's line: where its JSX writes this component (its render tree)
+  const rendersAt = (from: string): number | undefined => {
+    let line: number | undefined;
+    const walk = (t: { targetId?: string; loc: { line: number }; children: unknown[] }[]) => {
+      for (const j of t) {
+        if (line) return;
+        if (j.targetId === rootNode.id) line = j.loc.line;
+        else walk(j.children as typeof t);
+      }
+    };
+    walk(snapshot.nodes[from]?.renderTree ?? []);
+    return line;
+  };
+  const callers = byRender ? rendered : called;
+  const label = (n: GraphNode | undefined, id: string) => {
+    if (!n) return id;
+    const name = displayName(n);
+    return n.kind === "component" ? `<${name} />` : n.kind === "hook" || n.kind === "function" || n.kind === "serverAction" ? `${name}()` : name;
+  };
+  const badgeOf = (n: GraphNode | undefined, via?: string) => {
+    if (!n) return { text: "?", tone: "fn" };
+    if (n.queries?.some((q) => q.kind === "mutation")) return { text: "MUTATION", tone: "data" };
+    if (n.queries?.some((q) => q.kind === "query")) return { text: "QUERY", tone: "data" };
+    if (n.kind === "hook" || via === "hook") return { text: "HOOK", tone: "hook" };
+    if (n.kind === "serverAction" || via === "action") return { text: "ACTION", tone: "api" };
+    if (n.kind === "component") return { text: "COMP", tone: "comp" };
+    if (n.kind === "module") return { text: "MODULE", tone: "fn" };
+    return { text: "FN", tone: "fn" };
+  };
+  const nameEl = (id: string) => {
+    const n = snapshot.nodes[id];
+    const change = diffOverlay ? changeOf(snapshot, id) : undefined;
+    return (
+      <>
+        <span className="rae-calls__name" data-change={change}>
+          {label(n, id)}
+        </span>
+        {change && (
+          <span className="rae-stack__change" data-change={change} title={`${CHANGE_WORD[change]} in this diff`}>
+            {CHANGE_LETTER[change]}
+          </span>
+        )}
+      </>
+    );
+  };
+  const rowMenu = (e: MouseEvent, id: string) => {
+    e.preventDefault();
+    setMenu({ at: { x: e.clientX, y: e.clientY }, entries: viewMenuEntries(id, [{ type: "item", value: "start", label: "Start the call tree here", onSelect: () => setRoot(id) }]) });
+  };
+  // where a call is: `:111`, a click opens that code at that line (in the caller's file)
+  const siteLink = (from: string | undefined, line: number | undefined) => {
+    const n = from ? snapshot.nodes[from] : undefined;
+    if (!n || !line) return null;
+    return (
+      <button
+        type="button"
+        className="rae-calls__line"
+        title={`${n.filePath}:${line} — open the code here`}
+        aria-label={`Open ${n.filePath} at line ${line}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          useExplorer.getState().showCode(n.id, line);
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        :{line}
+      </button>
+    );
+  };
+  const keyText = (key: string[]) => `[${key.map((k) => (k.startsWith("{") ? k : `'${k}'`)).join(", ")}]`;
+  const guides = (depth: number) => Array.from({ length: depth }, (_, i) => <span key={i} className="rae-rtree__guide" style={{ left: 16 + i * 18 }} aria-hidden />);
+  const branchable = (f: Flat) => f.branch;
+
+  return (
+    <div className="rae-view rae-calls" aria-label="Call tree">
+      <div className="rae-view__bar">
+        <div className="rae-rtree__tools">
+          <span className="rae-calls__title">
+            {nameEl(rootNode.id)}
+            <span className="rae-calls__what">{isFile ? `· ${tree?.rows.filter((r) => r.kind === "el" && r.id !== rootNode.id).length ?? 0} of ${tree?.decls ?? 0} declarations call something` : "calls"}</span>
+          </span>
+          <span className="rae-rtree__tools-gap" />
+          <SegmentedControl
+            label="Which calls"
+            value={mode}
+            onValueChange={(v) => setMode(v as CallMode)}
+            options={[
+              { value: "boundaries", label: "Boundaries only", title: "Hooks, actions and what touches data; the pure helpers between them folded" },
+              { value: "all", label: "All calls" },
+            ]}
+          />
+          <ActionIconButton label="Expand all" icon={<IconExpandAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set(all.filter(branchable).map((f) => f.key)))} />
+          <ActionIconButton label="Collapse all" icon={<IconCollapseAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set())} />
+        </div>
+      </div>
+
+      <div className="rae-view__scroll">
+        <div className="rae-rtree__list" role="tree" aria-label={`What ${displayName(rootNode)} calls`}>
+          {rows.length === 0 && (
+            <p className="rae-view__note rae-rtree__empty">
+              {isFile ? "Nothing in this file calls anything" : "It calls nothing"} of the project's or a library's{mode === "boundaries" ? " that touches data (switch to All calls for every call)" : ""}.
+            </p>
+          )}
+          {rows.map((f) => {
+            const { row } = f;
+            const isOpen = openKeys.has(f.key);
+            const chev = (
+              <span
+                className="rae-rtree__chev"
+                aria-hidden
+                onClick={(e) => {
+                  if (!f.branch) return;
+                  e.stopPropagation();
+                  toggle(f.key);
+                }}
+              >
+                {f.branch ? isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} /> : null}
+              </span>
+            );
+            const pad = { paddingLeft: 8 + f.depth * 18 };
+            if (row.kind === "api")
+              return (
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} title="A call to an API — another service, maybe another repo or language: the call tree stops here">
+                  {guides(f.depth)}
+                  {chev}
+                  <span className="rae-calls__badge" data-tone="http">
+                    {row.call.method}
+                  </span>
+                  <span className="rae-calls__path">{row.call.path}</span>
+                  <span className="rae-calls__dim">{row.call.via === "fetch" ? "fetch" : `${row.call.client ?? row.call.via}${row.call.via === "trpc" ? " · tRPC" : ""}`}</span>
+                  {siteLink(row.owner, row.call.line)}
+                </div>
+              );
+            if (row.kind === "context")
+              return (
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} title={`Reads the React context ${row.name}`}>
+                  {guides(f.depth)}
+                  {chev}
+                  <span className="rae-calls__badge" data-tone="ctx">
+                    CONTEXT
+                  </span>
+                  <span className="rae-calls__path">{row.name}</span>
+                  <span className="rae-calls__dim">{row.providers.length ? `provided by ${row.providers.map((p) => label(snapshot.nodes[p], p)).join(", ")}` : "no provider in the project (its default value)"}</span>
+                  {siteLink(row.owner, row.line)}
+                </div>
+              );
+            if (row.kind === "lib") {
+              const pkg = row.lib ? snapshot.nodes[row.lib] : undefined;
+              return (
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} title={`A library's ${row.via === "hook" ? "hook" : "function"}: not followed`}>
+                  {guides(f.depth)}
+                  {chev}
+                  <span className="rae-calls__badge" data-tone="lib">
+                    {row.via === "hook" ? "LIB HOOK" : "LIB"}
+                  </span>
+                  <span className="rae-calls__path">{row.name}()</span>
+                  <span className="rae-calls__dim">{pkg?.name ?? "a library"}</span>
+                  {siteLink(row.owner, row.line)}
+                </div>
+              );
+            }
+            if (row.kind === "helpers") {
+              const names = row.ids.map((id) => snapshot.nodes[id]?.name ?? id);
+              return (
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} title={`Pure helpers (no hooks, data or API): ${names.join(", ")}`}>
+                  {guides(f.depth)}
+                  {chev}
+                  <span className="rae-calls__helpers">
+                    +{names.length} helper{names.length > 1 ? "s" : ""} · {names.slice(0, 3).join(", ")}
+                    {names.length > 3 ? "…" : ""}
+                  </span>
+                </div>
+              );
+            }
+            if (row.kind === "invalidates")
+              return (
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} aria-expanded={f.branch ? isOpen : undefined} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} onDoubleClick={() => f.branch && toggle(f.key)}>
+                  {guides(f.depth)}
+                  {chev}
+                  <span className="rae-calls__badge" data-tone="data">
+                    INVALIDATES
+                  </span>
+                  <span className="rae-calls__path">{keyText(row.key)}</span>
+                  <span className="rae-calls__dim">{row.kids.length ? `refreshes ${row.kids.length} quer${row.kids.length > 1 ? "ies" : "y"}` : "no query of the project matches"}</span>
+                </div>
+              );
+            if (row.kind === "query")
+              return (
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={0} aria-current={row.id === selectedId || undefined} className="rae-rtree__row rae-calls__row" style={pad} onClick={() => showDetails(row.id)} onContextMenu={(e) => rowMenu(e, row.id)}>
+                  {guides(f.depth)}
+                  {chev}
+                  <span className="rae-calls__badge" data-tone="data">
+                    QUERY
+                  </span>
+                  {nameEl(row.id)}
+                  <span className="rae-calls__dim">
+                    {keyText(row.key)}
+                    {row.readers.length ? ` → read by ${row.readers.map((r) => label(snapshot.nodes[r], r)).join(", ")}` : ""}
+                  </span>
+                  {siteLink(row.id, row.line)}
+                </div>
+              );
+            const n = snapshot.nodes[row.id];
+            const badge = badgeOf(n, row.via);
+            const query = n?.queries?.find((q) => q.kind === "query" && q.key);
+            return (
+              <div
+                key={f.key}
+                role="treeitem"
+                aria-level={f.depth + 1}
+                aria-expanded={f.branch ? isOpen : undefined}
+                aria-current={row.id === selectedId || undefined}
+                tabIndex={0}
+                className="rae-rtree__row rae-calls__row"
+                data-change={diffOverlay ? changeOf(snapshot, row.id) : undefined}
+                style={pad}
+                title={`${n?.filePath ?? row.id} · double-click: start here`}
+                onClick={() => showDetails(row.id)}
+                onDoubleClick={() => setRoot(row.id)}
+                onContextMenu={(e) => rowMenu(e, row.id)}
+              >
+                {guides(f.depth)}
+                {chev}
+                <span className="rae-calls__badge" data-tone={badge.tone}>
+                  {badge.text}
+                </span>
+                {nameEl(row.id)}
+                {query?.key && <span className="rae-calls__dim">{keyText(query.key)}</span>}
+                <span className="rae-calls__dim">{n?.filePath.split("/").pop()}</span>
+                {siteLink(row.site?.from, row.site?.line)}
+              </div>
+            );
+          })}
+        </div>
+        {/* the other way: who calls it — what a change to it reaches (a file: its declarations each have theirs) */}
+        {!isFile && (
+        <div className="rae-calls__callers" aria-label={byRender ? "Rendered by" : "Called by"}>
+          <div className="rae-calls__callers-head">
+            {byRender ? "Rendered by" : "Called by"} <b>{label(rootNode, rootNode.id)}</b>
+            <span className="rae-calls__dim">{callers.length ? `${callers.length}` : "nothing of the project's"}</span>
+          </div>
+          {callers.map((c) => (
+            <div key={c} className="rae-calls__caller" onContextMenu={(e) => rowMenu(e, c)}>
+              <button type="button" className="rae-calls__caller-open" onClick={() => setRoot(c)} title="Start the call tree here">
+                <span className="rae-calls__badge" data-tone={badgeOf(snapshot.nodes[c]).tone}>
+                  {badgeOf(snapshot.nodes[c]).text}
+                </span>
+                {nameEl(c)}
+                <span className="rae-calls__dim">{snapshot.nodes[c]?.filePath.split("/").pop()}</span>
+              </button>
+              {siteLink(c, (index.in.get(rootNode.id) ?? []).find((e) => e.from === c && e.line)?.line ?? (byRender ? rendersAt(c) : undefined))}
+            </div>
+          ))}
+        </div>
+        )}
+      </div>
+
+      <div className="rae-stack__foot" role="toolbar" aria-label="Call tree">
+        <span className="rae-stack__hint">
+          <IconSelect size={13} aria-hidden />
+          Click: details · :line opens the call in the code · double-click: start here · API calls end the tree (the API may be another repo or language)
+          {tree?.truncated ? " · cut at 3000 rows" : ""}
+        </span>
+      </div>
+      <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu?.entries ?? []} />
+    </div>
+  );
+}

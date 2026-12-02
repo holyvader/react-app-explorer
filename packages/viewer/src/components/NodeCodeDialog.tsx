@@ -26,7 +26,7 @@ const TREE_WIDTH = 280;
  * so Back / Forward keep each step's tab. On the left, the project's tree (collapsible): a row with
  * code opens it here, as a step of the same history (`codeGo`).
  */
-export function NodeCodeDialog({ node, snapshot, diff }: { node: GraphNode; snapshot: Snapshot; diff: boolean }) {
+export function NodeCodeDialog({ node, snapshot, diff, line }: { node: GraphNode; snapshot: Snapshot; diff: boolean; line?: number }) {
   const change = changeOf(snapshot, node.id);
   const canDiff = !!change && hasCode(node);
   const tab = diff && canDiff ? "diff" : "code";
@@ -111,7 +111,7 @@ export function NodeCodeDialog({ node, snapshot, diff }: { node: GraphNode; snap
         {/* the code, and ⌘F's bar over its top-right corner (it doesn't scroll with it) */}
         <Box position="relative" flex="1" minW="0" minH="0" display="flex">
           <Flex ref={codeArea} direction="column" flex="1" minW="0" minH="0" overflowY="auto">
-            {tab === "diff" ? <NodeDiffView node={node} snapshot={snapshot} /> : <NodeCodeView node={node} snapshot={snapshot} />}
+            {tab === "diff" ? <NodeDiffView node={node} snapshot={snapshot} /> : <NodeCodeView node={node} snapshot={snapshot} line={line} />}
           </Flex>
           <CodeFind area={codeArea} />
         </Box>

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FOLDER_PREFIX } from "../../graph/drawn.ts";
 import { folderPath } from "../../graph/folder.ts";
-import { biggestRoot, pinnedTree, renderForest, renderStack, type StackNode, stackRoots, treeFileChanges } from "../../graph/renderStack.ts";
+import { pinnedTree, renderForest, type StackNode, treeFileChanges } from "../../graph/renderStack.ts";
 import { displayName } from "../../lib/displayName.ts";
 import { findRanges, isFindKey, paintRanges } from "../../lib/findText.ts";
 import { relationFilterOf, useExplorer } from "../../store.ts";
@@ -10,7 +10,7 @@ import { followInView } from "./follow.ts";
 import { showDetails } from "./showDetails.ts";
 
 /** Where each view writes an element's name: what's marked on the page. */
-const NAME_SCOPES = { diagram: ".react-flow__node .rae-name, .react-flow__node .rae-card__big", stack: ".rae-stack__name", tree: ".rae-rtree__name" } as const;
+const NAME_SCOPES = { diagram: ".react-flow__node .rae-name, .react-flow__node .rae-card__big", calls: ".rae-calls__name", tree: ".rae-rtree__name" } as const;
 /** The element a mark is in is the current one: the selected node, or the row / block marked as shown. */
 const CURRENT = '.react-flow__node.selected, [aria-current="true"]';
 /** Typing waits this long before going to the first match (moving a view at every key is a lot). */
@@ -34,8 +34,6 @@ export function ViewFind() {
   const snapshot = useExplorer((s) => s.snapshot);
   const index = useExplorer((s) => s.index);
   const graph = useExplorer((s) => s.graph);
-  // the stack's entry point (going to a match may change it: the list follows)
-  const root = useExplorer((s) => (s.viewMode === "stack" ? s.stackPlace.root : undefined));
   const entry = useExplorer((s) => s.treeEntry);
   const changedOnly = useExplorer((s) => s.treeChangedOnly);
   const tab = useExplorer((s) => s.treeTab);
@@ -78,12 +76,11 @@ export function ViewFind() {
       const pin = tab && pins.includes(tab) ? pinnedTree(snapshot, index, filter, tab) : undefined;
       (pin ? [pin] : only ? [only] : all).forEach(walk);
     } else {
-      const roots = stackRoots(snapshot, index, filter);
-      const id = roots.find((r) => r.id === root)?.id ?? biggestRoot(snapshot, index, roots, filter)?.id;
-      if (id) walk(renderStack(snapshot, index, id, filter).tree);
+      // the call tree: any component, hook or function of the project (picking one starts the tree there)
+      for (const n of Object.values(snapshot.nodes)) if (n.kind === "component" || n.kind === "hook" || n.kind === "function" || n.kind === "serverAction") out.add(n.id);
     }
     return { ids: [...out], tags };
-  }, [open, mode, snapshot, index, graph, root, entry, changedOnly, tab]);
+  }, [open, mode, snapshot, index, graph, entry, changedOnly, tab]);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -162,7 +159,7 @@ export function ViewFind() {
           at={at}
           onStep={step}
           onClose={() => setOpen(false)}
-          placeholder={mode === "diagram" ? "Find on the diagram" : mode === "stack" ? "Find in the render stack" : "Find in the render tree"}
+          placeholder={mode === "diagram" ? "Find on the diagram" : mode === "calls" ? "Find a component, hook or function" : "Find in the render tree"}
           inputRef={input}
         />
       )}

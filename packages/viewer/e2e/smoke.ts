@@ -237,51 +237,23 @@ const typed = await page.evaluate(() => (window as any).__rae.getState().snapsho
 if (!typed) fail("the typed snapshot should replace the structure-only one after the type pass");
 const root = await store<string>("s.snapshot.rootDir");
 if (!root.endsWith("react-app")) fail(`expected scanned react-app snapshot to be loaded, got "${root}"`);
-// The toolbar's View menu: the render stack (no routes here: root components), then back; kept.
+// The toolbar's View menu: the call tree (kept), then the render tree, then back.
 const pickView = async (name: string) => {
   await page.getByRole("button", { name: /^View: / }).click();
   await page.getByRole("menuitem", { name: new RegExp(`^${name}`) }).click();
 };
-await pickView("Render stack");
-if ((await page.evaluate(() => localStorage.getItem("rae.viewMode"))) !== '"stack"') fail("the view should be kept in localStorage");
-await page.locator(".rae-stack__block").first().waitFor();
-if ((await page.getByRole("radiogroup", { name: "Component" }).getByRole("radio").count()) === 0) fail("the render stack should offer root components without routes");
-// blocks are plain boxes in the diagram's card colours (the kind on the block)
-if ((await page.locator(".rae-stack__block[data-kind] > .rae-card").count()) === 0) fail("stack blocks should be drawn in the diagram's card colours");
-// a click on a block with something under it zooms into it; the breadcrumb goes back up
-const blocksAtTop = await page.locator(".rae-stack__block").count();
-const inner = page.locator(".rae-stack__block[title*='click: open it']").first();
-if ((await inner.count()) > 0) {
-  await inner.click();
-  await page.getByRole("navigation", { name: "Zoomed into" }).waitFor();
-  if (!(await store<string | undefined>("s.inspectedId ?? s.selectedId"))) fail("a block should show its element's details");
-  await page.locator(".rae-stack__crumb").first().click();
-  if ((await page.locator(".rae-stack__block").count()) !== blocksAtTop) fail("the breadcrumb should lead back to the whole stack");  // Back steps through the stack's places, not the selection: into the block again, then Back
-  await inner.click();
-  await page.getByRole("navigation", { name: "Zoomed into" }).waitFor();
-  const picked = await store<string | undefined>("s.inspectedId ?? s.selectedId");
-  await page.getByRole("toolbar", { name: "Render stack" }).getByRole("button", { name: /^Back/ }).click();
-  if ((await page.locator(".rae-stack__block").count()) !== blocksAtTop) fail("Back should return to the whole stack");
-  if ((await store<string | undefined>("s.inspectedId ?? s.selectedId")) !== picked) fail("Back in the stack shouldn't change the selection");
-  // the browser's own Forward / Back step the stack too (its places are history entries)
-  await page.evaluate(() => history.forward());
-  await page.getByRole("navigation", { name: "Zoomed into" }).waitFor();
-  await page.evaluate(() => history.back());
-  await page.getByRole("navigation", { name: "Zoomed into" }).waitFor({ state: "detached" });
-}
-// the bottom bar scales the stack
-const plotWidth = () => page.locator(".rae-stack__plot").evaluate((el) => (el as HTMLElement).offsetWidth);
-const before = await plotWidth();
-await page.getByRole("toolbar", { name: "Render stack" }).getByRole("button", { name: "Zoom in" }).click();
-if (!((await plotWidth()) > before * 1.2)) fail("Zoom in should widen the stack");
-if ((await page.getByLabel("Zoom", { exact: true }).textContent()) !== "125%") fail("the zoom should read 125%");
-await page.getByRole("toolbar", { name: "Render stack" }).getByRole("button", { name: "Fit the width" }).click();
-// a tree click marks its block
-const files = page.getByRole("tree", { name: "Files" });
-const srcDir = files.locator('[role=treeitem][data-id="dir:src"]');
-if ((await srcDir.getAttribute("aria-expanded")) !== "true") await srcDir.click();
-await files.locator('[role=treeitem][data-id^="src/App.tsx"]').first().click();
-await page.locator('.rae-stack__block[aria-current="true"]').first().waitFor();
+await pickView("Call tree");
+if ((await page.evaluate(() => localStorage.getItem("rae.viewMode"))) !== '"calls"') fail("the view should be kept in localStorage");
+// a component selected (here: from the store, as a tree click would) starts the call tree there; who calls it below
+await page.evaluate(() => {
+  const st = (window as any).__rae.getState();
+  const app = Object.values(st.snapshot.nodes).find((n: any) => n.kind === "component" && n.name === "App") as { id: string };
+  st.select(undefined);
+  st.inspect(app.id);
+});
+await page.getByRole("tree", { name: "What App calls" }).waitFor();
+if ((await page.locator(".rae-calls__callers").count()) !== 1) fail("the call tree should show who calls it");
+if ((await page.locator(".rae-calls__title .rae-calls__name").textContent()) !== "<App />") fail("the call tree should start from the selected component");
 // the render tree: the same entry points, as a tree; a row shows its details
 await pickView("Render tree");
 const rtree = page.getByRole("tree", { name: "Render tree" });

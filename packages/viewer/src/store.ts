@@ -77,9 +77,10 @@ export interface ScanState {
 export type DiffMode = "off" | "overlay" | "code";
 export type TreeView = "project" | "diff";
 /** What fills the middle: the diagram, or one entry point's render tree — as a stack (an icicle) or as a tree. */
-export type ViewMode = "diagram" | "stack" | "tree";
+export type ViewMode = "diagram" | "calls" | "tree";
 /** The views of an entry point's render tree: they share its places (Back / Forward, the details kept with each). */
-export const isStackView = (mode: ViewMode) => mode === "stack" || mode === "tree";
+/** The render tree: it keeps places (`stackPlace`: Back / Forward, tree-following), once shared with the render stack. */
+export const isStackView = (mode: ViewMode) => mode === "tree";
 /**
  * Where the render stack is: an entry point (none yet: the biggest one), the path of the block zoomed
  * into, and the element whose details were shown there (kept up to date while it's the place shown).
@@ -132,7 +133,7 @@ interface ExplorerState {
    * The code dialog's history (components/codeNav.tsx): each element looked at — its code, or its
    * diff — and which one is shown. Undefined: closed.
    */
-  codeView?: { stack: { id: string; diff: boolean }[]; at: number };
+  codeView?: { stack: { id: string; diff: boolean; line?: number }[]; at: number };
   /** A short message over the canvas (e.g. the editor couldn't be opened); clears itself. */
   notice?: string;
   /** The details sidebar's width (px), kept between visits. */
@@ -264,7 +265,8 @@ interface ExplorerState {
   codeTab: (diff: boolean) => void;
   showCodeDiff: (id: string | undefined) => void;
   /** Opens an element's code (a new history), or closes the code dialog. */
-  showCode: (id: string | undefined) => void;
+  /** `line`: marked and scrolled to (a call site, in the call tree). */
+  showCode: (id: string | undefined, line?: number) => void;
   /** From the code shown, to another element's: its diff when a diff is shown and it changed, else its code. */
   codeGo: (id: string) => void;
   /** Back (-1) or forward (+1) in the code dialog's history. */
@@ -410,7 +412,8 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     treeWidth: readSetting(KEYS.treeWidth, TREE_WIDTH),
     treeView: "project",
     // a view no longer offered (the ledger, 0.1.38) reads as the diagram
-    viewMode: ((m) => (m === "stack" || m === "tree" ? m : "diagram"))(readSetting<string>(KEYS.viewMode, "diagram")),
+    // the render stack (until 0.1.41) became the call tree; a view no longer offered reads as the diagram
+    viewMode: ((m) => (m === "calls" || m === "stack" ? "calls" : m === "tree" ? "tree" : "diagram"))(readSetting<string>(KEYS.viewMode, "diagram")),
     stackPlace: { path: [] },
     treeEntry: undefined,
     setTreeEntry: (id) => set({ treeEntry: id }),
@@ -839,7 +842,7 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     },
 
     showCodeDiff: (id) => set({ codeView: id ? { stack: [{ id, diff: true }], at: 0 } : undefined }),
-    showCode: (id) => set({ codeView: id ? { stack: [{ id, diff: false }], at: 0 } : undefined }),
+    showCode: (id, line) => set({ codeView: id ? { stack: [{ id, diff: false, line }], at: 0 } : undefined }),
     codeTab: (diff) => {
       const { codeView } = get();
       if (!codeView || codeView.stack[codeView.at]!.diff === diff) return;

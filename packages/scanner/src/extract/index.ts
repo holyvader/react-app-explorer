@@ -1,4 +1,4 @@
-import type { ImportType, ParamDef, PropDef, TypeParam, Navigation, MiddlewareMatcher } from "@rae/schema";
+import type { ApiCall, ImportType, ParamDef, PropDef, QueryUse, TypeParam, Navigation, MiddlewareMatcher } from "@rae/schema";
 import { parseSync } from "oxc-parser";
 import { JsxAnalyzer } from "./jsx.ts";
 import type {
@@ -240,6 +240,106 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
   };
 
   /**
+   * Where code talks to an API, and its React Query data: `fetch(url, { method })`; a typed RPC
+   * client's chain (`api.changes[':change'].$put(…)`, Hono: the segments are the path); an HTTP
+   * client's method (`axios.get('/x')`, `api.post(\`/x/${id}\`)` — a client by its name, a string
+   * path); a tRPC procedure (`trpc.user.byId.useQuery()`). The API itself is never followed: it
+   * may be another repo, another language. And `queryOptions` / `useQuery` / `useMutation` (their
+   * keys), `invalidateQueries` / `refetchQueries` / `resetQueries` (theirs).
+   */
+  const dataCallsIn = (root: N) => {
+    const apiCalls: ApiCall[] = [];
+    const queries: QueryUse[] = [];
+    const invalidates: string[][] = [];
+    const lineOf = (n: N) => src.loc(n.start).line;
+    // a URL / path as written; template parts `[…]`; anything computed: `[…]`
+    const urlOf = (e: N): string | undefined => {
+      const x = unwrap(e);
+      if (x?.type === "Literal" && typeof x.value === "string") return x.value.replace(/[?#].*$/, "");
+      if (x?.type === "TemplateLiteral") return x.quasis.map((q: N) => q.value?.cooked ?? "").join("[…]").replace(/[?#].*$/, "");
+      if (x?.type === "BinaryExpression" && x.operator === "+") return `${urlOf(x.left) ?? "[…]"}${urlOf(x.right) ?? "[…]"}`;
+      return undefined;
+    };
+    const looksLikePath = (p: string | undefined) => !!p && (p.startsWith("/") || /^https?:\/\//.test(p) || p.startsWith("[…]/"));
+    // the member chain under a call's callee: root identifier and the segments after it
+    const chainOf = (e: N): { root?: string; segs: string[] } => {
+      const segs: string[] = [];
+      let cur = unwrap(e);
+      while (cur?.type === "MemberExpression") {
+        const p = unwrap(cur.property);
+        if (!cur.computed && p?.type === "Identifier") segs.unshift(p.name);
+        else if (p?.type === "Literal" && typeof p.value === "string") segs.unshift(p.value);
+        else segs.unshift("[…]");
+        cur = unwrap(cur.object);
+      }
+      return { root: cur?.type === "Identifier" ? cur.name : undefined, segs };
+    };
+    const keyOf = (e: N): string[] | undefined => {
+      const x = unwrap(e);
+      if (x?.type !== "ArrayExpression") return undefined;
+      return x.elements.map((el: N) => {
+        const v = unwrap(el);
+        if (v?.type === "Literal" && (typeof v.value === "string" || typeof v.value === "number")) return String(v.value);
+        return `{${src.slice(v, 40)}}`;
+      });
+    };
+    const prop = (obj: N, name: string) => (unwrap(obj)?.type === "ObjectExpression" ? unwrap(obj).properties.find((p: N) => p.type === "Property" && memberName(p.key) === name)?.value : undefined);
+    const HTTP = /^(get|post|put|patch|delete|head|options)$/i;
+    const CLIENT = /^(axios|ky|api|client|http|request|fetcher|\w*(Api|Client|Http|Service))$/;
+    const QUERY = /^(queryOptions|infiniteQueryOptions|useQuery|useSuspenseQuery|useInfiniteQuery|useSuspenseInfiniteQuery|useQueries|prefetchQuery|fetchQuery|ensureQueryData)$/;
+    const MUTATION = /^(useMutation|mutationOptions)$/;
+    const INVALIDATE = /^(invalidateQueries|refetchQueries|resetQueries|removeQueries)$/;
+    walk(root, (n) => {
+      if (n.type !== "CallExpression") return;
+      const callee = unwrap(n.callee);
+      const name = callee?.type === "MemberExpression" ? memberName(callee.property) : callee?.name;
+      const arg = n.arguments?.[0];
+      if (!name) return;
+      // fetch(url, { method })
+      if (callee?.type === "Identifier" && name === "fetch") {
+        const method = urlOf(prop(n.arguments?.[1], "method"))?.toUpperCase() ?? "GET";
+        apiCalls.push({ via: "fetch", method, path: urlOf(arg) ?? "[…]", line: lineOf(n) });
+        return;
+      }
+      if (callee?.type === "MemberExpression") {
+        const { root: client, segs } = chainOf(callee.object);
+        // a typed RPC client (Hono): api.users[':id'].$get(…)
+        if (/^\$(get|post|put|patch|delete)$/.test(name) && client) {
+          const path = "/" + segs.filter((s) => s !== "index").join("/");
+          apiCalls.push({ via: "rpc", method: name.slice(1).toUpperCase(), path, client, line: lineOf(n) });
+          return;
+        }
+        // tRPC: trpc.user.byId.useQuery() / .query() / .mutate()
+        if (client && /^(trpc|api)$/.test(client) && segs.length && /^(useQuery|useSuspenseQuery|useInfiniteQuery|useMutation|query|mutate|mutateAsync|fetch|prefetch)$/.test(name) && !segs.some((s) => s.startsWith("$"))) {
+          if (client === "trpc" || segs.length >= 2) {
+            apiCalls.push({ via: "trpc", method: /mutat/i.test(name) ? "MUTATION" : "QUERY", path: segs.join("."), client, line: lineOf(n) });
+            return;
+          }
+        }
+        // an HTTP client: axios.get('/x'), api.post(`/x/${id}`)
+        if (HTTP.test(name) && client && !segs.length && CLIENT.test(client)) {
+          const path = urlOf(arg);
+          if (looksLikePath(path)) {
+            apiCalls.push({ via: "http", method: name.toUpperCase(), path: path!, client, line: lineOf(n) });
+            return;
+          }
+        }
+      }
+      // React Query
+      if (QUERY.test(name)) {
+        const key = keyOf(prop(arg, "queryKey"));
+        if (key) queries.push({ kind: "query", key, line: lineOf(n) });
+      } else if (MUTATION.test(name)) {
+        queries.push({ kind: "mutation", key: keyOf(prop(arg, "mutationKey")), line: lineOf(n) });
+      } else if (INVALIDATE.test(name)) {
+        const key = keyOf(prop(arg, "queryKey")) ?? keyOf(arg);
+        if (key) invalidates.push(key);
+      }
+    });
+    return { apiCalls, queries, invalidates };
+  };
+
+  /**
    * `export const config = { matcher: "/a/:path*" | ["/a", { source, has, missing }] }` → the
    * matchers as written. String literals only: anything computed is left out.
    */
@@ -458,6 +558,13 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
       case "VariableDeclaration":
         for (const d of decl.declarations) {
           if (d.id?.type !== "Identifier" || !d.init) continue;
+          // made by a call (`const route = getRouteApi('/x')`, curried `createFileRoute('/x')({…})`): by which function
+          {
+            let call = unwrap(d.init);
+            while (call?.type === "CallExpression" && unwrap(call.callee)?.type === "CallExpression") call = unwrap(call.callee);
+            const callee = call?.type === "CallExpression" ? unwrap(call.callee) : undefined;
+            if (callee?.type === "Identifier") (out.madeBy ??= {})[d.id.name] = callee.name;
+          }
           // TanStack Router: the file's route (not a declaration of its own)
           if (d.id.name === "Route") {
             const route = fileRouteOf(unwrap(d.init));
@@ -674,6 +781,10 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
     collectBody(body, decl);
     const navs = navigationsIn(body);
     if (navs.length) decl.navigations = navs;
+    const data = dataCallsIn(body);
+    if (data.apiCalls.length) decl.apiCalls = data.apiCalls;
+    if (data.queries.length) decl.queries = data.queries;
+    if (data.invalidates.length) decl.invalidatesQueries = data.invalidates;
     const dyn = dynamicApisIn(body);
     const cache = cacheCallsIn(body);
     if (cache.life) decl.cacheLife = cache.life;
@@ -797,7 +908,7 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
         const callee = unwrap(n.callee);
         if (callee?.type === "Identifier" && !seenCalls.has(`${callee.name}.`)) {
           seenCalls.add(`${callee.name}.`);
-          decl.calls.push({ local: callee.name });
+          decl.calls.push({ local: callee.name, line: src.loc(n.start).line });
         }
       } else if (n.type === "CallExpression") {
         const callee = unwrap(n.callee);
@@ -816,21 +927,21 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
           const key = `${local}.${member ?? ""}`;
           if (!seenCalls.has(key)) {
             seenCalls.add(key);
-            decl.calls.push({ local, member });
+            decl.calls.push({ local, member, line: src.loc(n.start).line });
           }
         }
       } else if (n.type === "Identifier" && !seenCalls.has(`${n.name}.`)) {
         // a function passed or stored as a value: items.map(format), useReducer(reducer), [a, b], { onDone: done }
         if (isValueUse(n, anc.at(-1))) {
           seenCalls.add(`${n.name}.`);
-          decl.calls.push({ local: n.name });
+          decl.calls.push({ local: n.name, line: src.loc(n.start).line });
         }
       } else if (n.type === "JSXAttribute" && n.value?.type === "JSXExpressionContainer") {
         // <form action={addTodo}> / onClick={handler} — direct references count as calls.
         const e = unwrap(n.value.expression);
         if (e?.type === "Identifier" && !seenCalls.has(`${e.name}.`)) {
           seenCalls.add(`${e.name}.`);
-          decl.calls.push({ local: e.name });
+          decl.calls.push({ local: e.name, line: src.loc(e.start).line });
         }
       }
     });

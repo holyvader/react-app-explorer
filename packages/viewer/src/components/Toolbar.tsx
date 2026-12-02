@@ -9,7 +9,7 @@ import {
   IconUndo,
   IconViewDiagram,
   IconViewOptions,
-  IconViewStack,
+  IconInvokes,
   IconRenderTree,
 } from "@rae/design-system/icons";
 import { useState } from "react";
@@ -124,8 +124,8 @@ function SettingsButton() {
 
 const VIEWS: { value: ViewMode; label: string; hint: string; icon: React.ReactNode }[] = [
   { value: "diagram", label: "Diagram", hint: "Elements on a canvas", icon: <IconViewDiagram size={15} /> },
-  { value: "stack", label: "Render stack", hint: "A route's render tree, as a stack", icon: <IconViewStack size={15} /> },
-  { value: "tree", label: "Render tree", hint: "A route's render tree, as a tree", icon: <IconRenderTree size={15} /> },
+  { value: "tree", label: "Render tree", hint: "What the app renders, from its entry points", icon: <IconRenderTree size={15} /> },
+  { value: "calls", label: "Call tree", hint: "What an element calls — hooks, functions, data — down to its API calls", icon: <IconInvokes size={15} /> },
 ];
 
 /**

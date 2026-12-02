@@ -1,4 +1,4 @@
-import type { Condition, ImportType, JsxProp, Loc, ParamDef, PropDef, TypeParam, Navigation, MiddlewareMatcher } from "@rae/schema";
+import type { Condition, ImportType, JsxProp, Loc, ParamDef, PropDef, TypeParam, Navigation, MiddlewareMatcher, ApiCall, QueryUse } from "@rae/schema";
 
 /** Result of resolving an import specifier. */
 export type Resolved =
@@ -73,6 +73,8 @@ export interface RawRef {
   local: string;
   member?: string;
   conditions?: Condition[];
+  /** Calls: the line of the first call (where the call tree points). */
+  line?: number;
 }
 
 export type DeclKind = "component" | "hook" | "serverAction" | "function" | "type";
@@ -119,6 +121,10 @@ export interface DeclExtract {
   /** Segment config `export const instant = false` lives on the file; see FileExtract.segmentConfig. */
   /** Where it navigates or sends requests (in-app paths only), as written. */
   navigations?: { via: Navigation["via"]; href: string }[];
+  /** API calls, React Query queries / mutations, invalidated keys (see schema ApiCall, QueryUse). */
+  apiCalls?: ApiCall[];
+  queries?: QueryUse[];
+  invalidatesQueries?: string[][];
 }
 
 export interface FileExtract {
@@ -158,6 +164,8 @@ export interface FileExtract {
   };
   /** local alias → decl local (e.g. `const Memo = memo(Stats)`). */
   aliases: Record<string, string>;
+  /** Module-level constants a call makes, by the function called (`route` ← `getRouteApi`, `Route` ← `createFileRoute`): a hook on them (`route.useParams()`) is that function's library's. */
+  madeBy?: Record<string, string>;
   errors: string[];
   /** Key of the inputs used for type info (own stamp + direct deps); set by the types pass. */
   typesKey?: string;

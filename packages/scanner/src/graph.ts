@@ -79,6 +79,9 @@ export function buildGraph(files: Map<string, FileExtract>, info: ProjectInfo) {
         dynamicApis: d.dynamicApis,
         cache: d.kind === "type" ? undefined : cacheInfoOf(d.directives, f.directives, d.cacheLife, d.cacheTags),
         invalidates: d.invalidates,
+        apiCalls: d.apiCalls,
+        queries: d.queries,
+        invalidatesQueries: d.invalidatesQueries,
       };
     }
   }
@@ -288,7 +291,10 @@ export function buildGraph(files: Map<string, FileExtract>, info: ProjectInfo) {
       // hooks
       const hooksUsed: HookUsage[] = [];
       for (const h of d.hooks) {
-        const t = resolveRef(f, h.local, h.member);
+        // a hook on a constant a library's function made (`route.useParams()`, route = getRouteApi(…)): that library's
+        const made = !h.member ? undefined : f.madeBy?.[h.local];
+        const maker = made ? resolveRef(f, made) : undefined;
+        const t = resolveRef(f, h.local, h.member) ?? (maker && nodes[maker.id]?.kind === "external" ? maker : undefined);
         hooksUsed.push({
           hook: h.hook,
           targetId: t?.id,
@@ -297,19 +303,28 @@ export function buildGraph(files: Map<string, FileExtract>, info: ProjectInfo) {
           returnType: h.returnType,
           loc: h.loc,
         });
-        if (t) addEdge({ from: did, to: t.id, kind: "usesHook", specifiers: [h.member ?? t.importedName ?? h.local] });
+        if (t) addEdge({ from: did, to: t.id, kind: "usesHook", specifiers: [h.member ?? t.importedName ?? h.local], line: h.loc?.line });
       }
       if (hooksUsed.length) node.hooksUsed = hooksUsed;
 
-      // invokes (only scanned decls; calls into libraries are visible via module imports)
+      // invokes (only scanned decls; calls into libraries are visible via module imports — and listed
+      // on the node, for the call tree: `libraryCalls`)
+      const libraryCalls: NonNullable<GraphNode["libraryCalls"]> = [];
       for (const c of d.calls) {
         const t = resolveRef(f, c.local, c.member);
         const target = t && nodes[t.id];
-        if (!target || target.kind === "external" || (target.kind === "module" && !usesExportOf(t, target, mid))) continue;
+        if (t && target?.kind === "external") {
+          const name = t.importedName ?? (c.member ? `${c.local}.${c.member}` : c.local);
+          if (!libraryCalls.some((l) => l.name === name && l.lib === target.id)) libraryCalls.push({ name, lib: target.id, line: c.line });
+          continue;
+        }
+        if (!target || (target.kind === "module" && !usesExportOf(t, target, mid))) continue;
         // a component called (a helper returning JSX: `{markIconOf(x)}`) or passed as a value renders it
         const kind: EdgeKind = target.kind === "component" ? "renders" : target.kind === "serverAction" ? "invokesAction" : "invokes";
-        addEdge({ from: did, to: target.id, kind });
+        addEdge({ from: did, to: target.id, kind, line: kind === "renders" ? undefined : c.line });
       }
+
+      if (libraryCalls.length) node.libraryCalls = libraryCalls;
 
       // renders
       for (const r of d.renders) {

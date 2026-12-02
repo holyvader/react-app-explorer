@@ -23,6 +23,8 @@
 /* The code view (NodeCodeView, the code dialog's Code tab): line numbers, then the line; names that lead somewhere are buttons. */
 .rae-code-view { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--chakra-colors-border); border-radius: 8px; background: var(--chakra-colors-syntax-bg); padding: 10px 0; line-height: 1.6; font-family: var(--chakra-fonts-mono); }
 .rae-code-view__line { display: grid; grid-template-columns: 4.5em 1fr; min-width: 0; }
+/* the line asked for (a call site from the call tree): marked */
+.rae-code-view__line[data-at] { background: var(--chakra-colors-selection-row-bg); box-shadow: inset 3px 0 0 var(--sel, var(--chakra-colors-accent-solid)); }
 .rae-code-view__line:hover { background: var(--chakra-colors-bg-muted); }
 .rae-code-view__no { text-align: right; padding-right: 14px; color: var(--chakra-colors-fg-subtle); user-select: none; font-variant-numeric: tabular-nums; }
 .rae-code-view .rae-code { white-space: pre-wrap; overflow-wrap: anywhere; padding-right: 14px; }

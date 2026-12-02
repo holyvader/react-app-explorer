@@ -438,7 +438,7 @@ export function Canvas() {
         {!drag.dragging && !menu && !codeNode && (
           <NodeTooltip tip={tip && placed.some((p) => p.element.id === tip.id) ? tip : null} snapshot={snapshot} index={index} {...tooltip.tooltipProps} />
         )}
-        {codeNode && codeEntry && snapshot && <NodeCodeDialog node={codeNode} snapshot={snapshot} diff={codeEntry.diff} />}
+        {codeNode && codeEntry && snapshot && <NodeCodeDialog node={codeNode} snapshot={snapshot} diff={codeEntry.diff} line={codeEntry.line} />}
         {marquee.box && <div className="rae-marquee" style={marquee.box} />}
         {CANVAS_ADD && <ExplorationPicker />}
         <ReviewPopover />

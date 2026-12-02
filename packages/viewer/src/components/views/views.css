@@ -215,3 +215,35 @@ html[data-palette="tinted"] .rae-stack .rae-stack__sliver { background-color: va
 .rae-stack__block > .rae-card[data-change="changed"] .rae-stack__name, .rae-stack__block > .rae-card[data-change="changed"] .rae-stack__name .rae-jsx { color: var(--chakra-colors-diff-changed-fg); }
 .rae-stack__block > .rae-card[data-change="removed"] .rae-stack__name .rae-jsx { color: var(--chakra-colors-diff-removed-fg); }
 .rae-rtree > .rae-view__bar { padding: 6px 12px 6px 16px; }
+
+/* the call tree (CallTreeView): a row per call, a kind badge, API calls as leaves; who calls it below */
+.rae-calls__title { display: inline-flex; align-items: center; gap: 8px; }
+.rae-calls__title .rae-calls__name { font-size: calc(14px * var(--rae-text-scale, 1)); }
+.rae-calls__what { font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--fg-subtle); }
+.rae-calls__name { font: 600 calc(13px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); color: var(--fg); white-space: nowrap; }
+.rae-calls__name[data-change="added"] { color: var(--chakra-colors-diff-added-fg); }
+.rae-calls__name[data-change="changed"] { color: var(--chakra-colors-diff-changed-fg); }
+.rae-calls__name[data-change="removed"] { color: var(--chakra-colors-diff-removed-fg); text-decoration: line-through; }
+.rae-calls__row { gap: 7px; }
+.rae-calls__badge { flex-shrink: 0; display: inline-grid; place-items: center; height: 17px; padding: 0 6px; border-radius: 4px; font: 700 calc(9.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); letter-spacing: .03em; color: var(--fg-muted); background: var(--chakra-colors-bg-emphasized); }
+.rae-calls__badge[data-tone="hook"] { color: var(--chakra-colors-kind-hook-fg); background: var(--chakra-colors-kind-hook-subtle); }
+.rae-calls__badge[data-tone="comp"] { color: var(--chakra-colors-kind-component-fg); background: var(--chakra-colors-kind-component-subtle); }
+.rae-calls__badge[data-tone="fn"] { color: var(--chakra-colors-kind-function-fg); background: var(--chakra-colors-kind-function-subtle); }
+.rae-calls__badge[data-tone="data"] { color: var(--chakra-colors-kind-type-fg); background: var(--chakra-colors-kind-type-subtle); }
+.rae-calls__badge[data-tone="api"] { color: var(--chakra-colors-kind-server-action-fg); background: var(--chakra-colors-kind-server-action-subtle); }
+.rae-calls__badge[data-tone="ctx"] { color: var(--chakra-colors-boundary-shared-fg); background: var(--chakra-colors-boundary-shared-subtle); }
+.rae-calls__badge[data-tone="lib"] { color: var(--chakra-colors-kind-external-fg); background: var(--chakra-colors-kind-external-subtle); }
+.rae-calls__badge[data-tone="http"] { color: var(--chakra-colors-diff-added-fg); background: var(--chakra-colors-diff-added-subtle); }
+.rae-calls__path { font: 600 calc(12.5px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); color: var(--fg); white-space: nowrap; }
+.rae-calls__dim { font: calc(11.5px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); color: var(--fg-subtle); white-space: nowrap; }
+.rae-calls__line { all: unset; margin-left: auto; padding: 1px 6px; border-radius: 4px; cursor: pointer; font: 500 calc(11px * var(--rae-text-scale, 1))/1.4 var(--chakra-fonts-mono); color: var(--fg-subtle); }
+.rae-calls__line:hover { color: var(--fg); background: var(--chakra-colors-bg-emphasized); text-decoration: underline; }
+.rae-calls__line:focus-visible { outline: 1.5px solid var(--sel); }
+.rae-calls__helpers { font: 500 calc(11.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--fg-muted); border: 1px dashed var(--chakra-colors-border); border-radius: 10px; padding: 3px 9px; white-space: nowrap; }
+.rae-calls__callers { margin: 10px 8px 16px; padding-top: 10px; border-top: 1px solid var(--chakra-colors-border); display: flex; flex-direction: column; gap: 2px; }
+.rae-calls__callers-head { display: flex; align-items: baseline; gap: 8px; padding: 0 8px 6px; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--fg-muted); }
+.rae-calls__callers-head b { font-family: var(--chakra-fonts-mono); color: var(--fg); }
+.rae-calls__caller { display: flex; align-items: center; gap: 7px; min-height: 28px; padding: 0 8px; border-radius: 4px; }
+.rae-calls__caller:hover { background: var(--chakra-colors-bg-subtle); }
+.rae-calls__caller-open { all: unset; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; min-width: 0; }
+.rae-calls__caller-open:focus-visible { outline: 1.5px solid var(--sel); }

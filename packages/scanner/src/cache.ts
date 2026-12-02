@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { FileExtract } from "./extract/types.ts";
 
 /** Bump when extract output changes shape/semantics to invalidate caches. */
-export const EXTRACT_VERSION = 23; // 23: TanStack file routes (fileRoute). 22: a factory component's wrapped component as its render tree's element. 21: factory components through Object.assign(call(…)) and a JSX-rendering function argument. 20: files' line count. 19: object constants, factory components, cache(), JSX in helpers, values as uses, module-level callbacks. 18: hashes ignore whitespace. 17: return statements' hash. 16: 16: annotations as written (props / params / return). 15: 15: types printed without truncation. 14: 14: declarations' endLine + source hash (diffs). 13: 13: "use cache", cacheLife / cacheTag, revalidateTag / updateTag, plain fetch()
+export const EXTRACT_VERSION = 26; // 26: module-level constants made by a call (madeBy). 25: a call's line. 24: API calls, React Query queries / mutations / invalidations. 23: TanStack file routes (fileRoute). 22: a factory component's wrapped component as its render tree's element. 21: factory components through Object.assign(call(…)) and a JSX-rendering function argument. 20: files' line count. 19: object constants, factory components, cache(), JSX in helpers, values as uses, module-level callbacks. 18: hashes ignore whitespace. 17: return statements' hash. 16: 16: annotations as written (props / params / return). 15: 15: types printed without truncation. 14: 14: declarations' endLine + source hash (diffs). 13: 13: "use cache", cacheLife / cacheTag, revalidateTag / updateTag, plain fetch()
 
 export function cachePath(rootDir: string) {
   return join(rootDir, ".explorer", "cache", `extract-v${EXTRACT_VERSION}.json`);

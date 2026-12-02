@@ -92,6 +92,30 @@ export interface Navigation {
   route?: NodeId;
 }
 
+/**
+ * A call to an API — another service, maybe in another repo or language: where the call graph ends
+ * (nothing behind it is followed). `fetch(url, { method })`; a typed RPC client's chain
+ * (`api.users[':id'].$get(…)`, Hono); an HTTP client's method (`axios.get('/users')`, `api.post(…)`);
+ * a tRPC procedure (`trpc.user.byId.useQuery()`).
+ */
+export interface ApiCall {
+  via: "fetch" | "rpc" | "http" | "trpc";
+  /** GET / POST / … ; tRPC: QUERY / MUTATION. */
+  method: string;
+  /** As written: `/changes/:change/design-docs/:id`, `https://api.x.com/users/[…]` (`[…]`: a computed part), tRPC `user.byId`. */
+  path: string;
+  /** The client it goes through (`api`, `axios`, `trpc`); none for fetch. */
+  client?: string;
+  line: number;
+}
+
+/** A React Query query or mutation it defines (`queryOptions`, `useQuery`, `useMutation`…), by its key: literal parts as written, the rest `{expr}`. */
+export interface QueryUse {
+  kind: "query" | "mutation";
+  key?: string[];
+  line: number;
+}
+
 export type ModuleType = "server" | "client" | "shared";
 
 export type NextRole =
@@ -209,6 +233,14 @@ export interface GraphNode {
   cache?: CacheInfo;
   /** `revalidateTag` / `updateTag` calls: the cache tags it invalidates. */
   invalidates?: { via: "revalidateTag" | "updateTag"; tag: string }[];
+  /** Calls to libraries' functions (`queryOptions(…)`, `clsx(…)`, `zod.object(…)`): name, package, line. Libraries' hooks are in `hooksUsed`. */
+  libraryCalls?: { name: string; lib: NodeId; line?: number }[];
+  /** Calls to an API it makes itself (not through what it calls): the call graph's leaves. */
+  apiCalls?: ApiCall[];
+  /** React Query queries / mutations it defines. */
+  queries?: QueryUse[];
+  /** React Query keys it invalidates / refetches / resets (a key matches every query it prefixes). */
+  invalidatesQueries?: string[][];
   /** Middleware modules: their `config.matcher` (none → it runs on every route). */
   middleware?: { matchers: MiddlewareMatcher[] };
   /** Route nodes (`kind: "route"`). */
@@ -307,6 +339,8 @@ export interface Edge {
   /** Navigation edges: the target as written, and how (`link`, `push`, `redirect`…). */
   href?: string;
   via?: Navigation["via"];
+  /** Calls (`invokes`, `invokesAction`, `usesHook`): the line in the caller's file of its first call. */
+  line?: number;
 }
 
 export interface ScanStats {

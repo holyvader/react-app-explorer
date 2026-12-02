@@ -141,6 +141,10 @@
 .rae-filetree .rae-tree-search { padding: 8px 10px; }
 .rae-filetree .rae-tree__row { height: calc(24px * var(--rae-text-scale, 1)); width: 100%; margin: 0; border-radius: 0; gap: 7px; }
 .rae-filetree .rae-tree__icon[data-kind="folder"] { display: none; }
+/* the call tree view: what has no call tree to show, greyed (a changed one keeps its diff colour) */
+.rae-filetree .rae-tree__row[data-inactive] { color: var(--chakra-colors-fg-subtle); }
+.rae-filetree .rae-tree__row[data-inactive] .rae-tree__name:not([data-change]) { color: var(--chakra-colors-fg-subtle); }
+.rae-filetree .rae-tree__row[data-inactive] .rae-tree__icon { opacity: .45; }
 .rae-filetree .rae-tree-search__clear { right: 16px; }
 
 /* diff snapshots: A / M / D after the name, a dot on folders holding changes */

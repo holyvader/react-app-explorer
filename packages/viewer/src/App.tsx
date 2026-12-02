@@ -8,7 +8,7 @@ import { Canvas } from "./components/Canvas.tsx";
 import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
 import { SettingsSheet } from "./components/settings/SettingsSheet.tsx";
-import { RenderStackView } from "./components/views/RenderStackView.tsx";
+import { CallTreeView } from "./components/views/CallTreeView.tsx";
 import { RenderTreeView } from "./components/views/RenderTreeView.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
@@ -205,7 +205,7 @@ export function App() {
                   <Canvas />
                 </div>
                 {/* the toolbar's View menu: the render stack over the diagram (which stays as it is) */}
-                {viewMode === "stack" && <RenderStackView />}
+                {viewMode === "calls" && <CallTreeView />}
                 {viewMode === "tree" && <RenderTreeView />}
                 {/* ⌘F: find an element in the view shown */}
                 <ViewFind />
