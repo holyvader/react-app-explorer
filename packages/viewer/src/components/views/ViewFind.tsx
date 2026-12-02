@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FOLDER_PREFIX } from "../../graph/drawn.ts";
 import { folderPath } from "../../graph/folder.ts";
-import { biggestRoot, renderForest, renderStack, type StackNode, stackRoots } from "../../graph/renderStack.ts";
+import { biggestRoot, pinnedTree, renderForest, renderStack, type StackNode, stackRoots, treeFileChanges } from "../../graph/renderStack.ts";
 import { displayName } from "../../lib/displayName.ts";
 import { findRanges, isFindKey, paintRanges } from "../../lib/findText.ts";
 import { relationFilterOf, useExplorer } from "../../store.ts";
@@ -37,6 +37,8 @@ export function ViewFind() {
   // the stack's entry point (going to a match may change it: the list follows)
   const root = useExplorer((s) => (s.viewMode === "stack" ? s.stackPlace.root : undefined));
   const entry = useExplorer((s) => s.treeEntry);
+  const changedOnly = useExplorer((s) => s.treeChangedOnly);
+  const tab = useExplorer((s) => s.treeTab);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -51,36 +53,44 @@ export function ViewFind() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // what can be found in this view, in its order (an element once)
+  // what can be found in this view, in its order (an element once), with the tags it's written as
+  // (`<Link />`, `<SomeContext.Provider />`: a library's or a file's, found by them)
   const candidates = useMemo(() => {
-    if (!open || !snapshot || !index) return [];
+    const tags = new Map<string, Set<string>>();
+    if (!open || !snapshot || !index) return { ids: [] as string[], tags };
     const st = useExplorer.getState();
     const filter = relationFilterOf(st).libraries;
-    if (mode === "diagram") return graph.elements.map((e) => e.id);
+    if (mode === "diagram") return { ids: graph.elements.map((e) => e.id), tags };
     const out = new Set<string>();
     const walk = (n: StackNode) => {
-      if (snapshot.nodes[n.id]?.kind !== "external") out.add(n.id);
+      if (n.tag) (tags.get(n.id) ?? tags.set(n.id, new Set()).get(n.id)!).add(n.tag);
+      if (snapshot.nodes[n.id]?.kind !== "external" || n.tag) out.add(n.id);
       n.kids.forEach(walk);
     };
     if (mode === "tree") {
       // the entry point picked, if any: only in it
       const f = renderForest(snapshot, index, filter);
-      const all = [...f.entries, ...f.rest];
-      const only = all.find((e) => e.id === entry);
-      (only ? [only] : all).forEach(walk);
+      // comparing with "Changed only": the entry points the tree lists
+      const all = [...f.entries, ...f.rest].filter((e) => !(snapshot.diff && changedOnly) || treeFileChanges(snapshot, e));
+      const only = [...f.entries, ...f.rest].find((e) => e.id === entry);
+      // a pinned start's tab: only in its tree
+      const pins = snapshot.rootDir ? (st.treePins[snapshot.rootDir] ?? []) : [];
+      const pin = tab && pins.includes(tab) ? pinnedTree(snapshot, index, filter, tab) : undefined;
+      (pin ? [pin] : only ? [only] : all).forEach(walk);
     } else {
       const roots = stackRoots(snapshot, index, filter);
       const id = roots.find((r) => r.id === root)?.id ?? biggestRoot(snapshot, index, roots, filter)?.id;
       if (id) walk(renderStack(snapshot, index, id, filter).tree);
     }
-    return [...out];
-  }, [open, mode, snapshot, index, graph, root, entry]);
+    return { ids: [...out], tags };
+  }, [open, mode, snapshot, index, graph, root, entry, changedOnly, tab]);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q || !snapshot) return [];
     const label = (id: string) => (id.startsWith(FOLDER_PREFIX) ? folderPath(id).split("/").pop()! : snapshot.nodes[id] ? displayName(snapshot.nodes[id]!) : id);
-    return candidates.filter((id) => label(id).toLowerCase().includes(q));
+    const hit = (t: string) => t.toLowerCase().includes(q);
+    return candidates.ids.filter((id) => (snapshot.nodes[id]?.kind !== "external" && hit(label(id))) || [...(candidates.tags.get(id) ?? [])].some(hit));
   }, [query, candidates, snapshot]);
 
   const go = (id: string) => {

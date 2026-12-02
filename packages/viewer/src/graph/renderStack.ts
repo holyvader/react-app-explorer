@@ -1,4 +1,4 @@
-import type { Condition, GraphNode, JsxNode, Snapshot } from "@rae/schema";
+import type { ChangeKind, Condition, GraphNode, JsxNode, Snapshot } from "@rae/schema";
 import { displayName } from "../lib/displayName.ts";
 import { isFiltered, type LibraryFilter } from "./packages.ts";
 import type { GraphIndex } from "./relations.ts";
@@ -19,6 +19,8 @@ export interface StackNode {
   /** How its parent holds it: a layout's `{children}`, rendered (maybe conditionally), or a server action called. */
   via: "root" | "children" | "renders" | "calls";
   conditions?: Condition[];
+  /** A library's element, or JSX only resolved to a file (`<SomeContext.Provider>`): the tag it's written as; the node is the package / file. */
+  tag?: string;
   kids: StackNode[];
   /** Leaves under it (1 for a leaf): its width in the icicle. */
   leaves: number;
@@ -61,7 +63,11 @@ function computeRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): St
     }
     return roots;
   }
-  // rendered by another component (an entry file's render() call doesn't count: that's where it starts)
+  return componentRoots(s, index, filter);
+}
+
+/** The components nothing in the project renders (an entry file's render() call doesn't count: that's where it starts), the biggest first. */
+function componentRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): StackRoot[] {
   const rendered = new Set(s.edges.filter((e) => e.kind === "renders" && (s.nodes[e.from]?.kind === "component" || s.nodes[e.from]?.kind === "function")).map((e) => e.to));
   const roots = Object.values(s.nodes).filter((n) => n.kind === "component" && !rendered.has(n.id) && !isFiltered(n, filter) && (index.out.get(n.id) ?? []).some((e) => e.kind === "renders"));
   const size = (id: string) => (index.out.get(id) ?? []).filter((e) => e.kind === "renders").length;
@@ -69,7 +75,15 @@ function computeRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): St
 }
 
 /** One entry point's stack: a route's layouts around its page, or a component, and everything under them. */
-function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: LibraryFilter): { tree: StackNode; truncated: boolean } {
+/**
+ * `slots`: what a library element written as a tag holds besides — a router's `<RouterProvider />` its
+ * root route, a route component's `<Outlet />` the routes under it (TanStack, `renderForest`).
+ */
+interface StackOptions {
+  slots?: (tag: string, libraryId: string) => StackNode[] | undefined;
+}
+
+function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: LibraryFilter, opts: StackOptions = {}): { tree: StackNode; truncated: boolean } {
   let count = 0;
   let truncated = false;
   const placedMemo = new Map<string, Placed[]>();
@@ -101,10 +115,13 @@ function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: Li
     return out;
   };
   /** `passed`: JSX another component wrote inside this one's element (its children, its props). */
-  const grow = (id: string, via: StackNode["via"], seen: ReadonlySet<string>, conditions?: Condition[], passed: JsxNode[] = []): StackNode => {
+  const grow = (id: string, via: StackNode["via"], seen: ReadonlySet<string>, conditions?: Condition[], passed: JsxNode[] = [], tag?: string): StackNode => {
     count++;
-    const node: StackNode = { id, via, conditions, kids: [], leaves: 1 };
-    if (seen.has(id)) return node;
+    const node: StackNode = { id, via, conditions, tag, kids: [], leaves: 1 };
+    // already on the way down: a cycle — unless it's handed JSX (a compound's part, `<AppShell.Main>`
+    // inside `<AppShell>`): then only what it was handed, not its own internals again
+    const again = seen.has(id);
+    if (again && !passed.length) return node;
     const next = new Set(seen).add(id);
     const mine = placedIn(id);
     // what it writes only inside another of the project's components renders there, not here
@@ -112,32 +129,66 @@ function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: Li
     const handed = new Set<string>();
     const walk = (t: JsxNode[]) => t.forEach((j) => (j.targetId && handed.add(j.targetId), walk(j.children)));
     walk(s.nodes[id]?.renderTree ?? []);
-    const add = (to: string, kind: StackNode["via"], conds?: Condition[], inner?: JsxNode[]) => {
-      if (count >= STACK_LIMIT) return !(truncated = true);
-      node.kids.push(grow(to, kind, next, conds, inner));
+    const add = (to: string, kind: StackNode["via"], conds?: Condition[], inner?: JsxNode[], tag?: string): StackNode | undefined => {
+      if (count >= STACK_LIMIT) {
+        truncated = true;
+        return undefined;
+      }
+      const kid = grow(to, kind, next, conds, inner, tag);
+      node.kids.push(kid);
+      return kid;
+    };
+    // a library (one node for the package), or a file JSX only resolves to (a context's Provider, a
+    // constant): one child per tag it's written as, each with its own conditions
+    const byTag = (k: string | undefined) => k === "external" || k === "module";
+    const addLibrary = (to: string, placed: Placed[], fallback?: Condition[]) => {
+      const byTag = new Map<string, Placed>();
+      for (const p of placed) if (p.jsx.targetId === to && !byTag.has(p.jsx.tag)) byTag.set(p.jsx.tag, p);
+      if (!byTag.size) return add(to, "renders", fallback);
+      for (const [tag, p] of byTag) {
+        const kid = add(to, "renders", p.conds.length ? p.conds : undefined, undefined, tag);
+        if (!kid) return false;
+        const held = opts.slots?.(tag, to);
+        if (held?.length) kid.kids.push(...held);
+      }
       return true;
     };
-    for (const e of index.out.get(id) ?? []) {
+    for (const e of again ? [] : (index.out.get(id) ?? [])) {
       if (e.kind !== "renders" && e.kind !== "invokesAction") continue;
       const to = s.nodes[e.to];
       if (!to || isFiltered(to, filter)) continue;
       if (e.kind === "renders" && handed.has(e.to) && !direct.has(e.to)) continue;
+      if (e.kind === "renders" && byTag(to.kind)) {
+        if (!addLibrary(e.to, mine, e.conditions)) break;
+        continue;
+      }
       if (!add(e.to, e.kind === "invokesAction" ? "calls" : "renders", e.conditions, innerOf(mine, e.to, s))) break;
     }
     // what the functions it calls render for it (render helpers: `sections()` returning JSX), as its own
     const own = new Set(node.kids.map((k) => k.id));
-    for (const h of helperRenders(id)) {
+    for (const h of again ? [] : helperRenders(id)) {
       if (own.has(h.to)) continue;
       own.add(h.to);
       if (!add(h.to, "renders", h.conditions)) break;
     }
-    // what it was handed, where it renders it
-    const given = placeJsx(s, passed);
-    for (const to of [...new Set(given.map((p) => p.jsx.targetId!))]) {
+    // what it was handed, where it renders it: as a prop (its name among the conditions), else as its
+    // children — said the same way (`{children}`), so it reads as the parent's, not this one's own
+    const given = placeJsx(s, passed).map((p) => (p.conds.some((c) => c.kind === "prop") ? p : { ...p, conds: [{ kind: "prop" as const, expr: "children" }, ...p.conds] }));
+    // a compound's parts (`<AppShell.Header>`, `<AppShell.Main>`: one node) each by their tag
+    const part = (p: Placed) => (s.nodes[p.jsx.targetId!]?.kind === "component" && p.jsx.tag.includes(".") ? p.jsx.tag : undefined);
+    const keyOfPlaced = (p: Placed) => `${p.jsx.targetId}|${part(p) ?? ""}`;
+    for (const key of [...new Set(given.map(keyOfPlaced))]) {
+      const mine = given.filter((p) => keyOfPlaced(p) === key);
+      const first = mine[0]!;
+      const to = first.jsx.targetId!;
       const n = s.nodes[to];
       if (!n || isFiltered(n, filter)) continue;
-      const first = given.find((p) => p.jsx.targetId === to)!;
-      if (!add(to, "renders", first.conds.length ? first.conds : undefined, innerOf(given, to, s))) break;
+      if (byTag(n.kind)) {
+        if (!addLibrary(to, given)) break;
+        continue;
+      }
+      const inner = n.kind === "component" ? mine.flatMap((p) => p.jsx.children) : undefined;
+      if (!add(to, "renders", first.conds.length ? first.conds : undefined, inner?.length ? inner : undefined, part(first))) break;
     }
     return node;
   };
@@ -146,13 +197,20 @@ function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: Li
   if (root?.kind === "route" && root.route) {
     const page = rendererOf(s, index, root.route.files.page);
     tree = page ? grow(page, "root", new Set()) : { id: rootId, via: "root", kids: [], leaves: 1 };
+    // TanStack: a higher-order component around the page (`withViewHeader(WikiView)`) holds it
+    if (page && root.route.wrapper && s.nodes[root.route.wrapper]) {
+      const around = grow(root.route.wrapper, "root", new Set());
+      around.kids.push({ ...tree, via: "renders", conditions: [{ kind: "prop", expr: "component" }] });
+      tree = around;
+    }
     // the route's ancestors, root first: each layout (and template) wraps what's below it
     const chain: GraphNode[] = [];
     for (let r: GraphNode | undefined = root; r; r = parentRoute(s, index, r.id)) chain.unshift(r);
     for (const r of chain.reverse()) {
       for (const role of ["template", "layout"] as const) {
         const w = rendererOf(s, index, r.route?.files[role]);
-        if (!w || w === page) continue;
+        // (a layout that's only the router's <Outlet /> wraps nothing of its own)
+        if (!w || w === page || s.nodes[w]?.kind === "external") continue;
         const wrapper = grow(w, "root", new Set());
         tree.via = "children";
         wrapper.kids.push(tree);
@@ -311,6 +369,8 @@ export function renderForest(s: Snapshot, index: GraphIndex, filter: LibraryFilt
     const roots = stackRoots(s, index, filter);
     const isRoute = (id: string) => s.nodes[id]?.kind === "route";
     let entries: StackNode[];
+    const tanstack = Object.values(s.nodes).filter((n) => n.kind === "route" && n.route?.router === "tanstack");
+    if (tanstack.length) return tanstackForest(s, index, filter, tanstack);
     if (roots.some((r) => isRoute(r.id))) {
       // a route: its row, its stack under it
       entries = roots.map((r) => {
@@ -334,6 +394,115 @@ export function renderForest(s: Snapshot, index: GraphIndex, filter: LibraryFilt
     entries.forEach(mark);
     const rest = roots.filter((r) => !reached.has(r.id)).map((r) => grown(r.id));
     return { entries, rest, truncated, cut };
+  });
+}
+
+/** The files a tree draws on, by what the comparison did to them. */
+export type FileChanges = Record<ChangeKind, string[]>;
+
+/** Comparing: the changed files an element's tree draws on (its own file and every one under it); none changed: undefined. */
+export function treeFileChanges(s: Snapshot, top: StackNode): FileChanges | undefined {
+  if (!s.diff) return undefined;
+  const files = new Map<string, ChangeKind>();
+  const visit = (n: StackNode) => {
+    const el = s.nodes[n.id];
+    const file = el?.kind === "module" ? el.id : el?.moduleId;
+    if (file && !files.has(file)) {
+      const c = s.diff!.nodes[file];
+      if (c) files.set(file, c);
+    }
+    n.kids.forEach(visit);
+  };
+  visit(top);
+  if (!files.size) return undefined;
+  const by: FileChanges = { added: [], changed: [], removed: [] };
+  for (const [f, c] of files) by[c].push(f);
+  return by;
+}
+
+/** A library element's tag that a router fills: TanStack's (any router package's) `<RouterProvider />` and `<Outlet />`. */
+const routerTag = (s: Snapshot, libraryId: string, tag: string) => (tag === "RouterProvider" || tag === "Outlet") && /router/i.test(s.nodes[libraryId]?.name ?? "");
+
+/**
+ * TanStack Router's app as one tree: the entry files (`main.tsx`) with the root route under their
+ * `<RouterProvider />`, each route's row over its component (a higher-order one around it), and the
+ * routes under it inside that component's `<Outlet />` — where they render — else straight under the
+ * row; its pending / error / not-found components beside, badged by role. No `<RouterProvider />`
+ * found: the root routes are entry points themselves. `rest` as for any app.
+ */
+function tanstackForest(s: Snapshot, index: GraphIndex, filter: LibraryFilter, routes: GraphNode[]): RenderForest {
+  let truncated = false;
+  const cut: string[] = [];
+  const grownWith = (id: string, owner: string, slots?: StackOptions["slots"]) => {
+    const st = computeStack(s, index, id, filter, { slots });
+    if (st.truncated && !cut.includes(owner)) cut.push(owner);
+    truncated ||= st.truncated;
+    return st.tree;
+  };
+  const byParent = new Map<string | undefined, GraphNode[]>();
+  for (const r of routes) (byParent.get(r.route!.parent) ?? byParent.set(r.route!.parent, []).get(r.route!.parent)!).push(r);
+  const ROLES: [string, string][] = [["loading", "pendingComponent"], ["error", "errorComponent"], ["not-found", "notFoundComponent"]];
+  const routeNode = (r: GraphNode, depth = 0): StackNode => {
+    const under = depth > 40 ? [] : (byParent.get(r.id) ?? []).sort((a, b) => a.id.localeCompare(b.id)).map((c) => routeNode(c, depth + 1));
+    const info = r.route!;
+    const comp = info.files.layout ?? info.files.page;
+    const kids: StackNode[] = [];
+    let placed = false;
+    if (comp && s.nodes[comp] && s.nodes[comp]!.kind !== "external") {
+      const slots: StackOptions["slots"] = (tag, lib) => (!placed && tag === "Outlet" && routerTag(s, lib, tag) ? ((placed = true), under) : undefined);
+      let tree = grownWith(comp, r.id, slots);
+      if (info.wrapper && s.nodes[info.wrapper]) {
+        const around = grownWith(info.wrapper, r.id);
+        around.kids.push({ ...tree, via: "renders", conditions: [{ kind: "prop", expr: "component" }] });
+        tree = around;
+      }
+      kids.push(tree);
+    }
+    // (no <Outlet /> found: straight under the row — routes, not anyone's children)
+    if (!placed) kids.push(...under.map((u) => ({ ...u, via: "renders" as const })));
+    for (const [role, prop] of ROLES) {
+      const id = info.files[role];
+      if (id && s.nodes[id] && s.nodes[id]!.kind !== "external") kids.push({ ...grownWith(id, r.id), via: "renders", conditions: [{ kind: "prop", expr: prop }] });
+    }
+    return { id: r.id, via: "root", kids, leaves: 1 };
+  };
+  const tops = (byParent.get(undefined) ?? []).map((r) => routeNode(r));
+  // the entry files (not the route files: they're the routes), the root route in their <RouterProvider />
+  const routeFiles = new Set(routes.flatMap((r) => (index.out.get(r.id) ?? []).filter((e) => e.kind === "routeFile").map((e) => e.to)));
+  const declaresComponent = (m: string) => (index.out.get(m) ?? []).some((e) => e.kind === "declares" && s.nodes[e.to]?.kind === "component");
+  const files = Object.values(s.nodes)
+    // (anything it renders counts: a main.tsx may render only the router's <RouterProvider />)
+    .filter((n) => n.kind === "module" && !routeFiles.has(n.id) && !declaresComponent(n.id) && (index.out.get(n.id) ?? []).some((e) => e.kind === "renders" && s.nodes[e.to] && !isFiltered(s.nodes[e.to]!, filter)))
+    .filter((n) => !(index.in.get(n.id) ?? []).some((e) => e.kind === "imports"));
+  let held = false;
+  const entries = files.map((f) => grownWith(f.id, f.id, (tag, lib) => (!held && tag === "RouterProvider" && routerTag(s, lib, tag) ? ((held = true), tops) : undefined)));
+  if (!held) entries.push(...tops);
+  const reached = new Set<string>();
+  const mark = (n: StackNode) => (reached.add(n.id), n.kids.forEach(mark));
+  entries.forEach(mark);
+  const rest = componentRoots(s, index, filter)
+    .filter((r) => !reached.has(r.id))
+    .map((r) => {
+      const st = renderStack(s, index, r.id, filter);
+      truncated ||= st.truncated;
+      return st.tree;
+    });
+  return { entries, rest, truncated, cut };
+}
+
+/**
+ * A pinned start (the render tree's tabs): the element's tree where the app first renders it — so what
+ * its call hands it is there — else (no entry point reaches it) its own render. Undefined: no such element.
+ */
+export function pinnedTree(s: Snapshot, index: GraphIndex, filter: LibraryFilter, id: string): StackNode | undefined {
+  return cached(s, `pinned|${id}`, filter, () => {
+    const f = renderForest(s, index, filter);
+    const find = (n: StackNode): StackNode | undefined => (n.id === id ? n : n.kids.reduce<StackNode | undefined>((hit, k) => hit ?? find(k), undefined));
+    for (const top of [...f.entries, ...f.rest]) {
+      const hit = find(top);
+      if (hit) return hit;
+    }
+    return s.nodes[id] ? renderStack(s, index, id, filter).tree : undefined;
   });
 }
 

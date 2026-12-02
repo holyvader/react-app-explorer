@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { GraphNode, JsxNode, Snapshot } from "@rae/schema";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { scan } from "../../scanner/src/scan.ts";
+import { scanTanstack } from "../../scanner/test/tanstack.test.ts";
 import { DEFAULT_EXCLUDED } from "../src/graph/packages.ts";
 import { buildIndex } from "../src/graph/relations.ts";
 import { badgesOf, placeHolds, renderForest, renderStack, rootHolding, type StackNode, stackRoots } from "../src/graph/renderStack.ts";
@@ -80,6 +84,8 @@ describe("render stack", () => {
     const surface = tree.kids[0]!;
     expect(surface.kids.map((k) => k.id)).toEqual(["Switch", "Editor"]);
     expect(surface.kids[0]!.conditions).toEqual([{ kind: "prop", expr: "switcher" }]);
+    // what's between its tags: its children, said so
+    expect(surface.kids[1]!.conditions).toEqual([{ kind: "prop", expr: "children" }]);
   });
 
   test("the render tree starts at the entry files; render helpers' JSX sits under their caller; the rest at the end", () => {
@@ -96,6 +102,29 @@ describe("render stack", () => {
     expect(f.entries.map((n) => n.id)).toEqual(["main"]);
     expect(ids(f.entries[0]!)).toEqual(["main", "App", "Section"]);
     expect(f.rest.map((n) => n.id)).toEqual(["Orphan"]);
+  });
+
+  test("TanStack Router: one tree — the root route in <RouterProvider />, each route's routes in its <Outlet />", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-tanstack-view-"));
+    try {
+      const s = await scanTanstack(dir);
+      const f = renderForest(s, buildIndex(s), filter);
+      expect(f.entries.map((e) => e.id)).toEqual(["src/main.tsx"]);
+      // the path from main.tsx down to a route: RouterProvider → __root → Root's <Outlet /> → /_shell → Shell's <Outlet /> (handed to Panel) → /_shell/wiki
+      const path = (n: StackNode, id: string): string[] | undefined => {
+        if (n.id === id) return [n.tag ?? s.nodes[n.id]!.name];
+        for (const k of n.kids) {
+          const p = path(k, id);
+          if (p) return [n.tag ?? s.nodes[n.id]!.name, ...p];
+        }
+        return undefined;
+      };
+      expect(path(f.entries[0]!, "route:/_shell/wiki")).toEqual(["main.tsx", "RouterProvider", "__root", "Root", "Outlet", "/_shell", "Shell", "Panel", "Outlet", "/_shell/wiki"]);
+      // a higher-order component around the page: the page under it, as its {component}
+      expect(path(f.entries[0]!, "src/Wiki.tsx#Wiki")?.slice(-3)).toEqual(["/_shell/wiki", "withHeader", "Wiki"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

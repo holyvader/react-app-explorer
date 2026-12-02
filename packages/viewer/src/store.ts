@@ -154,6 +154,22 @@ interface ExplorerState {
   /** The render tree's entry point picked to stay in (its tree only; Find searches only it); none: all of them. */
   treeEntry?: string;
   setTreeEntry: (id: string | undefined) => void;
+  /** Comparing: the render tree lists only the entry points whose tree holds a changed file (remembered; on by default). */
+  treeChangedOnly: boolean;
+  setTreeChangedOnly: (on: boolean) => void;
+  /** The render tree's pinned starts, per project (`rootDir`): element ids, each a tab over the tree (remembered). */
+  treePins: Record<string, string[]>;
+  /** The tab shown: a pinned start's id, or none (All). */
+  treeTab?: string;
+  setTreeTab: (id: string | undefined) => void;
+  pinTreeStart: (dir: string, id: string) => void;
+  unpinTreeStart: (dir: string, id: string) => void;
+  /** The render tree shows JSX handed to a component as written: props as `prop={<X />}`, then children, its own render folded (remembered; off by default). */
+  treeAsWritten: boolean;
+  setTreeAsWritten: (on: boolean) => void;
+  /** Follow the open project's files: changes re-read it quietly (lib/watch.ts; remembered, on by default). */
+  watchFiles: boolean;
+  setWatchFiles: (on: boolean) => void;
   stackPast: StackPlace[];
   stackFuture: StackPlace[];
   /** An element (or file / folder) the render stack should go to: set from the tree; `n` tells requests apart. */
@@ -295,7 +311,7 @@ interface ExplorerState {
   consumeFocus: () => void;
 }
 
-const KEYS = { editor: "rae.editor", layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", viewMode: "rae.viewMode", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups" };
+const KEYS = { editor: "rae.editor", layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", viewMode: "rae.viewMode", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups", treeChangedOnly: "rae.treeChangedOnly", watchFiles: "rae.watchFiles", treeAsWritten: "rae.treeAsWritten", treePins: "rae.treePins" };
 
 export const relationFilterOf = (s: Pick<ExplorerState, "enabled" | "excluded" | "hideAllLibraries" | "showAssets"> & Partial<Pick<ExplorerState, "diffOverlay">>): RelationFilter => ({
   enabled: s.enabled,
@@ -398,6 +414,35 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     stackPlace: { path: [] },
     treeEntry: undefined,
     setTreeEntry: (id) => set({ treeEntry: id }),
+    treeChangedOnly: readSetting(KEYS.treeChangedOnly, true),
+    setTreeChangedOnly: (treeChangedOnly) => {
+      writeSetting(KEYS.treeChangedOnly, treeChangedOnly);
+      set({ treeChangedOnly });
+    },
+    treePins: readSetting<Record<string, string[]>>(KEYS.treePins, {}),
+    treeTab: undefined,
+    setTreeTab: (treeTab) => set({ treeTab }),
+    pinTreeStart: (dir, id) => {
+      const mine = get().treePins[dir] ?? [];
+      const treePins = { ...get().treePins, [dir]: mine.includes(id) ? mine : [...mine, id] };
+      writeSetting(KEYS.treePins, treePins);
+      set({ treePins, treeTab: id });
+    },
+    unpinTreeStart: (dir, id) => {
+      const treePins = { ...get().treePins, [dir]: (get().treePins[dir] ?? []).filter((p) => p !== id) };
+      writeSetting(KEYS.treePins, treePins);
+      set({ treePins, treeTab: get().treeTab === id ? undefined : get().treeTab });
+    },
+    treeAsWritten: readSetting(KEYS.treeAsWritten, false),
+    setTreeAsWritten: (treeAsWritten) => {
+      writeSetting(KEYS.treeAsWritten, treeAsWritten);
+      set({ treeAsWritten });
+    },
+    watchFiles: readSetting(KEYS.watchFiles, true),
+    setWatchFiles: (watchFiles) => {
+      writeSetting(KEYS.watchFiles, watchFiles);
+      set({ watchFiles });
+    },
     stackPast: [],
     stackFuture: [],
     detailsOpen: readSetting(KEYS.detailsOpen, true),

@@ -1,5 +1,5 @@
 import type { MenuEntry } from "@rae/design-system";
-import { IconCode, IconCodeDiff, IconCopy, IconFile, IconOpen, IconSelect } from "@rae/design-system/icons";
+import { IconCode, IconCodeDiff, IconCopy, IconFile, IconOpen, IconPin, IconSelect } from "@rae/design-system/icons";
 import { changeOf, isComparison } from "../../lib/diff.ts";
 import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
@@ -50,6 +50,25 @@ export function viewMenuEntries(id: string, extra: MenuEntry[] = []): MenuEntry[
   }
   if (node.kind !== "external") entries.push(askClaude(id, []));
   return entries;
+}
+
+/**
+ * "Pin as a start" / "Unpin this start" (the render tree's tabs) — only while the render tree is the
+ * main view, for a component, route or file; from the tree's rows and the file tree alike.
+ */
+export function pinEntry(id: string): MenuEntry | undefined {
+  const st = useExplorer.getState();
+  const dir = st.snapshot?.rootDir;
+  const kind = st.snapshot?.nodes[id]?.kind;
+  if (st.viewMode !== "tree" || !dir || (kind !== "component" && kind !== "route" && kind !== "module")) return undefined;
+  const isPinned = (st.treePins[dir] ?? []).includes(id);
+  return {
+    type: "item",
+    value: "pin",
+    label: isPinned ? "Unpin this start" : "Pin as a start",
+    icon: <IconPin size={I} />,
+    onSelect: () => (isPinned ? st.unpinTreeStart(dir, id) : st.pinTreeStart(dir, id)),
+  };
 }
 
 /** What a ƒ / {} / ⚓ count stands for, as a menu: a click shows one's details. */

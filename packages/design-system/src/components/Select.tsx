@@ -11,6 +11,8 @@ export interface SelectOption {
   detail?: string;
   /** …led by this, a little heavier (an author's name). */
   detailLead?: string;
+  /** SearchSelect: small solid pills at the row's end (`bg`: a colour token, e.g. `diff.added.solid`), e.g. what changed inside. */
+  badges?: { text: string; bg: string; title?: string }[];
 }
 
 export interface SelectProps {

@@ -12,6 +12,7 @@ import { discardChanges, getBaseline } from "../scanner/src/sessionDiff.ts";
 import { projectChanges, revertProject } from "../scanner/src/revert.ts";
 import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
+import { followProject } from "../scanner/src/watch.ts";
 
 const SOURCE_FILE = /\.(tsx?|jsx?|mjs|cjs|mts|cts)$/;
 const SKIP_DIRS = new Set(["node_modules", ".git", ".next", "dist", "build", "out", "coverage", ".turbo", ".explorer"]);
@@ -234,6 +235,29 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       });
 
       // package.json scripts (scanner/src/scripts.ts): the same routes as the desktop app's server
+      // GET /api/watch?path= → NDJSON: {type:"watching"}, then {type:"changed", files} per batch of
+      // changes a scan would read differently (scanner/src/watch.ts), {type:"ping"} to keep it open
+      server.middlewares.use("/api/watch", (req, res) => {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        const q = url.searchParams.get("path");
+        if (!q || !existsSync(resolve(q))) return json(res, 400, { error: `Path not found: ${q ?? "(empty)"}` });
+        const root = resolve(q);
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "application/x-ndjson");
+        res.setHeader("Cache-Control", "no-store");
+        let stop: (() => void) | undefined;
+        try {
+          stop = followProject(root, (files) => res.write(JSON.stringify({ type: "changed", files }) + "\n"));
+        } catch (e) {
+          return res.end(JSON.stringify({ type: "error", message: (e as Error).message }) + "\n");
+        }
+        res.write(JSON.stringify({ type: "watching", path: root }) + "\n");
+        const ping = setInterval(() => res.write(JSON.stringify({ type: "ping" }) + "\n"), 25_000);
+        req.on("close", () => {
+          clearInterval(ping);
+          stop?.();
+        });
+      });
       server.middlewares.use("/api/scripts", async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
         if (url.pathname === "/" || url.pathname === "") {

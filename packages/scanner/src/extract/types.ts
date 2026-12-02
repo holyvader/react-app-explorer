@@ -143,6 +143,19 @@ export interface FileExtract {
   /** Declarations invoked by module-level code. */
   moduleCalls?: RawRef[];
   moduleTree?: RawJsxNode[];
+  /**
+   * TanStack Router's file route: `export const Route = createFileRoute('/_shell/wiki')({ component, … })`
+   * (`createLazyFileRoute`, `createRootRoute…` too). `id` as written (`__root__` for the root); the
+   * components it names, by role, as local bindings.
+   */
+  fileRoute?: {
+    id: string;
+    root: boolean;
+    lazy: boolean;
+    components: Partial<Record<"component" | "pendingComponent" | "errorComponent" | "notFoundComponent", string>>;
+    /** `component: withViewHeader(WikiView)`: the higher-order component around it (WikiView is the component). */
+    wrapper?: string;
+  };
   /** local alias → decl local (e.g. `const Memo = memo(Stats)`). */
   aliases: Record<string, string>;
   errors: string[];

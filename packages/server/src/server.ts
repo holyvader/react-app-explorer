@@ -16,6 +16,7 @@ import { installedEditors } from "@rae/scanner/editors";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopAllRuns, stopRun, type RunEvent } from "@rae/scanner/scripts";
 import { runScanJob, type ScanEvent } from "@rae/scanner/job";
 import { upgradeIndex } from "@rae/scanner/snapshot-index";
+import { followProject } from "@rae/scanner/watch";
 import { isBranchName } from "@rae/scanner/git";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent, type AgentEvent } from "@rae/scanner/agent";
 import { refreshSnapshot } from "@rae/scanner/refresh";
@@ -345,6 +346,45 @@ async function api(req: Request, url: URL): Promise<Response> {
           : { error: "id is required" };
     if (!("error" in r)) log(`script ${path.endsWith("run") ? "run" : "stop"}: ${r.script} in ${r.dir}`);
     return json(r, "error" in r ? 400 : 200);
+  }
+  // A project's changes a scan would read differently (scanner/src/watch.ts), as NDJSON: the viewer
+  // re-reads it quietly. Same route as the Vite plugin.
+  if (path === "/api/watch") {
+    const q = url.searchParams.get("path");
+    if (!q || !existsSync(resolve(q))) return json({ error: `Path not found: ${q ?? "(empty)"}` }, 400);
+    const root = resolve(q);
+    const enc = new TextEncoder();
+    let stop: (() => void) | undefined;
+    let ping: ReturnType<typeof setInterval> | undefined;
+    const end = () => {
+      clearInterval(ping);
+      stop?.();
+      stop = undefined;
+    };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (e: object) => {
+          try {
+            controller.enqueue(enc.encode(JSON.stringify(e) + "\n"));
+          } catch {
+            end();
+          }
+        };
+        try {
+          stop = followProject(root, (files) => send({ type: "changed", files }), { onError: (e) => log(`watch: ${e.message}`) });
+        } catch (e) {
+          send({ type: "error", message: (e as Error).message });
+          controller.close();
+          return;
+        }
+        log(`watch: ${root}`);
+        send({ type: "watching", path: root });
+        ping = setInterval(() => send({ type: "ping" }), 25_000);
+      },
+      cancel: end,
+    });
+    req.signal.addEventListener("abort", end);
+    return new Response(stream, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
   }
   if (path === "/api/scripts/log") {
     const id = url.searchParams.get("id") ?? "";

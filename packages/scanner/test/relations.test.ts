@@ -27,6 +27,9 @@ const FILES: Record<string, string> = {
   // components a factory makes
   "ui/Stack.tsx": `import { Base } from './Base';\nconst wrapComponent = (c: unknown) => c;\nexport const Stack = wrapComponent(Base);\n`,
   "ui/Button.tsx": `function ButtonRoot() { return <button />; }\nexport const Button = Object.assign(ButtonRoot, { Group: ButtonRoot });\n`,
+  // …onto a component a call makes, and a call handed a function that renders JSX (a design system's wrappers)
+  "ui/Menu.tsx": `import { Base } from './Base';\nconst wrapComponent = (c: unknown) => c;\nexport const Menu = Object.assign(wrapComponent(Base), { Item: wrapComponent(Base) });\n`,
+  "ui/Fancy.tsx": `import { Base } from './Base';\ndeclare function createPolymorphicWrapper(name: string, render: (props: { busy?: boolean }, ref: unknown) => unknown): () => null;\nexport const Fancy = Object.assign(\n  createPolymorphicWrapper('Fancy', ({ busy = false }, ref) => <Base />),\n  { extend: 1 },\n);\n`,
   "app/Row.tsx": `export function Row() { return <li />; }\n`,
   // PascalCase constants made by calls that aren't components
   "ui/consts.ts": `import { createContext } from 'react';\nconst DRAWN = { a: 1 };\nexport const Kinds = Object.keys(DRAWN);\nexport const ThemeContext = createContext(null);\n`,
@@ -35,6 +38,8 @@ const FILES: Record<string, string> = {
     `import { Loader } from '../ui';`,
     `import { Stack } from '../ui/Stack';`,
     `import { Button } from '../ui/Button';`,
+    `import { Menu } from '../ui/Menu';`,
+    `import { Fancy } from '../ui/Fancy';`,
     `import { Row } from './Row';`,
     `import { format, dayUtc } from '../lib/format';`,
     `function icon() { return <span />; }`,
@@ -42,7 +47,7 @@ const FILES: Record<string, string> = {
     `  const v = valueOf(1) + dayUtc(2);`,
     `  const row = (x: string) => <Row key={x} />;`, // JSX in the component's own helper
     `  const labels = items.map(format);`, // a function passed as a value
-    `  return <Stack><Loader /><Button />{items.map(row)}{icon()}{labels}{v}</Stack>;`, // a call to a JSX helper
+    `  return <Stack><Loader /><Button /><Menu><Menu.Item /></Menu><Fancy />{items.map(row)}{icon()}{labels}{v}</Stack>;`, // a call to a JSX helper
     `}`,
   ].join("\n"),
   // a script: code in a top-level IIFE, and a registry of functions
@@ -75,7 +80,20 @@ describe("relations the scanner finds", () => {
     expect(s.nodes["ui/Stack.tsx#Stack"]?.kind).toBe("component");
     expect(has("renders", "app/Page.tsx#Page", "ui/Stack.tsx#Stack")).toBe(true);
     expect(has("renders", "ui/Stack.tsx#Stack", "ui/Base.tsx#Base")).toBe(true);
+    // what it wraps is its one element, by its tag
+    expect(s.nodes["ui/Stack.tsx#Stack"]?.renderTree?.map((j) => [j.tag, j.targetId])).toEqual([["Base", "ui/Base.tsx#Base"]]);
     expect(has("renders", "app/Page.tsx#Page", "ui/Button.tsx#Button")).toBe(true);
+  });
+  test("Object.assign onto a component a call makes; a call handed a function rendering JSX", () => {
+    expect(s.nodes["ui/Menu.tsx#Menu"]?.kind).toBe("component");
+    expect(has("renders", "app/Page.tsx#Page", "ui/Menu.tsx#Menu")).toBe(true);
+    expect(has("renders", "ui/Menu.tsx#Menu", "ui/Base.tsx#Base")).toBe(true);
+    // <Menu.Item /> is Menu's: not its file
+    expect(has("renders", "app/Page.tsx#Page", "ui/Menu.tsx")).toBe(false);
+    expect(s.nodes["ui/Fancy.tsx#Fancy"]?.kind).toBe("component");
+    expect(has("renders", "app/Page.tsx#Page", "ui/Fancy.tsx#Fancy")).toBe(true);
+    expect(has("renders", "ui/Fancy.tsx#Fancy", "ui/Base.tsx#Base")).toBe(true);
+    expect(s.nodes["ui/Fancy.tsx#Fancy"]?.props?.map((p) => p.name)).toContain("busy");
   });
   test("JSX in a component's own helper; a helper returning JSX called", () => {
     expect(has("renders", "app/Page.tsx#Page", "app/Row.tsx#Row")).toBe(true);
@@ -99,7 +117,7 @@ describe("relations the scanner finds", () => {
   });
   test("non-components made by calls stay out (Object.keys, createContext)", () => {
     expect(Object.values(s.nodes).filter((n) => n.kind === "component").map((n) => n.id).sort()).toEqual(
-      ["app/Page.tsx#Page", "app/Page.tsx#icon", "app/Row.tsx#Row", "ui/Base.tsx#Base", "ui/Button.tsx#Button", "ui/Button.tsx#ButtonRoot", "ui/Loader.tsx#Loader", "ui/Stack.tsx#Stack"].sort(),
+      ["app/Page.tsx#Page", "app/Page.tsx#icon", "app/Row.tsx#Row", "ui/Base.tsx#Base", "ui/Button.tsx#Button", "ui/Button.tsx#ButtonRoot", "ui/Fancy.tsx#Fancy", "ui/Loader.tsx#Loader", "ui/Menu.tsx#Menu", "ui/Stack.tsx#Stack"].sort(),
     );
   });
 });

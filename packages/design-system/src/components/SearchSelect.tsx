@@ -109,6 +109,11 @@ export function SearchSelect({ value, onValueChange, options, placeholder, size 
                       </Text>
                     )}
                   </Box>
+                  {o.badges?.map((b, i) => (
+                    <Text as="span" key={i} flexShrink={0} px="1.5" lineHeight="18px" rounded="l1" fontFamily="mono" fontSize={textPx(10.5)} fontWeight="bold" color="white" bg={b.bg} title={b.title}>
+                      {b.text}
+                    </Text>
+                  ))}
                   <Combobox.ItemIndicator />
                 </Combobox.Item>
               ))}

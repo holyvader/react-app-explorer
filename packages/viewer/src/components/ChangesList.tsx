@@ -13,6 +13,8 @@ export interface ChangesListProps {
   /** Rows picked to add together (see ElementTree). */
   picked?: ReadonlySet<string>;
   onPick?: (keys: string[], how: "toggle" | "range" | "clear") => void;
+  /** Rows can be dragged onto the canvas (the diagram is the main view). */
+  canAdd?: boolean;
   /** A row right-clicked. */
   onRowMenu?: (node: TreeNode, at: { x: number; y: number }) => void;
 }
@@ -22,7 +24,7 @@ export interface ChangesListProps {
  * with its changed elements (and files git didn't change whose elements did), all open at first.
  * Rows open and add like the file tree's (the + puts one on the diagram).
  */
-export function ChangesList({ onActivate, drawn, selectedId, onRowMenu, picked, onPick }: ChangesListProps) {
+export function ChangesList({ onActivate, drawn, selectedId, onRowMenu, picked, onPick, canAdd }: ChangesListProps) {
   const diff = useExplorer((s) => s.snapshot?.diff);
   const inputRef = useRef<HTMLInputElement>(null);
   if (!diff) return null;
@@ -43,11 +45,14 @@ export function ChangesList({ onActivate, drawn, selectedId, onRowMenu, picked, 
             −{counts.removed}
           </Text>
         </Text>
-        <Button size="2xs" variant="outline" rounded="l2" onClick={() => useExplorer.getState().showChanges(true)}>
-          Show on canvas
-        </Button>
+        {/* adding is the diagram's: not while the render stack or tree is the main view */}
+        {canAdd !== false && (
+          <Button size="2xs" variant="outline" rounded="l2" onClick={() => useExplorer.getState().showChanges(true)}>
+            Show on canvas
+          </Button>
+        )}
       </Flex>
-      <ElementTree mode="browse" changesOnly onActivate={onActivate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={picked} onPick={onPick} inputRef={inputRef} hideFilter emptyText="No changes under this folder." />
+      <ElementTree mode="browse" changesOnly onActivate={onActivate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={picked} onPick={onPick} canAdd={canAdd} inputRef={inputRef} hideFilter emptyText="No changes under this folder." />
     </>
   );
 }

@@ -25,8 +25,10 @@ export type NodeKind = "module" | "component" | "hook" | "serverAction" | "funct
  */
 export type SegmentKind = "root" | "static" | "dynamic" | "catchAll" | "optionalCatchAll" | "group" | "slot" | "intercept";
 
-/** A Next.js App Router route: one app/ directory with special files. */
+/** A route: a Next.js App Router directory with special files, or a TanStack Router file route (`router: "tanstack"`). */
 export interface RouteInfo {
+  /** Whose route it is: Next.js (default) or TanStack Router (`createFileRoute`, its id as `name`). */
+  router?: "next" | "tanstack";
   /** The URL pattern (`/blog/[slug]`); groups and slots don't appear in it. */
   url: string;
   /** This directory's segment as written (`[slug]`, `(app)`, `@modal`), "" for app/ itself. */
@@ -42,6 +44,8 @@ export interface RouteInfo {
   methods?: string[];
   /** The nearest enclosing route. */
   parent?: NodeId;
+  /** TanStack: a higher-order component around its component (`component: withViewHeader(WikiView)` → withViewHeader). */
+  wrapper?: NodeId;
   /**
    * How Next renders it (pages and API routes), as `next build` labels it: `static` (○ prerendered),
    * `ssg` (● prerendered for generateStaticParams), `dynamic` (ƒ on every request). `revalidate`:

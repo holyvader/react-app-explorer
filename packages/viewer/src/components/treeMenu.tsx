@@ -4,21 +4,30 @@ import { impactOf } from "../graph/impact.ts";
 import type { TreeNode } from "../graph/tree.ts";
 import { useExplorer } from "../store.ts";
 import { nodeMenuEntries } from "./nodeMenu.tsx";
+import { pinEntry, viewMenuEntries } from "./views/viewMenu.tsx";
 
 const I = 14;
 /** Node-menu entries that only make sense for an element on the diagram. */
 const ON_DIAGRAM_ONLY = new Set(["select", "center", "tidy", "hide", "hide-only", "hide-selected"]);
 
 /**
- * A file-tree row's right-click menu: add it (with its file), or go to it; then what the canvas's
- * menu offers for it (parents, children, relations…); last, the routes, depending on the view —
- * every route in the Files view, the ones the diff affects in the Changes view.
+ * A file-tree row's right-click menu, by the main view. The diagram: add it (with its file), or go to
+ * it; then what the canvas's menu offers for it (parents, children, relations…); last, the routes —
+ * every route in the Files view, the ones the diff affects in the Changes view. The render stack or
+ * tree: that view's own menu (viewMenu.tsx), the tree's "Pin as a start" first.
  */
 export function treeMenuEntries(n: TreeNode, changesView: boolean): MenuEntry[] {
   const st = useExplorer.getState();
   const s = st.snapshot;
   if (!s) return [];
   const id = n.id ?? (n.kind === "folder" ? n.key : undefined);
+  // the render stack or tree as the main view: its actions, none of the diagram's (adding, expanding,
+  // the routes): the details, the code, the diff, the editor, Claude — and, in the tree, pinning a start
+  if (st.viewMode !== "diagram") {
+    if (!id || !s.nodes[id]) return [];
+    const pin = pinEntry(id);
+    return viewMenuEntries(id, pin ? [pin] : []);
+  }
   const drawn = new Set(st.graph.elements.map((e) => e.id));
   const entries: MenuEntry[] = [];
   if (id) {

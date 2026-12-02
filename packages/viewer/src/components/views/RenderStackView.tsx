@@ -41,6 +41,8 @@ interface Block {
   badges: StackBadge[];
   /** Handed to its parent as this prop: `{switcher}` before its name (and not on the link). */
   prop?: string;
+  /** A library's element written as a tag: `<Link />`, the package as its role. */
+  tag?: string;
 }
 
 /** A level: the condition's slot (on the link from the parent), then the block. */
@@ -210,8 +212,9 @@ export function RenderStackView() {
     const lay = (n: StackNode, path: number[], left: number, d: number, parent?: GraphNode) => {
       const el = snapshot.nodes[n.id];
       deepest = Math.max(deepest, d + 1);
-      const name = nameOf(el, n.id);
-      const role = el?.nextRole ?? (el?.kind === "serverAction" ? "server action" : undefined);
+      const tag = el?.kind === "external" || el?.kind === "module" ? n.tag : undefined;
+      const name = tag ?? (el?.kind === "component" ? n.tag : undefined) ?? nameOf(el, n.id);
+      const role = tag ? nameOf(el, n.id) : (el?.nextRole ?? (el?.kind === "serverAction" ? "server action" : undefined));
       const side = el && el.kind !== "external" ? boundaryOf(el) : undefined;
       const prop = n.via === "renders" ? n.conditions?.find((c) => c.kind === "prop")?.expr : undefined;
       const conds = n.via === "renders" ? n.conditions?.filter((c) => c.kind !== "prop") : undefined;
@@ -236,6 +239,7 @@ export function RenderStackView() {
             : undefined,
         badges: badgesOf(snapshot, index, n.id, filter),
         prop,
+        tag,
       });
       let at = left;
       n.kids.forEach((k, i) => {
@@ -443,14 +447,14 @@ export function RenderStackView() {
                       {CHANGE_LETTER[change]}
                     </span>
                   )}
-                  {Icon && el?.kind !== "component" && <Icon size={13} aria-hidden />}
+                  {Icon && el?.kind !== "component" && !b.tag && <Icon size={13} aria-hidden />}
                   {b.prop && (
                     <span className="rae-rtree__prop" title={`passed to its parent as the prop "${b.prop}"`}>
                       {`{${b.prop}}`}
                     </span>
                   )}
                   <span className="rae-stack__name">
-                    {el?.kind === "component" ? (
+                    {el?.kind === "component" || b.tag ? (
                       <>
                         <span className="rae-jsx">&lt;</span>
                         {b.name}

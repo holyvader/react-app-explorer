@@ -40,6 +40,8 @@ export interface ElementTreeProps {
    */
   picked?: ReadonlySet<string>;
   onPick?: (keys: string[], how: "toggle" | "range" | "clear") => void;
+  /** Browse mode: rows can be dragged onto the canvas (the diagram is the main view); default yes. */
+  canAdd?: boolean;
   /** Browse mode: a row right-clicked (the file tree's menu), at that point. */
   onRowMenu?: (node: TreeNode, at: { x: number; y: number }) => void;
   /** Shown when there are no rows at all (without a filter). */
@@ -78,7 +80,7 @@ function kindOfRow(n: TreeNode, nodes: Record<string, { kind: NodeKind }> | unde
  * The scanned model as a tree under a filter box. ↓ from the box steps into the tree; ↑/↓ move,
  * →/← (or the chevron) open/close, Enter or Space activates the row — folders included.
  */
-export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef, placeholder, hideFilter, drawn, selectedId, changesOnly, emptyText, commands, onRowMenu, picked, onPick }: ElementTreeProps) {
+export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef, placeholder, hideFilter, drawn, selectedId, changesOnly, emptyText, commands, onRowMenu, picked, onPick, canAdd = true }: ElementTreeProps) {
   const snapshot = useExplorer((s) => s.snapshot);
   const filter = useRelationFilter({ allGroups: true });
   const diffOverlay = useExplorer((s) => s.diffOverlay);
@@ -306,7 +308,7 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
               tabIndex={i === 0 ? 0 : -1}
               style={{ paddingLeft: mode === "browse" ? 10 + r.depth * 12 : 8 + r.depth * 16 }}
               data-picked={addKey && picked?.has(addKey) ? "" : undefined}
-              draggable={mode === "browse" && !!addKey}
+              draggable={mode === "browse" && canAdd && !!addKey}
               onDragStart={(e) => {
                 if (!addKey) return;
                 const ids = picked?.has(addKey) ? [...picked] : [addKey];

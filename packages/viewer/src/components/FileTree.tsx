@@ -61,9 +61,11 @@ export function FileTree() {
     if (filtering) inputRef.current?.focus();
   }, [filtering]);
 
+  // adding (picking rows, dragging them, the panel's routes) is the diagram's: not in the stack or tree
+  const diagramView = useExplorer((s) => s.viewMode === "diagram");
   const onDiagram = useMemo(() => new Set(graph.elements.map((e) => e.id)), [graph]);
   const drawn = useCallback((n: TreeNode) => onDiagram.has(n.id ?? n.key), [onDiagram]);
-  // a row: its details (on the diagram → selected and centred there; else shown with "Add to diagram")
+  // a row: its details (on the diagram, as the main view → selected and centred there; else shown in the details)
   const activate = useCallback(
     (n: TreeNode) => {
       if (!n.id && n.kind !== "folder") return; // the Routes / Libraries groups only open
@@ -71,7 +73,8 @@ export function FileTree() {
       // the render stack as the main view: go there in it first (the place left keeps its details)
       followInView(id);
       const st = useExplorer.getState();
-      if (onDiagram.has(id)) {
+      // (selected and centred on the diagram only while it's the main view)
+      if (st.viewMode === "diagram" && onDiagram.has(id)) {
         st.inspect(undefined);
         st.addNodes([id], { select: id, focus: id });
       } else {
@@ -114,7 +117,7 @@ export function FileTree() {
         className="rae-filetree"
         onContextMenu={(e) => {
           // off the rows (they open their own): the routes
-          if (e.defaultPrevented || !routesEntry(showChanges)) return;
+          if (e.defaultPrevented || !diagramView || !routesEntry(showChanges)) return;
           e.preventDefault();
           setMenu({ at: { x: e.clientX, y: e.clientY } });
         }}
@@ -139,12 +142,12 @@ export function FileTree() {
             <EmptyState icon={<IconDiff />} title="Not comparing" description="Compare (in the toolbar) with a branch or a pull request: its changes show here." />
           </Flex>
         ) : showChanges ? (
-          <ChangesList onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={picked} onPick={onPick} />
+          <ChangesList onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} />
         ) : (
-          <ElementTree mode="browse" onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={picked} onPick={onPick} inputRef={inputRef} placeholder="Filter files…" hideFilter={!filtering} />
+          <ElementTree mode="browse" onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inputRef={inputRef} placeholder="Filter files…" hideFilter={!filtering} />
         )}
       </Flex>
-      {picked.size > 0 && (
+      {diagramView && picked.size > 0 && (
         <Flex align="center" gap="2" px="3" py="2" flexShrink={0} borderTopWidth="1px" borderColor="border" bg="bg.subtle" role="toolbar" aria-label="Picked elements">
           <Text flex="1" minW="0" fontSize={textPx(12)} fontWeight="medium" truncate>
             {picked.size} selected

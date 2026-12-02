@@ -38,7 +38,7 @@ const LAYOUT_MODES = [
   { value: "tree", label: "Tree" },
   { value: "square", label: "Squares" },
 ];
-const SECTIONS = ["Appearance", "Diagram", "Code health", "Editor", "This diagram"] as const;
+const SECTIONS = ["Appearance", "Project", "Diagram", "Code health", "Editor", "This diagram"] as const;
 
 /**
  * One setting: where it's listed, what it's called, a quieter line under it, more words search
@@ -125,6 +125,7 @@ export function SettingsSheet({ onLibraries }: { onLibraries: () => void }) {
   const addWithFile = useExplorer((s) => s.addWithFile);
   const bigFile = useExplorer((s) => s.bigFile);
   const layoutMode = useExplorer((s) => s.layoutMode);
+  const watchFiles = useExplorer((s) => s.watchFiles);
   const hasDiagram = useExplorer((s) => s.visible.length > 0);
   const { setEditor, setShowAssets, setAnimateEdges, setConfirmAbove, setAddWithFile, setBigFile, setLayoutMode, clear, setSettingsOpen } = useExplorer.getState();
 
@@ -173,6 +174,14 @@ export function SettingsSheet({ onLibraries }: { onLibraries: () => void }) {
       hint: DIAGRAM_PALETTES.find((p) => p.value === palette)?.hint,
       keywords: "palette colors kinds",
       control: <Select value={palette} onValueChange={(v) => setDiagramPalette(v as DiagramPaletteId)} options={DIAGRAM_PALETTES} width="130px" size="xs" label="Diagram colours" />,
+    },
+    {
+      id: "watch",
+      section: "Project",
+      label: "Follow file changes",
+      hint: "Saved changes re-read the project in the background: only the files that changed (the working tree, or a comparison with uncommitted changes)",
+      keywords: "watch watcher rescan refresh reload live auto files changes",
+      switch: { checked: watchFiles, onChange: (on: boolean) => useExplorer.getState().setWatchFiles(on) },
     },
     {
       id: "layout",

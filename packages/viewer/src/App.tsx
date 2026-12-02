@@ -11,6 +11,7 @@ import { SettingsSheet } from "./components/settings/SettingsSheet.tsx";
 import { RenderStackView } from "./components/views/RenderStackView.tsx";
 import { RenderTreeView } from "./components/views/RenderTreeView.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
+import { startWatching } from "./lib/watch.ts";
 import { ActivityBar } from "./components/ActivityBar.tsx";
 import { FileTree } from "./components/FileTree.tsx";
 import { LibrariesModal } from "./components/LibrariesModal.tsx";
@@ -99,6 +100,9 @@ export function App() {
       },
     });
   }, [load, refreshList]);
+
+  // the open project's files followed: saved changes re-read it quietly (Settings → Follow file changes)
+  useEffect(() => startWatching(), []);
 
   // On start, as an IDE does: the last project from its cache, then its view read again quietly —
   // once per page (effects run twice in development: a second read would cancel the first).
