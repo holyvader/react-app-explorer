@@ -7,7 +7,7 @@ import { AgentPanel } from "./components/agent/AgentPanel.tsx";
 import { Canvas } from "./components/Canvas.tsx";
 import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
-import { SettingsSheet } from "./components/settings/SettingsSheet.tsx";
+import { SettingsModal } from "./components/settings/SettingsModal.tsx";
 import { CallTreeView } from "./components/views/CallTreeView.tsx";
 import { RenderTreeView } from "./components/views/RenderTreeView.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
@@ -241,10 +241,10 @@ export function App() {
             )}
           </Box>
           <AgentPanel />
-          <SettingsSheet onLibraries={() => setLibrariesOpen(true)} />
           <DetailsPanel />
         </Flex>
       </Flex>
+      <SettingsModal onLibraries={() => setLibrariesOpen(true)} />
       <LibrariesModal open={librariesOpen} onOpenChange={setLibrariesOpen} />
       <ImpactModal />
       <ScanModal open={scanOpen} onOpenChange={setScanOpen} onScanned={(file) => void refreshList(file)} />

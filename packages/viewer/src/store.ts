@@ -152,9 +152,6 @@ interface ExplorerState {
   viewMode: ViewMode;
   /** Where the render stack is (kept per session), and the places Back / Forward lead to while it's shown. */
   stackPlace: StackPlace;
-  /** The render tree's entry point picked to stay in (its tree only; Find searches only it); none: all of them. */
-  treeEntry?: string;
-  setTreeEntry: (id: string | undefined) => void;
   /** Comparing: the render tree lists only the entry points whose tree holds a changed file (remembered; on by default). */
   treeChangedOnly: boolean;
   setTreeChangedOnly: (on: boolean) => void;
@@ -165,9 +162,6 @@ interface ExplorerState {
   setTreeTab: (id: string | undefined) => void;
   pinTreeStart: (dir: string, id: string) => void;
   unpinTreeStart: (dir: string, id: string) => void;
-  /** The render tree shows JSX handed to a component as written: props as `prop={<X />}`, then children, its own render folded (remembered; off by default). */
-  treeAsWritten: boolean;
-  setTreeAsWritten: (on: boolean) => void;
   /** Follow the open project's files: changes re-read it quietly (lib/watch.ts; remembered, on by default). */
   watchFiles: boolean;
   setWatchFiles: (on: boolean) => void;
@@ -313,7 +307,7 @@ interface ExplorerState {
   consumeFocus: () => void;
 }
 
-const KEYS = { editor: "rae.editor", layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", viewMode: "rae.viewMode", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups", treeChangedOnly: "rae.treeChangedOnly", watchFiles: "rae.watchFiles", treeAsWritten: "rae.treeAsWritten", treePins: "rae.treePins" };
+const KEYS = { editor: "rae.editor", layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", viewMode: "rae.viewMode", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups", treeChangedOnly: "rae.treeChangedOnly", watchFiles: "rae.watchFiles", treePins: "rae.treePins" };
 
 export const relationFilterOf = (s: Pick<ExplorerState, "enabled" | "excluded" | "hideAllLibraries" | "showAssets"> & Partial<Pick<ExplorerState, "diffOverlay">>): RelationFilter => ({
   enabled: s.enabled,
@@ -415,8 +409,6 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     // the render stack (until 0.1.41) became the call tree; a view no longer offered reads as the diagram
     viewMode: ((m) => (m === "calls" || m === "stack" ? "calls" : m === "tree" ? "tree" : "diagram"))(readSetting<string>(KEYS.viewMode, "diagram")),
     stackPlace: { path: [] },
-    treeEntry: undefined,
-    setTreeEntry: (id) => set({ treeEntry: id }),
     treeChangedOnly: readSetting(KEYS.treeChangedOnly, true),
     setTreeChangedOnly: (treeChangedOnly) => {
       writeSetting(KEYS.treeChangedOnly, treeChangedOnly);
@@ -435,11 +427,6 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       const treePins = { ...get().treePins, [dir]: (get().treePins[dir] ?? []).filter((p) => p !== id) };
       writeSetting(KEYS.treePins, treePins);
       set({ treePins, treeTab: get().treeTab === id ? undefined : get().treeTab });
-    },
-    treeAsWritten: readSetting(KEYS.treeAsWritten, false),
-    setTreeAsWritten: (treeAsWritten) => {
-      writeSetting(KEYS.treeAsWritten, treeAsWritten);
-      set({ treeAsWritten });
     },
     watchFiles: readSetting(KEYS.watchFiles, true),
     setWatchFiles: (watchFiles) => {

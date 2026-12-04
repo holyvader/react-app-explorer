@@ -210,20 +210,28 @@ if ((await drawnIds()) !== stored) fail("diagram not restored after reload");
 
 // Libraries filter: showing react brings it back into relation lists.
 await page.getByRole("button", { name: "Settings (⌘,)" }).click();
-await page.getByRole("button", { name: "Choose…" }).click();
-const dialog = page.getByRole("dialog");
+const settings = page.getByRole("dialog", { name: "Settings" });
+await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Diagram", exact: true }).click();
+if (outDir) await page.screenshot({ path: `${outDir}/settings.png` });
+await settings.getByRole("button", { name: "Choose…" }).click();
+const dialog = page.getByRole("dialog", { name: "3rd-party libraries" });
 await dialog.getByText("react", { exact: true }).click();
 if (!(await dialog.getByRole("checkbox", { name: "react", exact: true }).isChecked())) fail("react checkbox did not toggle on");
 await page.keyboard.press("Escape");
-// the settings sheet stays docked: it shows the new count
-if ((await page.getByText("1 hidden", { exact: true }).count()) !== 1) fail("settings should report 1 hidden library");
+// Esc closed only the libraries: the settings, under it, show the new count
+if ((await settings.getByText("1 hidden", { exact: true }).count()) !== 1) fail("settings should report 1 hidden library");
+// searching lists matches from every section
+await settings.getByRole("textbox", { name: "Search settings" }).fill("editor");
+if ((await settings.getByText("Open files in").count()) !== 1) fail("search should find the editor setting");
 // ⌘, closes it
 await page.keyboard.press("Meta+Comma");
-if ((await page.getByRole("complementary", { name: "Settings" }).count()) !== 0) fail("⌘, should close the settings");
+await page.waitForTimeout(300);
+if ((await page.getByRole("dialog", { name: "Settings" }).count()) !== 0) fail("⌘, should close the settings");
 
 // Opening a project from the UI: the react-app fixture, its path typed in the Open dialog.
 const reactApp = new URL("../../fixtures/react-app", import.meta.url).pathname;
-await page.getByRole("button", { name: "Open project…" }).click();
+await page.getByRole("button", { name: /Switch folder|Open a folder/ }).click();
+await page.getByText("Browse for a folder…").click();
 await page.getByRole("dialog").getByRole("button", { name: "Edit path" }).click();
 await page.getByPlaceholder(/path\/to\/app/).fill(reactApp);
 await page.getByRole("dialog").getByRole("button", { name: "Go", exact: true }).click();

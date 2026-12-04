@@ -14,7 +14,7 @@ const ON_DIAGRAM_ONLY = new Set(["select", "center", "tidy", "hide", "hide-only"
  * A file-tree row's right-click menu, by the main view. The diagram: add it (with its file), or go to
  * it; then what the canvas's menu offers for it (parents, children, relations…); last, the routes —
  * every route in the Files view, the ones the diff affects in the Changes view. The render stack or
- * tree: that view's own menu (viewMenu.tsx), the tree's "Pin as a start" first.
+ * tree: that view's own menu (viewMenu.tsx), the tree's "Open in new tab" first.
  */
 export function treeMenuEntries(n: TreeNode, changesView: boolean): MenuEntry[] {
   const st = useExplorer.getState();

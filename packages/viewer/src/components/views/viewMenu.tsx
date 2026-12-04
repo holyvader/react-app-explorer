@@ -1,5 +1,5 @@
 import type { MenuEntry } from "@rae/design-system";
-import { IconCode, IconCodeDiff, IconCopy, IconFile, IconOpen, IconPin, IconSelect } from "@rae/design-system/icons";
+import { IconCode, IconCodeDiff, IconCopy, IconFile, IconNewTab, IconOpen, IconSelect } from "@rae/design-system/icons";
 import { changeOf, isComparison } from "../../lib/diff.ts";
 import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
@@ -53,7 +53,7 @@ export function viewMenuEntries(id: string, extra: MenuEntry[] = []): MenuEntry[
 }
 
 /**
- * "Pin as a start" / "Unpin this start" (the render tree's tabs) — only while the render tree is the
+ * "Open in new tab" / "Close its tab" (the render tree's tabs) — only while the render tree is the
  * main view, for a component, route or file; from the tree's rows and the file tree alike.
  */
 export function pinEntry(id: string): MenuEntry | undefined {
@@ -65,8 +65,8 @@ export function pinEntry(id: string): MenuEntry | undefined {
   return {
     type: "item",
     value: "pin",
-    label: isPinned ? "Unpin this start" : "Pin as a start",
-    icon: <IconPin size={I} />,
+    label: isPinned ? "Close its tab" : "Open in new tab",
+    icon: <IconNewTab size={I} />,
     onSelect: () => (isPinned ? st.unpinTreeStart(dir, id) : st.pinTreeStart(dir, id)),
   };
 }

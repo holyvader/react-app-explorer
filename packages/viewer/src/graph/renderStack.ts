@@ -22,6 +22,8 @@ export interface StackNode {
   /** A library's element, or JSX only resolved to a file (`<SomeContext.Provider>`): the tag it's written as; the node is the package / file. */
   tag?: string;
   kids: StackNode[];
+  /** Where the tree stopped at `STACK_LIMIT` elements (the deepest point; one per tree): more are under it than listed. */
+  cut?: boolean;
   /** Leaves under it (1 for a leaf): its width in the icicle. */
   leaves: number;
 }
@@ -131,6 +133,8 @@ function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: Li
     walk(s.nodes[id]?.renderTree ?? []);
     const add = (to: string, kind: StackNode["via"], conds?: Condition[], inner?: JsxNode[], tag?: string): StackNode | undefined => {
       if (count >= STACK_LIMIT) {
+        // (only where it first stopped, the deepest point: the elements above it stop after it in turn)
+        if (!truncated) node.cut = true;
         truncated = true;
         return undefined;
       }

@@ -1,5 +1,5 @@
-import { ActionIconButton, ContextMenu, type MenuEntry, SearchSelect, Switch } from "@rae/design-system";
-import { IconBack, IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconExternal, IconFile, IconForward, IconPin, IconRenderTree, IconSelect, IconWarning } from "@rae/design-system/icons";
+import { ActionIconButton, ContextMenu, type MenuEntry, Switch } from "@rae/design-system";
+import { IconBack, IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconExternal, IconFile, IconForward, IconRenderTree, IconSelect, IconWarning } from "@rae/design-system/icons";
 import type { ChangeKind, GraphNode } from "@rae/schema";
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { badgesOf, type FileChanges, pinnedTree, renderForest, STACK_LIMIT, type StackBadge, type StackNode, treeFileChanges } from "../../graph/renderStack.ts";
@@ -23,7 +23,6 @@ const OPEN_ALL = 80;
 const COND_MAX = 60;
 const BADGE_MARK: Record<StackBadge["kind"], string> = { function: "ƒ", type: "{}", hook: "⚓" };
 const CHANGE_ORDER: ChangeKind[] = ["added", "changed", "removed"];
-const CHANGE_BG: Record<ChangeKind, string> = { added: "diff.added.solid", changed: "diff.changed.solid", removed: "diff.removed.solid" };
 
 
 /** A condition on its own line, above what it renders: not an element, not focusable. */
@@ -70,7 +69,14 @@ interface SectionRow {
   label: string;
 }
 
-type Row = ElRow | WhenRow | SectionRow;
+/** Where the tree stopped at `STACK_LIMIT` elements: a quiet line after the kids that were listed. */
+interface CutRow {
+  kind: "cut";
+  key: string;
+  depth: number;
+}
+
+type Row = ElRow | WhenRow | SectionRow | CutRow;
 type Item = { k: StackNode; i: number; conds: string[]; prop?: string };
 
 const keyOf = (path: readonly (number | string)[]) => path.join(".");
@@ -116,16 +122,6 @@ export function RenderTreeView() {
   const changedOnlySetting = useExplorer((s) => s.treeChangedOnly);
   const changedOnly = !!snapshot?.diff && changedOnlySetting;
   const shows = useCallback((id: string) => !changedOnly || changes.has(id), [changedOnly, changes]);
-  const asWritten = useExplorer((s) => s.treeAsWritten);
-  // the entry point picked to stay in: its tree alone (a "not reached" one too); none, or gone: all
-  const entryId = useExplorer((s) => s.treeEntry);
-  const picked = useMemo(() => {
-    if (!forest || !entryId) return undefined;
-    const i = forest.entries.findIndex((e) => e.id === entryId);
-    if (i >= 0) return { node: forest.entries[i]!, path: [i] as (number | string)[] };
-    const r = forest.rest.findIndex((e) => e.id === entryId);
-    return r >= 0 ? { node: forest.rest[r]!, path: ["r", r] as (number | string)[] } : undefined;
-  }, [forest, entryId]);
   // pinned starts: tabs over the tree (per project); a pin's tab shows its tree alone
   const allPins = useExplorer((s) => s.treePins);
   const tab = useExplorer((s) => s.treeTab);
@@ -150,7 +146,7 @@ export function RenderTreeView() {
       // as written, a component handed JSX: that JSX is what's under it (each prop as its attribute,
       // then its children) — always shown; what it renders itself opens from the icon by its name
       // (a route isn't a call: its pending / error components aren't handed JSX, its routes not its own render)
-      const handed = asWritten && el?.kind !== "route" ? items.filter((x) => x.prop) : [];
+      const handed = el?.kind !== "route" ? items.filter((x) => x.prop) : [];
       const own = items.filter((x) => !handed.includes(x));
       // only a component has a render of its own to tuck away; anything else lists the rest after
       const ownRender = handed.length && own.length && el?.kind === "component" ? own.map((x) => x.k) : undefined;
@@ -160,7 +156,7 @@ export function RenderTreeView() {
         key: keyOf(path),
         depth,
         el,
-        branch: handed.length ? true : n.kids.length > 0,
+        branch: handed.length ? true : n.kids.length > 0 || !!n.cut,
         libOnly: !handed.length && libOnly,
         side: side !== (above ?? "server") ? side : undefined,
         prop,
@@ -168,7 +164,13 @@ export function RenderTreeView() {
         ownRender,
         handed: handed.length > 0,
       });
-      if (!handed.length) return emit(items, path, depth + 1, side);
+      // (where the tree stopped: said after what was listed, only to who opens this far)
+      const cutHere = () => n.cut && out.push({ kind: "cut", key: `${keyOf(path)}~cut`, depth: depth + 1 });
+      if (!handed.length) {
+        emit(items, path, depth + 1, side);
+        cutHere();
+        return;
+      }
       for (const name of [...new Set(handed.filter((x) => x.prop !== "children").map((x) => x.prop!))]) {
         const mine = handed.filter((x) => x.prop === name);
         if (mine.length === 1) {
@@ -181,6 +183,7 @@ export function RenderTreeView() {
       }
       emit(handed.filter((x) => x.prop === "children").map((x) => ({ ...x, prop: undefined })), path, depth + 1, side);
       if (!ownRender) emit(own, path, depth + 1, side);
+      cutHere();
     };
     // siblings in a row whose next condition is the same go under one ◇ line, with what's left of theirs
     const emit = (items: Item[], path: (number | string)[], depth: number, above?: string) => {
@@ -202,10 +205,6 @@ export function RenderTreeView() {
       walk(pinned, ["p"], 0);
       return out;
     }
-    if (picked) {
-      walk(picked.node, picked.path, 0);
-      return out;
-    }
     // (keys keep each entry point's index, whichever are left out)
     forest.entries.forEach((e, i) => shows(e.id) && walk(e, [i], 0));
     const rest = forest.rest.filter((e) => shows(e.id));
@@ -214,19 +213,19 @@ export function RenderTreeView() {
       forest.rest.forEach((e, i) => shows(e.id) && walk(e, ["r", i], 1));
     }
     return out;
-  }, [forest, snapshot, picked, pinned, shows, asWritten]);
+  }, [forest, snapshot, pinned, shows]);
   const elements = useMemo(() => all.filter((r): r is ElRow => r.kind === "el"), [all]);
   // what's open, per tree (a new snapshot or filter starts over); the "not reached" branch starts closed
   // (each tab keeps its own: back on a tab, it's as you left it)
   const tabKey = pinned ? `pin:${tab}` : "all";
   // (what the open rows belong to: the tab's tree and how it's drawn — not the row list, rebuilt on every switch)
-  const source: object | undefined = pinned ?? picked?.node ?? forest;
-  const variant = `${asWritten}|${changedOnly}`;
+  const source: object | undefined = pinned ?? forest;
+  const variant = `${changedOnly}`;
   const [openByTab, setOpen] = useState<Record<string, { of?: object; variant: string; keys: ReadonlySet<string> }>>({});
   const open = openByTab[tabKey];
   const openKeys = useMemo(
-    () => (open && open.of === source && open.variant === variant ? open.keys : new Set(elements.filter((r) => r.branch && (!!r.handed || (!r.libOnly && (picked || pinned || !r.key.startsWith("r.")) && (elements.length <= OPEN_ALL || r.key.split(".").length <= OPEN_DEPTH - 1)))).map((r) => r.key))),
-    [open, source, variant, elements, picked, pinned],
+    () => (open && open.of === source && open.variant === variant ? open.keys : new Set(elements.filter((r) => r.branch && (!!r.handed || (!r.libOnly && (pinned || !r.key.startsWith("r.")) && (elements.length <= OPEN_ALL || r.key.split(".").length <= OPEN_DEPTH - 1)))).map((r) => r.key))),
+    [open, source, variant, elements, pinned],
   );
   const setKeys = (keys: ReadonlySet<string>) => setOpen((o) => ({ ...o, [tabKey]: { of: source, variant, keys } }));
   const toggle = (key: string, to?: boolean) => {
@@ -246,14 +245,10 @@ export function RenderTreeView() {
 
   // a tree click lands here: the branches down to its rows open (once per click), then scrolled to
   const [seenFocus, setSeenFocus] = useState(focus?.n);
-  // (not in the entry point picked: all of them come back first, then it's looked for again)
-  // (nor in the pinned start's tab: back to All)
-  const elsewhere = !!focus && focus.n !== seenFocus && (!!picked || !!pinned) && !elements.some(marks);
+  // (not in the open tab's tree: back to All, then it's looked for again)
+  const elsewhere = !!focus && focus.n !== seenFocus && !!pinned && !elements.some(marks);
   useEffect(() => {
-    if (!elsewhere) return;
-    const st = useExplorer.getState();
-    if (st.treeTab) st.setTreeTab(undefined);
-    else st.setTreeEntry(undefined);
+    if (elsewhere) useExplorer.getState().setTreeTab(undefined);
   }, [elsewhere]);
   if (focus && focus.n !== seenFocus && !elsewhere) {
     setSeenFocus(focus.n);
@@ -322,19 +317,6 @@ export function RenderTreeView() {
       (el as HTMLElement | null)?.focus();
     }
   };
-  // a picker row: its name, and what changed in its tree's files (comparing)
-  const entryOption = (id: string) => {
-    const by = diffOverlay ? changes.get(id) : undefined;
-    return {
-      value: id,
-      label: nameOf(snapshot.nodes[id], id, true),
-      badges: by
-        ? CHANGE_ORDER.filter((c) => by[c].length).map((c) => ({ text: `${CHANGE_LETTER[c]} ${by[c].length}`, bg: CHANGE_BG[c], title: `${by[c].length} ${CHANGE_WORD[c]} file${by[c].length > 1 ? "s" : ""}` }))
-        : undefined,
-    };
-  };
-  // the trees cut at STACK_LIMIT among those shown
-  const cut = pinned ? [] : picked ? forest.cut.filter((id) => id === picked.node.id) : forest.cut.filter(shows);
   const branches = [...elements.filter((r) => r.branch).map((r) => r.key), ...all.filter((r) => r.kind === "section").map((r) => r.key)];
   const rowMenu = (e: MouseEvent, r: ElRow) => {
     e.preventDefault();
@@ -353,65 +335,17 @@ export function RenderTreeView() {
 
   return (
     <div className="rae-view rae-rtree" aria-label="Render tree">
-      <div className="rae-view__bar">
-        {missing && (
+      {missing && (
+        <div className="rae-view__bar">
           <p className="rae-view__note" role="status">
             <b>{displayName(missing)}</b> isn't in any {isRoutes ? "route's" : "entry point's"} render tree: its details are on the right.
           </p>
-        )}
-        <div className="rae-rtree__tools">
-          {/* a tree too big to list whole: said once, small, the entry points cut in its tooltip */}
-          {cut.length > 0 && (
-            <span className="rae-rtree__warn" role="status" title={`Listed up to the first ${STACK_LIMIT} elements: ${cut.map((id) => nameOf(snapshot.nodes[id], id, true)).join(", ")}`}>
-              <IconWarning size={13} aria-hidden />
-              {picked ? "Cut" : cut.length === 1 ? "1 entry point cut" : `${cut.length} entry points cut`} at {STACK_LIMIT} elements
-            </span>
-          )}
-          <span className="rae-rtree__tools-gap" />
-          {/* JSX handed to a component as written (props as attributes, then children), or where it renders */}
-          <Switch size="xs" checked={asWritten} onCheckedChange={(on) => useExplorer.getState().setTreeAsWritten(on)} label="Show what a component is handed as written: props, then children">
-            <span className="rae-rtree__switch">As written</span>
-          </Switch>
-          {/* comparing: only what changed, or everything */}
-          {snapshot.diff && (
-            <Switch size="xs" checked={changedOnlySetting} onCheckedChange={(on) => useExplorer.getState().setTreeChangedOnly(on)} label="Only entry points with changes">
-              <span className="rae-rtree__switch">Changed only</span>
-            </Switch>
-          )}
-          {/* stay in one entry point: its tree alone, Find in it alone */}
-          <SearchSelect
-            label="Entry point"
-            size="xs"
-            width="440px"
-            placeholder="Filter entry points…"
-            value={picked ? entryId! : ""}
-            disabled={!!pinned}
-            onValueChange={(v) => useExplorer.getState().setTreeEntry(v || undefined)}
-            options={[
-              { value: "", label: `All${changedOnly ? " changed" : ""} ${isRoutes ? "routes" : "entry points"}` },
-              ...forest.entries.filter((e) => shows(e.id)).map((e) => entryOption(e.id)),
-              ...forest.rest.filter((e) => shows(e.id)).map((e) => ({ ...entryOption(e.id), group: "Not reached from an entry point" })),
-            ]}
-          />
-          {/* everything open is a lot across every entry point: only within one */}
-          <ActionIconButton
-            label={picked || pinned ? "Expand all" : "Expand all: pick an entry point first"}
-            icon={<IconExpandAll />}
-            size="xs"
-            w="28px"
-            h="28px"
-            minW="28px"
-            color="kind.module.fg"
-            disabled={!picked && !pinned}
-            onClick={() => setKeys(new Set(branches))}
-          />
-          <ActionIconButton label="Collapse all" icon={<IconCollapseAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set(pinned ? ["p"] : picked ? [picked.path.join(".")] : []))} />
         </div>
-      </div>
+      )}
 
-      {/* pinned starts: All, then each pin (its tree alone; its letter when it changed) */}
-      {pins.length > 0 && (
-        <div className="rae-rtree__tabs" role="tablist" aria-label="Starts">
+      {/* tabs: All, then each start opened in a tab (its tree alone; its letter when it changed); a middle click closes one */}
+      <div className="rae-rtree__tabs">
+        <div className="rae-rtree__tablist" role="tablist" aria-label="Starts">
           <button type="button" role="tab" aria-selected={!pinned} className="rae-rtree__tab" onClick={() => useExplorer.getState().setTreeTab(undefined)}>
             All
           </button>
@@ -419,10 +353,18 @@ export function RenderTreeView() {
             const el = snapshot.nodes[id]!;
             const change = diffOverlay ? changeOf(snapshot, id) : undefined;
             const label = el.kind === "component" ? `<${displayName(el)} />` : nameOf(el, id, true);
+            const close = () => snapshot.rootDir && useExplorer.getState().unpinTreeStart(snapshot.rootDir, id);
             return (
-              <span key={id} role="tab" aria-selected={pinned?.id === id} className="rae-rtree__tab" data-change={change}>
-                <button type="button" className="rae-rtree__tab-open" title={`${label} — a pinned start`} onClick={() => useExplorer.getState().setTreeTab(id)}>
-                  <IconPin size={12} aria-hidden />
+              <span
+                key={id}
+                role="tab"
+                aria-selected={pinned?.id === id}
+                className="rae-rtree__tab"
+                data-change={change}
+                onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+                onAuxClick={(e) => e.button === 1 && close()}
+              >
+                <button type="button" className="rae-rtree__tab-open" title={`${label} — middle click closes`} onClick={() => useExplorer.getState().setTreeTab(id)}>
                   <span className="rae-rtree__tab-name">{label}</span>
                   {change && (
                     <span className="rae-stack__change" data-change={change} title={`${CHANGE_WORD[change]} in this diff`}>
@@ -430,14 +372,35 @@ export function RenderTreeView() {
                     </span>
                   )}
                 </button>
-                <button type="button" className="rae-rtree__tab-close" aria-label={`Unpin ${label}`} title="Unpin" onClick={() => snapshot.rootDir && useExplorer.getState().unpinTreeStart(snapshot.rootDir, id)}>
+                <button type="button" className="rae-rtree__tab-close" aria-label={`Close ${label}`} title="Close" onClick={close}>
                   ✕
                 </button>
               </span>
             );
           })}
         </div>
-      )}
+        <div className="rae-rtree__tools">
+          {/* comparing: only what changed, or everything */}
+          {snapshot.diff && (
+            <Switch size="xs" checked={changedOnlySetting} onCheckedChange={(on) => useExplorer.getState().setTreeChangedOnly(on)} label="Only entry points with changes">
+              <span className="rae-rtree__switch">Changed only</span>
+            </Switch>
+          )}
+          {/* everything open is a lot across every entry point: only within a tab */}
+          <ActionIconButton
+            label={pinned ? "Expand all" : "Expand all: open a start in a tab first"}
+            icon={<IconExpandAll />}
+            size="xs"
+            w="28px"
+            h="28px"
+            minW="28px"
+            color="kind.module.fg"
+            disabled={!pinned}
+            onClick={() => setKeys(new Set(branches))}
+          />
+          <ActionIconButton label="Collapse all" icon={<IconCollapseAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set(pinned ? ["p"] : []))} />
+        </div>
+      </div>
 
       <div className="rae-view__scroll">
         <div className="rae-rtree__list" role="tree" aria-label="Render tree" ref={list}>
@@ -461,6 +424,16 @@ export function RenderTreeView() {
                 </div>
               );
             }
+            if (r.kind === "cut")
+              return (
+                <div key={r.key} role="none" className="rae-rtree__group" style={{ paddingLeft: 8 + r.depth * 18 }} title={`The tree is listed up to its first ${STACK_LIMIT} elements: what else renders here isn't shown`}>
+                  {guides(r.depth)}
+                  <span className="rae-rtree__warn">
+                    <IconWarning size={13} aria-hidden />
+                    More not listed: cut at {STACK_LIMIT} elements
+                  </span>
+                </div>
+              );
             if (r.kind === "when") {
               // one element's condition: part of its item (a click opens it)
               const owner = r.own ? rows[i + 1] : undefined;

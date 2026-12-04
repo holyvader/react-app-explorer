@@ -1,12 +1,11 @@
-import { ActionIconButton, ContextMenu, type MenuEntry, SegmentedControl } from "@rae/design-system";
+import { ActionIconButton, ContextMenu, type MenuEntry } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconSelect } from "@rae/design-system/icons";
 import type { GraphNode } from "@rae/schema";
 import { type MouseEvent, useMemo, useState } from "react";
-import { type CallMode, type CallRow, callersOf, callTree } from "../../graph/callTree.ts";
+import { type CallRow, callersOf, callTree } from "../../graph/callTree.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
-import { usePersistentState } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
 import { viewMenuEntries } from "./viewMenu.tsx";
@@ -27,9 +26,7 @@ interface Flat {
 /**
  * The toolbar's View → Call tree: what the selected component, hook or function calls — hooks,
  * functions, server actions — down to its API calls, where it stops (the API may be another repo,
- * another language). "Boundaries only" keeps hooks, actions and what touches data (API calls, React
- * Query queries, mutations, invalidations), the pure helpers between them folded into one row; "All
- * calls" every call. An invalidation lists the queries it refreshes and who reads them. Below: who
+ * another language). Every call is shown. An invalidation lists the queries it refreshes and who reads them. Below: who
  * calls it. Selecting something outside the tree starts it there; a double-click on a row too.
  */
 export function CallTreeView() {
@@ -37,7 +34,6 @@ export function CallTreeView() {
   const index = useExplorer((s) => s.index);
   const selectedId = useExplorer((s) => s.inspectedId ?? s.selectedId);
   const diffOverlay = useExplorer((s) => s.diffOverlay);
-  const [mode, setMode] = usePersistentState<CallMode>("rae.callMode", "boundaries");
   const [root, setRoot] = useState<string>();
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[] }>();
 
@@ -54,17 +50,17 @@ export function CallTreeView() {
         .sort((a, b) => (a.loc?.line ?? 0) - (b.loc?.line ?? 0));
       const rows: CallRow[] = [];
       let truncated = false;
-      const own = callTree(snapshot, index, n.id, mode);
+      const own = callTree(snapshot, index, n.id);
       if (own.rows.length) rows.push({ kind: "el", id: n.id, via: "call", kids: own.rows });
       for (const d of decls) {
-        const t = callTree(snapshot, index, d.id, mode);
+        const t = callTree(snapshot, index, d.id);
         truncated ||= t.truncated;
         if (t.rows.length) rows.push({ kind: "el", id: d.id, via: "call", kids: t.rows, site: d.loc ? { from: d.id, line: d.loc.line } : undefined });
       }
       return { rows, truncated, decls: decls.length };
     }
-    return STARTS.has(n.kind) ? callTree(snapshot, index, n.id, mode) : { rows: [], truncated: false };
-  }, [snapshot, index, root, mode]);
+    return STARTS.has(n.kind) ? callTree(snapshot, index, n.id) : { rows: [], truncated: false };
+  }, [snapshot, index, root]);
   // every row (folded or not), in order
   const all = useMemo(() => {
     const out: Flat[] = [];
@@ -78,7 +74,7 @@ export function CallTreeView() {
     walk(tree?.rows ?? [], "", 0);
     return out;
   }, [tree]);
-  const inTree = useMemo(() => new Set(all.flatMap((f) => (f.row.kind === "el" || f.row.kind === "query" ? [f.row.id] : f.row.kind === "helpers" ? f.row.ids : []))), [all]);
+  const inTree = useMemo(() => new Set(all.flatMap((f) => (f.row.kind === "el" || f.row.kind === "query" ? [f.row.id] : []))), [all]);
 
   // the selection starts the tree — unless it's already in it (a row clicked, Find): then it's only marked
   const [seenSelection, setSeenSelection] = useState<string>();
@@ -217,15 +213,6 @@ export function CallTreeView() {
             <span className="rae-calls__what">{isFile ? `· ${tree?.rows.filter((r) => r.kind === "el" && r.id !== rootNode.id).length ?? 0} of ${tree?.decls ?? 0} declarations call something` : "calls"}</span>
           </span>
           <span className="rae-rtree__tools-gap" />
-          <SegmentedControl
-            label="Which calls"
-            value={mode}
-            onValueChange={(v) => setMode(v as CallMode)}
-            options={[
-              { value: "boundaries", label: "Boundaries only", title: "Hooks, actions and what touches data; the pure helpers between them folded" },
-              { value: "all", label: "All calls" },
-            ]}
-          />
           <ActionIconButton label="Expand all" icon={<IconExpandAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set(all.filter(branchable).map((f) => f.key)))} />
           <ActionIconButton label="Collapse all" icon={<IconCollapseAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set())} />
         </div>
@@ -235,7 +222,7 @@ export function CallTreeView() {
         <div className="rae-rtree__list" role="tree" aria-label={`What ${displayName(rootNode)} calls`}>
           {rows.length === 0 && (
             <p className="rae-view__note rae-rtree__empty">
-              {isFile ? "Nothing in this file calls anything" : "It calls nothing"} of the project's or a library's{mode === "boundaries" ? " that touches data (switch to All calls for every call)" : ""}.
+              {isFile ? "Nothing in this file calls anything" : "It calls nothing"} of the project's or a library's.
             </p>
           )}
           {rows.map((f) => {
@@ -293,19 +280,6 @@ export function CallTreeView() {
                   <span className="rae-calls__path">{row.name}()</span>
                   <span className="rae-calls__dim">{pkg?.name ?? "a library"}</span>
                   {siteLink(row.owner, row.line)}
-                </div>
-              );
-            }
-            if (row.kind === "helpers") {
-              const names = row.ids.map((id) => snapshot.nodes[id]?.name ?? id);
-              return (
-                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} title={`Pure helpers (no hooks, data or API): ${names.join(", ")}`}>
-                  {guides(f.depth)}
-                  {chev}
-                  <span className="rae-calls__helpers">
-                    +{names.length} helper{names.length > 1 ? "s" : ""} · {names.slice(0, 3).join(", ")}
-                    {names.length > 3 ? "…" : ""}
-                  </span>
                 </div>
               );
             }

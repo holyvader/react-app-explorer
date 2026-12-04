@@ -11,7 +11,7 @@ export {
   ChevronDown as IconChevronDown,
   ChevronRight as IconChevronRight,
   ChevronUp as IconChevronUp,
-  Pin as IconPin,
+  SquarePlus as IconNewTab,
   ChevronsDownUp as IconCollapseAll,
   ChevronsUpDown as IconExpandAll,
   ChevronsDown as IconChevronsDown,

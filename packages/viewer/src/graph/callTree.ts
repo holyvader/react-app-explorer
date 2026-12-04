@@ -23,11 +23,7 @@ export type CallRow =
   | { kind: "query"; id: string; key: string[]; readers: string[]; line: number }
   | { kind: "context"; name: string; owner: string; providers: string[]; line?: number }
   /** A library's hook or function it calls (`useParams` from the router, `queryOptions`…); `lib`: the package's node, if known. */
-  | { kind: "lib"; name: string; lib?: string; via: "hook" | "call"; owner: string; line?: number }
-  | { kind: "helpers"; ids: string[] };
-
-/** Boundaries only: hooks, server actions and what touches data (an API, a query, an invalidation); the pure helpers between them fold. All: every call. */
-export type CallMode = "boundaries" | "all";
+  | { kind: "lib"; name: string; lib?: string; via: "hook" | "call"; owner: string; line?: number };
 
 const CALLS: Record<string, "hook" | "call" | "action"> = { usesHook: "hook", invokes: "call", invokesAction: "action" };
 const MAX_DEPTH = 14;
@@ -63,12 +59,6 @@ export function hasCallTree(s: Snapshot, index: GraphIndex, id: string): boolean
     !!x.libraryCalls?.some((c) => !COMMON_LIBS.test(s.nodes[c.lib]?.name ?? ""));
   if (n.kind === "module") return own(n) || (index.out.get(n.id) ?? []).some((e) => e.kind === "declares" && s.nodes[e.to] && CALLERS.has(s.nodes[e.to]!.kind) && own(s.nodes[e.to]!));
   return CALLERS.has(n.kind) && own(n);
-}
-
-/** Whether an element is a stop worth showing on its own: a hook, a server action, or anything that touches data. */
-export function isBoundary(n: GraphNode | undefined): boolean {
-  if (!n) return false;
-  return n.kind === "hook" || n.kind === "serverAction" || !!n.apiCalls?.length || !!n.queries?.length || !!n.invalidatesQueries?.length;
 }
 
 /** What it calls (the project's own: hooks, functions, server actions; not libraries, not types), in source order. */
@@ -110,7 +100,7 @@ function refreshed(s: Snapshot, index: GraphIndex, key: string[]): CallRow[] {
 }
 
 /** The call tree under an element. */
-export function callTree(s: Snapshot, index: GraphIndex, rootId: string, mode: CallMode): { rows: CallRow[]; truncated: boolean } {
+export function callTree(s: Snapshot, index: GraphIndex, rootId: string): { rows: CallRow[]; truncated: boolean } {
   let count = 0;
   let truncated = false;
   const grow = (id: string, path: ReadonlySet<string>, depth: number): CallRow[] => {
@@ -140,7 +130,6 @@ export function callTree(s: Snapshot, index: GraphIndex, rootId: string, mode: C
     // (the project's own hooks are calls, rows of their own; a context read is a CONTEXT row)
     for (const h of n.hooksUsed ?? []) if (isLibraryHook(s, h)) lib(h.hook, h.targetId, "hook", h.loc?.line);
     for (const c of n.libraryCalls ?? []) lib(c.name, c.lib, "call", c.line);
-    const helpers: string[] = [];
     const add = (to: string, via: "hook" | "call" | "action", site?: CallSite) => {
       if (++count > MAX_ROWS) {
         truncated = true;
@@ -148,28 +137,7 @@ export function callTree(s: Snapshot, index: GraphIndex, rootId: string, mode: C
       }
       rows.push({ kind: "el", id: to, via, kids: grow(to, next, depth + 1), site });
     };
-    for (const c of calleesOf(s, index, id)) {
-      if (mode === "all" || isBoundary(s.nodes[c.id])) {
-        add(c.id, c.via, c.line ? { from: id, line: c.line } : undefined);
-        continue;
-      }
-      // a pure helper: the boundaries under it (through other helpers) lifted here, the helpers counted
-      const stack = [c.id];
-      const passed = new Set<string>();
-      while (stack.length) {
-        const h = stack.pop()!;
-        if (passed.has(h) || next.has(h)) continue;
-        passed.add(h);
-        helpers.push(h);
-        for (const d of calleesOf(s, index, h)) {
-          if (isBoundary(s.nodes[d.id])) {
-            // (called inside the helper: that's where its line is)
-            if (!rows.some((r) => r.kind === "el" && r.id === d.id)) add(d.id, d.via, d.line ? { from: h, line: d.line } : undefined);
-          } else stack.push(d.id);
-        }
-      }
-    }
-    if (helpers.length) rows.push({ kind: "helpers", ids: [...new Set(helpers)] });
+    for (const c of calleesOf(s, index, id)) add(c.id, c.via, c.line ? { from: id, line: c.line } : undefined);
     return rows;
   };
   const rows = grow(rootId, new Set(), 0);

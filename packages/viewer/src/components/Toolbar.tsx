@@ -1,11 +1,10 @@
-import { ActionIconButton, Box, BrandMark, Button, ContextMenu, Flex, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
+import { ActionIconButton, Box, BrandMark, ContextMenu, Flex, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
 import { GitControls } from "./git/GitControls.tsx";
 import {
   IconAgent,
   IconCheck,
   IconRedo,
-  IconFolderOpen,
   IconUndo,
   IconViewDiagram,
   IconViewOptions,
@@ -26,7 +25,7 @@ export interface ToolbarProps {
   onManageSnapshots: () => void;
 }
 
-/** The app bar: mark, the project switcher and git, history, view options and Open. A comparison adds the `DiffBar` under it. */
+/** The app bar: mark, the project switcher and git, history, view options. A comparison adds the `DiffBar` under it. */
 export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: ToolbarProps) {
   const canUndo = useExplorer((s) => s.past.length > 0);
   const canRedo = useExplorer((s) => s.future.length > 0);
@@ -64,10 +63,6 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
         <ViewButton />
         <SettingsButton />
       </ToolGroup>
-      <Divider />
-      <Button size="xs" h="30px" px="11px" variant="outline" borderColor="border.emphasized" bg="bg.subtle" _hover={{ bg: "border" }} fontSize={textPx(12.5)} fontWeight="medium" gap="7px" rounded="l2" onClick={onScan} aria-label="Open project…">
-        <IconFolderOpen size={14} /> Open
-      </Button>
     </Flex>
   );
 }
@@ -102,7 +97,7 @@ function AgentButton() {
   );
 }
 
-/** Opens and closes the settings sheet (components/settings/SettingsSheet.tsx); pressed while it's open. */
+/** Opens and closes the settings dialog (components/settings/SettingsModal.tsx); pressed while it's open. */
 function SettingsButton() {
   const open = useExplorer((s) => s.settingsOpen);
   return (

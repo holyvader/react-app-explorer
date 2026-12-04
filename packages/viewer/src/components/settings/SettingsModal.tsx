@@ -1,13 +1,11 @@
 import {
-  ActionIconButton,
   Box,
   Button,
   DIAGRAM_PALETTES,
   type DiagramPaletteId,
   Flex,
   Input,
-  Panel,
-  PanelBar,
+  Modal,
   SearchInput,
   SegmentedControl,
   Select,
@@ -23,22 +21,18 @@ import {
   useDiagramPalette,
   useTextSize,
 } from "@rae/design-system";
-import { IconClear, IconClose, IconLibrary } from "@rae/design-system/icons";
-import { Fragment, type ReactNode, useEffect, useRef, useState } from "react";
+import { IconClear, IconLibrary } from "@rae/design-system/icons";
+import { Fragment, type ReactNode, useRef, useState } from "react";
 import type { LayoutMode } from "../../graph/squareLayout.ts";
 import { EDITORS, type EditorKind } from "../../lib/editor.ts";
-import { readSetting, writeSetting } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
-
-/** The sheet's width (px) until resized: docked beside the canvas, which narrows instead of being covered. */
-export const SETTINGS_WIDTH = 360;
-const WIDTH_KEY = "rae.settingsWidth";
 
 const LAYOUT_MODES = [
   { value: "tree", label: "Tree" },
   { value: "square", label: "Squares" },
 ];
 const SECTIONS = ["Appearance", "Project", "Diagram", "Code health", "Editor", "This diagram"] as const;
+type Section = (typeof SECTIONS)[number];
 
 /**
  * One setting: where it's listed, what it's called, a quieter line under it, more words search
@@ -46,7 +40,7 @@ const SECTIONS = ["Appearance", "Project", "Diagram", "Code health", "Editor", "
  */
 interface Setting {
   id: string;
-  section: (typeof SECTIONS)[number];
+  section: Section;
   label: string;
   hint?: string;
   keywords?: string;
@@ -105,12 +99,13 @@ function Marked({ text, query }: { text: string; query: string }) {
 }
 
 /**
- * Settings, docked on the right of the canvas (the toolbar's settings button, ⌘,): every change
- * shows on the diagram at once. Always mounted, so it slides in and out like the other panels. Grouped by what they change, with a search over names, hints and
- * keywords. Esc (in the sheet) or ⌘, again closes it.
+ * Settings in a dialog (the toolbar's settings button, ⌘,): the sections as a menu on the left, the
+ * chosen one's settings on the right. The search over names, hints and keywords (above the menu)
+ * lists what matches from every section, each under its name. Esc or ⌘, again closes it.
  */
-export function SettingsSheet({ onLibraries }: { onLibraries: () => void }) {
+export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const [query, setQuery] = useState("");
+  const [section, setSection] = useState<Section>("Appearance");
   const searchRef = useRef<HTMLInputElement>(null);
   const mode = useColorMode();
   const textSize = useTextSize();
@@ -130,15 +125,6 @@ export function SettingsSheet({ onLibraries }: { onLibraries: () => void }) {
   const { setEditor, setShowAssets, setAnimateEdges, setConfirmAbove, setAddWithFile, setBigFile, setLayoutMode, clear, setSettingsOpen } = useExplorer.getState();
 
   const open = useExplorer((s) => s.settingsOpen);
-  const [width, setWidth] = useState(() => readSetting(WIDTH_KEY, SETTINGS_WIDTH));
-  const resize = (w: number) => {
-    setWidth(w);
-    writeSetting(WIDTH_KEY, w);
-  };
-  // opening puts the cursor in the search
-  useEffect(() => {
-    if (open) searchRef.current?.focus();
-  }, [open]);
 
   const editorOptions = editors ? EDITORS.filter((e) => editors.includes(e.value)) : EDITORS;
   const settings: Setting[] = [
@@ -287,78 +273,113 @@ export function SettingsSheet({ onLibraries }: { onLibraries: () => void }) {
   const q = query.trim().toLowerCase();
   const shown = q ? settings.filter((s) => `${s.label} ${s.hint ?? ""} ${s.keywords ?? ""} ${s.section}`.toLowerCase().includes(q)) : settings;
 
+  // searching: every section's matches; else the chosen section alone
+  const listed = q ? SECTIONS.filter((x) => shown.some((s) => s.section === x)) : [section];
+
   return (
-    // the docked panels' Panel: it slides open and shut (width and fade, 200ms), folded away entirely
-    <Panel
-      resize={{ width, onWidthChange: resize, defaultWidth: SETTINGS_WIDTH, min: 300, max: 560 }}
-      collapse={{ collapsed: !open, strip: null, width: 0 }}
-      as="aside"
-      aria-label="Settings"
-      fontSize={textPx(12.5)}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") {
-          e.stopPropagation();
-          setSettingsOpen(false);
-        }
-      }}
-    >
-      <PanelBar label="Settings" sticky>
-        <Text as="span" fontFamily="mono" fontSize={textPx(10.5)} color="fg.subtle" borderWidth="1px" borderColor="border" rounded="4px" px="1.5" mr="1">
-          ⌘,
-        </Text>
-        <ActionIconButton label="Close settings" icon={<IconClose />} size="2xs" color="fg.subtle" onClick={() => setSettingsOpen(false)} />
-      </PanelBar>
-      <Box px="4" pt="3" pb="4">
-        <SearchInput ref={searchRef} value={query} onValueChange={setQuery} placeholder="Search settings" size="sm" aria-label="Search settings" />
-      </Box>
-      {!shown.length && (
-        <Text px="4" py="3" color="fg.muted">
-          No setting matches “{query}”.
-        </Text>
-      )}
-      {SECTIONS.map((section) => {
-        const rows = shown.filter((s) => s.section === section);
-        if (!rows.length) return null;
-        return (
-          <Box key={section} borderTopWidth="1px" borderColor="border.muted" pt="3" pb="2">
-            <Text textStyle="panelLabel" color="fg.subtle" px="4" pt="1" pb="2">
-              {section}
-            </Text>
-            {rows.map((s) => (
-              <Fragment key={s.id}>
-                {s.switch ? (
-                  <Box py="2">
-                    <SwitchField
-                      size="xs"
-                      px="4"
-                      minH="40px"
-                      ariaLabel={s.label}
-                      label={<Marked text={s.label} query={q} />}
-                      hint={s.hint && <Marked text={s.hint} query={q} />}
-                      checked={s.switch.checked}
-                      onCheckedChange={s.switch.onChange}
-                    />
-                  </Box>
-                ) : (
-                  <Flex align="center" gap="4" px="4" py="2" minH="56px">
-                    <Box flex="1" minW="0" display="flex" flexDirection="column" gap="0.5">
-                      <Text>
-                        <Marked text={s.label} query={q} />
-                      </Text>
-                      {s.hint && (
-                        <Text fontSize={textPx(11)} color="fg.subtle">
-                          <Marked text={s.hint} query={q} />
-                        </Text>
-                      )}
-                    </Box>
-                    {s.control}
-                  </Flex>
+    <Modal open={open} onOpenChange={setSettingsOpen} title="Settings" size="xl" height="min(620px, 82vh)" flush initialFocusEl={searchRef}>
+      {/* the menu: search, then the sections (a section's count of matches while searching) */}
+      <Flex direction="column" w="210px" flexShrink={0} borderRightWidth="1px" borderColor="border" bg="bg.subtle" fontSize={textPx(12.5)}>
+        <Box p="3">
+          <SearchInput ref={searchRef} value={query} onValueChange={setQuery} placeholder="Search settings" size="sm" aria-label="Search settings" />
+        </Box>
+        <Flex as="nav" direction="column" gap="0.5" px="2" pb="3" overflowY="auto" aria-label="Settings sections">
+          {SECTIONS.map((x) => {
+            const matches = q ? shown.filter((s) => s.section === x).length : undefined;
+            const active = !q && x === section;
+            return (
+              <Box
+                key={x}
+                as="button"
+                display="flex"
+                alignItems="center"
+                gap="2"
+                textAlign="left"
+                h="32px"
+                px="3"
+                rounded="l2"
+                cursor="pointer"
+                fontWeight={active ? "semibold" : "normal"}
+                color={active ? "fg" : matches === 0 ? "fg.disabled" : "fg.muted"}
+                bg={active ? "bg.emphasized" : undefined}
+                _hover={{ bg: active ? "bg.emphasized" : "bg.muted", color: "fg" }}
+                _focusVisible={{ outline: "1.5px solid", outlineColor: "selection.solid" }}
+                aria-current={active ? "page" : undefined}
+                onClick={() => {
+                  setQuery("");
+                  setSection(x);
+                }}
+              >
+                <Box as="span" flex="1" minW="0" truncate>
+                  {x}
+                </Box>
+                {!!matches && (
+                  <Text as="span" fontFamily="mono" fontSize={textPx(11)} color="fg.subtle">
+                    {matches}
+                  </Text>
                 )}
-              </Fragment>
-            ))}
-          </Box>
-        );
-      })}
-    </Panel>
+              </Box>
+            );
+          })}
+        </Flex>
+        <Text mt="auto" px="4" pb="3" fontSize={textPx(11)} color="fg.subtle">
+          <Text as="span" fontFamily="mono" borderWidth="1px" borderColor="border" rounded="4px" px="1.5" mr="1.5">
+            ⌘,
+          </Text>
+          opens and closes
+        </Text>
+      </Flex>
+
+      {/* the pane: the chosen section's settings, or every match */}
+      <Box flex="1" minW="0" overflowY="auto" fontSize={textPx(12.5)} pb="3">
+        {q && !shown.length && (
+          <Text px="5" py="4" color="fg.muted">
+            No setting matches “{query}”.
+          </Text>
+        )}
+        {listed.map((x, i) => {
+          const rows = shown.filter((s) => s.section === x);
+          return (
+            <Box key={x} borderTopWidth={i ? "1px" : undefined} borderColor="border.muted" pt="3" pb="1">
+              <Text textStyle="panelLabel" color="fg.subtle" px="5" pt="1" pb="2">
+                {x}
+              </Text>
+              {rows.map((s) => (
+                <Fragment key={s.id}>
+                  {s.switch ? (
+                    <Box py="2">
+                      <SwitchField
+                        size="xs"
+                        px="5"
+                        minH="40px"
+                        ariaLabel={s.label}
+                        label={<Marked text={s.label} query={q} />}
+                        hint={s.hint && <Marked text={s.hint} query={q} />}
+                        checked={s.switch.checked}
+                        onCheckedChange={s.switch.onChange}
+                      />
+                    </Box>
+                  ) : (
+                    <Flex align="center" gap="4" px="5" py="2" minH="56px">
+                      <Box flex="1" minW="0" display="flex" flexDirection="column" gap="0.5">
+                        <Text>
+                          <Marked text={s.label} query={q} />
+                        </Text>
+                        {s.hint && (
+                          <Text fontSize={textPx(11)} color="fg.subtle">
+                            <Marked text={s.hint} query={q} />
+                          </Text>
+                        )}
+                      </Box>
+                      {s.control}
+                    </Flex>
+                  )}
+                </Fragment>
+              ))}
+            </Box>
+          );
+        })}
+      </Box>
+    </Modal>
   );
 }

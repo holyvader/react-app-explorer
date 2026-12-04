@@ -34,7 +34,6 @@ export function ViewFind() {
   const snapshot = useExplorer((s) => s.snapshot);
   const index = useExplorer((s) => s.index);
   const graph = useExplorer((s) => s.graph);
-  const entry = useExplorer((s) => s.treeEntry);
   const changedOnly = useExplorer((s) => s.treeChangedOnly);
   const tab = useExplorer((s) => s.treeTab);
 
@@ -66,21 +65,19 @@ export function ViewFind() {
       n.kids.forEach(walk);
     };
     if (mode === "tree") {
-      // the entry point picked, if any: only in it
       const f = renderForest(snapshot, index, filter);
       // comparing with "Changed only": the entry points the tree lists
       const all = [...f.entries, ...f.rest].filter((e) => !(snapshot.diff && changedOnly) || treeFileChanges(snapshot, e));
-      const only = [...f.entries, ...f.rest].find((e) => e.id === entry);
       // a pinned start's tab: only in its tree
       const pins = snapshot.rootDir ? (st.treePins[snapshot.rootDir] ?? []) : [];
       const pin = tab && pins.includes(tab) ? pinnedTree(snapshot, index, filter, tab) : undefined;
-      (pin ? [pin] : only ? [only] : all).forEach(walk);
+      (pin ? [pin] : all).forEach(walk);
     } else {
       // the call tree: any component, hook or function of the project (picking one starts the tree there)
       for (const n of Object.values(snapshot.nodes)) if (n.kind === "component" || n.kind === "hook" || n.kind === "function" || n.kind === "serverAction") out.add(n.id);
     }
     return { ids: [...out], tags };
-  }, [open, mode, snapshot, index, graph, entry, changedOnly, tab]);
+  }, [open, mode, snapshot, index, graph, changedOnly, tab]);
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase();

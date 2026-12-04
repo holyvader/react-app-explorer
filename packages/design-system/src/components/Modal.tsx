@@ -10,9 +10,13 @@ export interface ModalProps {
   /** `cover`: nearly the whole window (code, diffs). */
   size?: "sm" | "md" | "lg" | "xl" | "cover";
   initialFocusEl?: RefObject<HTMLElement | null>;
+  /** The body without padding or scrolling of its own: the content lays itself out (a side menu and a pane). */
+  flush?: boolean;
+  /** The dialog's height (`flush` content fills it), e.g. `min(600px, 80vh)`. */
+  height?: string;
 }
 
-export function Modal({ open, onOpenChange, title, children, footer, size = "lg", initialFocusEl }: ModalProps) {
+export function Modal({ open, onOpenChange, title, children, footer, size = "lg", initialFocusEl, flush, height }: ModalProps) {
   return (
     <Dialog.Root
       open={open}
@@ -27,13 +31,13 @@ export function Modal({ open, onOpenChange, title, children, footer, size = "lg"
       <Portal>
         <Dialog.Backdrop />
         <Dialog.Positioner>
-          <Dialog.Content rounded="panel" shadow="popover">
+          <Dialog.Content rounded="panel" shadow="popover" h={height} overflow={flush ? "hidden" : undefined}>
             {title && (
               <Dialog.Header>
                 <Dialog.Title>{title}</Dialog.Title>
               </Dialog.Header>
             )}
-            <Dialog.Body>{children}</Dialog.Body>
+            <Dialog.Body {...(flush ? { p: 0, display: "flex", minH: 0, overflow: "hidden" } : {})}>{children}</Dialog.Body>
             {footer && <Dialog.Footer>{footer}</Dialog.Footer>}
             <Dialog.CloseTrigger asChild>
               <CloseButton size="sm" />
