@@ -11,8 +11,9 @@ import type { GraphIndex } from "./relations.ts";
  *
  * Where it renders is where React renders it: JSX handed to another of the project's components — as
  * `children` or a prop (`<Surface switcher={<ViewSwitch />}>`) — sits under that component, not under
- * the one that wrote it, with the conditions from there on (a prop's name among them). Library
- * wrappers (`<Stack><Foo /></Stack>`) don't take it: they'd turn every layout box into a branch.
+ * the one that wrote it: among that component's own render, where it renders the prop (its `{switcher}`
+ * slot, maybe inside another element it renders), marked `handedAs`. Library wrappers
+ * (`<Stack><Foo /></Stack>`) don't take it: they'd turn every layout box into a branch.
  */
 export interface StackNode {
   id: string;
@@ -22,6 +23,17 @@ export interface StackNode {
   /** A library's element, or JSX only resolved to a file (`<SomeContext.Provider>`): the tag it's written as; the node is the package / file. */
   tag?: string;
   kids: StackNode[];
+  /**
+   * A component handed JSX (children, or a prop): its id in this tree. What it was handed sits where
+   * it renders it among its own render (`{header}` inside its `<TopBar>`), marked `handedAs` this id;
+   * whatever it never renders visibly (passed on in a way the scan can't follow) follows at the end.
+   */
+  uid?: number;
+  /**
+   * JSX handed in: the components it was handed to, as which prop, from where it was written inward
+   * (`header` to AppShell, then `children` to the TopBar AppShell renders it in). Its badge is the first.
+   */
+  handedAs?: { uid: number; prop: string }[];
   /** Where the tree stopped at `STACK_LIMIT` elements (the deepest point; one per tree): more are under it than listed. */
   cut?: boolean;
   /** Leaves under it (1 for a leaf): its width in the icicle. */
@@ -81,6 +93,19 @@ function componentRoots(s: Snapshot, index: GraphIndex, filter: LibraryFilter): 
  * `slots`: what a library element written as a tag holds besides — a router's `<RouterProvider />` its
  * root route, a route component's `<Outlet />` the routes under it (TanStack, `renderForest`).
  */
+/** A piece of JSX handed to a component: where it was written (its own slots are its writer's props: `fills`), and the components it went through. */
+interface Given {
+  p: Placed;
+  fills?: Fills;
+  via: { uid: number; prop: string }[];
+}
+/** What a component was handed, by prop, while its render is read; which of them it renders somewhere. */
+interface Fills {
+  uid: number;
+  by: Map<string, Given[]>;
+  used: Set<string>;
+}
+
 interface StackOptions {
   slots?: (tag: string, libraryId: string) => StackNode[] | undefined;
 }
@@ -116,41 +141,68 @@ function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: Li
     helperMemo.set(id, out);
     return out;
   };
-  /** `passed`: JSX another component wrote inside this one's element (its children, its props). */
-  const grow = (id: string, via: StackNode["via"], seen: ReadonlySet<string>, conditions?: Condition[], passed: JsxNode[] = [], tag?: string): StackNode => {
+  let uids = 0;
+  /**
+   * `passed`: JSX another component wrote inside this one's element (its children, its props); its
+   * `{prop}` slots stand for that writer's props (`passedFills`).
+   */
+  const grow = (id: string, via: StackNode["via"], seen: ReadonlySet<string>, conditions?: Condition[], passed: JsxNode[] = [], tag?: string, passedFills?: Fills, handedAs?: Given["via"]): StackNode => {
     count++;
-    const node: StackNode = { id, via, conditions, tag, kids: [], leaves: 1 };
+    const node: StackNode = { id, via, conditions, tag, kids: [], leaves: 1, ...(handedAs?.length ? { handedAs } : {}) };
+    // what it was handed, by prop: a slot in it is the writer's own prop handed on, so what the writer
+    // was handed as that prop (`<TopBar>{header}</TopBar>` hands TopBar what AppShell got as header)
+    const given: Given[] = [];
+    for (const p0 of placeJsx(s, passed)) {
+      const prop = p0.conds.find((c) => c.kind === "prop")?.expr ?? "children";
+      const conds = p0.conds.filter((c) => c.kind !== "prop");
+      if (p0.jsx.slot) {
+        const fill = passedFills?.by.get(p0.jsx.slot);
+        if (!fill || !passedFills) continue;
+        passedFills.used.add(p0.jsx.slot);
+        for (const g of fill) given.push({ p: { jsx: g.p.jsx, conds: [{ kind: "prop", expr: prop }, ...conds, ...g.p.conds.filter((c) => c.kind !== "prop")] }, fills: g.fills, via: [...g.via, { uid: passedFills.uid, prop: p0.jsx.slot }] });
+      } else given.push({ p: { jsx: p0.jsx, conds: [{ kind: "prop", expr: prop }, ...conds] }, fills: passedFills, via: [] });
+    }
     // already on the way down: a cycle — unless it's handed JSX (a compound's part, `<AppShell.Main>`
     // inside `<AppShell>`): then only what it was handed, not its own internals again
     const again = seen.has(id);
-    if (again && !passed.length) return node;
+    if (again && !given.length) return node;
     const next = new Set(seen).add(id);
     const mine = placedIn(id);
+    const fills: Fills | undefined = given.length ? { uid: ++uids, by: new Map(), used: new Set() } : undefined;
+    if (fills) {
+      node.uid = fills.uid;
+      for (const g of given) {
+        const prop = g.p.conds.find((c) => c.kind === "prop")!.expr;
+        (fills.by.get(prop) ?? fills.by.set(prop, []).get(prop)!).push(g);
+      }
+    }
     // what it writes only inside another of the project's components renders there, not here
     const direct = new Set(mine.map((p) => p.jsx.targetId));
     const handed = new Set<string>();
     const walk = (t: JsxNode[]) => t.forEach((j) => (j.targetId && handed.add(j.targetId), walk(j.children)));
     walk(s.nodes[id]?.renderTree ?? []);
-    const add = (to: string, kind: StackNode["via"], conds?: Condition[], inner?: JsxNode[], tag?: string): StackNode | undefined => {
+    // where each kid is in its own render (source order), so what it was handed sits where it renders it
+    const at = new Map<StackNode, number>();
+    const add = (to: string, kind: StackNode["via"], conds?: Condition[], inner?: JsxNode[], tag?: string, innerFills?: Fills, as?: Given["via"]): StackNode | undefined => {
       if (count >= STACK_LIMIT) {
         // (only where it first stopped, the deepest point: the elements above it stop after it in turn)
         if (!truncated) node.cut = true;
         truncated = true;
         return undefined;
       }
-      const kid = grow(to, kind, next, conds, inner, tag);
+      const kid = grow(to, kind, next, conds, inner, tag, innerFills, as);
       node.kids.push(kid);
       return kid;
     };
     // a library (one node for the package), or a file JSX only resolves to (a context's Provider, a
     // constant): one child per tag it's written as, each with its own conditions
     const byTag = (k: string | undefined) => k === "external" || k === "module";
-    const addLibrary = (to: string, placed: Placed[], fallback?: Condition[]) => {
+    const addLibrary = (to: string, placed: Placed[], fallback?: Condition[], as?: Given["via"]) => {
       const byTag = new Map<string, Placed>();
       for (const p of placed) if (p.jsx.targetId === to && !byTag.has(p.jsx.tag)) byTag.set(p.jsx.tag, p);
-      if (!byTag.size) return add(to, "renders", fallback);
+      if (!byTag.size) return add(to, "renders", fallback, undefined, undefined, undefined, as);
       for (const [tag, p] of byTag) {
-        const kid = add(to, "renders", p.conds.length ? p.conds : undefined, undefined, tag);
+        const kid = add(to, "renders", p.conds.length ? p.conds : undefined, undefined, tag, undefined, as);
         if (!kid) return false;
         const held = opts.slots?.(tag, to);
         if (held?.length) kid.kids.push(...held);
@@ -166,7 +218,8 @@ function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: Li
         if (!addLibrary(e.to, mine, e.conditions)) break;
         continue;
       }
-      if (!add(e.to, e.kind === "invokesAction" ? "calls" : "renders", e.conditions, innerOf(mine, e.to, s))) break;
+      // (JSX written inside it: its slots are this component's props)
+      if (!add(e.to, e.kind === "invokesAction" ? "calls" : "renders", e.conditions, innerOf(mine, e.to, s), undefined, fills)) break;
     }
     // what the functions it calls render for it (render helpers: `sections()` returning JSX), as its own
     const own = new Set(node.kids.map((k) => k.id));
@@ -175,24 +228,50 @@ function computeStack(s: Snapshot, index: GraphIndex, rootId: string, filter: Li
       own.add(h.to);
       if (!add(h.to, "renders", h.conditions)) break;
     }
-    // what it was handed, where it renders it: as a prop (its name among the conditions), else as its
-    // children — said the same way (`{children}`), so it reads as the parent's, not this one's own
-    const given = placeJsx(s, passed).map((p) => (p.conds.some((c) => c.kind === "prop") ? p : { ...p, conds: [{ kind: "prop" as const, expr: "children" }, ...p.conds] }));
+    for (const k of node.kids) {
+      const i = mine.findIndex((p) => p.jsx.targetId === k.id && (!k.tag || p.jsx.tag === k.tag));
+      at.set(k, i < 0 ? Infinity : i);
+    }
+    // what it was handed: each piece among its own render where it renders that prop, or at the end;
     // a compound's parts (`<AppShell.Header>`, `<AppShell.Main>`: one node) each by their tag
     const part = (p: Placed) => (s.nodes[p.jsx.targetId!]?.kind === "component" && p.jsx.tag.includes(".") ? p.jsx.tag : undefined);
     const keyOfPlaced = (p: Placed) => `${p.jsx.targetId}|${part(p) ?? ""}`;
-    for (const key of [...new Set(given.map(keyOfPlaced))]) {
-      const mine = given.filter((p) => keyOfPlaced(p) === key);
-      const first = mine[0]!;
-      const to = first.jsx.targetId!;
-      const n = s.nodes[to];
-      if (!n || isFiltered(n, filter)) continue;
-      if (byTag(n.kind)) {
-        if (!addLibrary(to, given)) break;
-        continue;
+    const place = (list: Given[], extra: Condition[], prop: string, pos: number) => {
+      for (const key of [...new Set(list.map((g) => keyOfPlaced(g.p)))]) {
+        const mineOf = list.filter((g) => keyOfPlaced(g.p) === key);
+        const first = mineOf[0]!;
+        const to = first.p.jsx.targetId!;
+        const n = s.nodes[to];
+        if (!n || isFiltered(n, filter)) continue;
+        const conds = [...extra, ...first.p.conds.filter((c) => c.kind !== "prop")];
+        const as = [...first.via, { uid: fills!.uid, prop }];
+        const before = node.kids.length;
+        if (byTag(n.kind)) {
+          if (!addLibrary(to, mineOf.map((g) => ({ ...g.p, conds })), conds.length ? conds : undefined, as)) return false;
+        } else {
+          const inner = n.kind === "component" ? mineOf.flatMap((g) => g.p.jsx.children) : undefined;
+          if (!add(to, "renders", conds.length ? conds : undefined, inner?.length ? inner : undefined, part(first.p), first.fills, as)) return false;
+        }
+        for (const k of node.kids.slice(before)) at.set(k, pos);
       }
-      const inner = n.kind === "component" ? mine.flatMap((p) => p.jsx.children) : undefined;
-      if (!add(to, "renders", first.conds.length ? first.conds : undefined, inner?.length ? inner : undefined, part(first))) break;
+      return true;
+    };
+    if (fills) {
+      let stopped = false;
+      // its own `{prop}` slots, in source order
+      mine.forEach((p, i) => {
+        const slot = p.jsx.slot;
+        const list = slot && !again ? fills.by.get(slot) : undefined;
+        if (stopped || !list || !slot) return;
+        fills.used.add(slot);
+        if (!place(list, p.conds.filter((c) => c.kind !== "prop"), slot, i)) stopped = true;
+      });
+      // (and what it hands on inside its own elements, placed by them, counts as rendered: `used`)
+      for (const [prop, list] of fills.by) {
+        if (stopped || fills.used.has(prop)) continue;
+        if (!place(list, [], prop, Infinity)) stopped = true;
+      }
+      node.kids.sort((a, b) => (at.get(a) ?? Infinity) - (at.get(b) ?? Infinity));
     }
     return node;
   };
@@ -240,7 +319,8 @@ interface Placed {
 function placeJsx(s: Snapshot, tree: JsxNode[], above: Condition[] = [], out: Placed[] = []): Placed[] {
   for (const j of tree) {
     const conds = [...above, ...j.conditions];
-    if (j.targetId) out.push({ jsx: j, conds });
+    // (and a component's `{prop}` slots: where what it was handed renders)
+    if (j.targetId || j.slot) out.push({ jsx: j, conds });
     if (!(j.targetId && s.nodes[j.targetId]?.kind === "component")) placeJsx(s, j.children, conds, out);
   }
   return out;

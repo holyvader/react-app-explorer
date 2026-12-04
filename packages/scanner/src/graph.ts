@@ -354,6 +354,7 @@ export function buildGraph(files: Map<string, FileExtract>, info: ProjectInfo) {
       conditions: n.conditions,
       loc: n.loc,
       children: n.children.map((c) => linkJsx(f, c)),
+      ...(n.slot ? { slot: n.slot } : {}),
     };
   }
 

@@ -26,6 +26,7 @@ Incremental cache: `<root>/.explorer/cache/extract-v<EXTRACT_VERSION>.json`, key
 - `packages/schema/src/index.ts` is the snapshot contract shared with the viewer. Bump `SCHEMA_VERSION` on breaking changes.
 - `extract/index.ts`: directives, imports/exports, decl candidates, classification (component/hook/serverAction/function), props/params, hooks, calls.
 - `extract/jsx.ts`: render tree with the **condition stack**: `&&`, `||/??`, ternary, `if`/early return, `switch`, `.map`, render props, JSX-in-props, Suspense/ErrorBoundary, and JSX in local variables (followed one level deep).
+  **Slots**: where a component renders a prop of its own — `{header}`, `{children}`, `{props.footer}`, `this.props.x`, or handed on to a component (`<Bar title={header} />`) — is a placeholder node (`JsxNode.slot` = the prop's name, tag `{header}`, no target; locals mapped back from destructuring renames). The viewer puts what the caller hands as that prop there (render tree order).
 - `graph.ts`: `resolveLocal` → `resolveExport` (follows re-exports and `export *`); ids are `<relPath>` for modules (including assets and missing files), `<relPath>#<local>` for decls, `ext:<specifier>` for packages. (Old snapshots may still have `asset:<rel>` externals; the viewer tolerates them.)
 - `types/tsgo.ts`: `typescript/async` API. **The sync API does not work under Bun** because it reads Node-internal `_handle.fd`.
 

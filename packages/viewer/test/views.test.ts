@@ -83,9 +83,11 @@ describe("render stack", () => {
     expect(tree.kids.map((k) => k.id)).toEqual(["Surface", "Footer"]);
     const surface = tree.kids[0]!;
     expect(surface.kids.map((k) => k.id)).toEqual(["Switch", "Editor"]);
-    expect(surface.kids[0]!.conditions).toEqual([{ kind: "prop", expr: "switcher" }]);
+    // handed to it as which prop (Surface renders neither visibly that the scan sees: at the end, as written)
+    expect(surface.kids[0]!.handedAs).toEqual([{ uid: surface.uid!, prop: "switcher" }]);
     // what's between its tags: its children, said so
-    expect(surface.kids[1]!.conditions).toEqual([{ kind: "prop", expr: "children" }]);
+    expect(surface.kids[1]!.handedAs).toEqual([{ uid: surface.uid!, prop: "children" }]);
+    expect(surface.kids[0]!.conditions).toBeUndefined();
   });
 
   test("the render tree starts at the entry files; render helpers' JSX sits under their caller; the rest at the end", () => {

@@ -12,7 +12,6 @@ import { goBack, goForward } from "../../lib/selectionHistory.ts";
 import { useExplorer, useRelationFilter } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
 import { CodeActions } from "./ViewParts.tsx";
-import { type OwnRender, OwnRenderPopup } from "./OwnRenderPopup.tsx";
 import { pinEntry, usesMenuEntries, viewMenuEntries } from "./viewMenu.tsx";
 import "./views.css";
 
@@ -25,16 +24,16 @@ const BADGE_MARK: Record<StackBadge["kind"], string> = { function: "ƒ", type: "
 const CHANGE_ORDER: ChangeKind[] = ["added", "changed", "removed"];
 
 
-/** A condition on its own line, above what it renders: not an element, not focusable. */
+/** A condition: a `when …` pill over what renders when it holds, which it folds like a branch. */
 interface WhenRow {
   kind: "when";
   key: string;
   depth: number;
   text: string;
-  /** One element's (the row right under it, same indent); else shared by the rows indented under it. */
+  /** Rows under it, folded or not. */
+  count: number;
+  /** Inside the own render shown of a component above: marked so. */
   own?: boolean;
-  /** "As written": a prop holding several elements, `text={…}`, they under it. */
-  attr?: boolean;
 }
 
 interface ElRow {
@@ -50,17 +49,17 @@ interface ElRow {
   libOnly: boolean;
   /** Where it runs, when that's not where its parent runs (a client boundary): only then a chip. */
   side?: string;
-  /** Handed to its parent as this prop (`switcher={<X />}`): a `{switcher}` badge before its name. */
+  /** Handed in as this prop (as written where it's written: `header={<Header />}`): a badge before its name. */
   prop?: string;
-  /** "As written": the prop drawn as the attribute it is, `switcher={<X />}`. */
-  attr?: boolean;
-  /** "As written", a component handed JSX: what it renders itself (the icon by its name opens it); that JSX its rows, always open. */
-  ownRender?: StackNode[];
-  /** "As written": handed JSX under it — open by default, at any depth. */
-  handed?: boolean;
+  /** Inside the own render shown of a component above (not what that component was handed): marked so. */
+  own?: boolean;
+  /** A component handed JSX that also renders things of its own: its "renders itself" button, and whether that's shown. */
+  ownToggle?: { on: boolean };
+  /** The branches it's under (elements and pills): opened to reveal it. */
+  up: string[];
 }
 
-/** A closed branch that isn't an element: what no entry point reaches (`r`, at the end), or ("as written") a component's own render. */
+/** A closed branch that isn't an element: what no entry point reaches (`r`, at the end). */
 interface SectionRow {
   kind: "section";
   key: string;
@@ -77,15 +76,19 @@ interface CutRow {
 }
 
 type Row = ElRow | WhenRow | SectionRow | CutRow;
-type Item = { k: StackNode; i: number; conds: string[]; prop?: string };
+/** A kid to draw: its node, its path from the top (lifted out of an own render, it keeps its own), its conditions, its badge. */
+type Item = { k: StackNode; path: (number | string)[]; conds: string[]; prop?: string };
 
+const NONE: ReadonlySet<string> = new Set();
 const keyOf = (path: readonly (number | string)[]) => path.join(".");
-/** A child's conditions as text, the prop it's handed as left out (that's its badge). */
-const itemOf = (k: StackNode, i: number): Item => {
+/** A child's conditions as text, the prop it's handed as left out (that's its badge: where it was written). */
+const itemOf = (k: StackNode, path: (number | string)[]): Item => {
   const conds = k.via === "renders" ? (k.conditions ?? []) : [];
   // a layout's page is its children too
-  return { k, i, conds: conds.filter((c) => c.kind !== "prop").map(formatCondition), prop: k.via === "children" ? "children" : conds.find((c) => c.kind === "prop")?.expr };
+  return { k, path, conds: conds.filter((c) => c.kind !== "prop").map(formatCondition), prop: k.handedAs?.[0]?.prop ?? (k.via === "children" ? "children" : conds.find((c) => c.kind === "prop")?.expr) };
 };
+/** Handed to the component with this id (in its slots, or after its own render). */
+const handedTo = (k: StackNode, uid: number) => !!k.handedAs?.some((h) => h.uid === uid);
 
 /**
  * The toolbar's View → Render tree: every entry point's render tree side by side (`renderForest`: the
@@ -127,112 +130,125 @@ export function RenderTreeView() {
   const tab = useExplorer((s) => s.treeTab);
   const pins = useMemo(() => (snapshot?.rootDir ? (allPins[snapshot.rootDir] ?? []).filter((id) => snapshot.nodes[id]) : []), [allPins, snapshot]);
   const pinned = useMemo(() => (snapshot && index && tab && pins.includes(tab) ? pinnedTree(snapshot, index, filter, tab) : undefined), [snapshot, index, filter, tab, pins]);
+  // the components whose own render is shown around what they were handed ("renders itself"), per tab
+  const [ownShown, setOwnShown] = useState<ReadonlySet<string>>(new Set());
+  const tabKey = pinned ? `pin:${tab}` : "all";
   // one menu for the view: a row's right-click, or what a ƒ / {} / ⚓ count stands for
-  // "as written": a component's own render, from the icon by its name
-  const [ownPopup, setOwnPopup] = useState<OwnRender>();
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[]; title?: ReactNode }>();
 
   // every row of the tree (folded or not), in order
   const all = useMemo(() => {
     const out: Row[] = [];
     if (!forest || !snapshot) return out;
-    const walk = (n: StackNode, path: (number | string)[], depth: number, extra?: string, above?: string, prop?: string, attr?: boolean) => {
+    /**
+     * `ownOf`: the component whose own render this is inside (shown by its "renders itself"): what it
+     * wasn't handed is marked own. `up`: the branches above.
+     */
+    const walk = (n: StackNode, path: (number | string)[], depth: number, up: string[], above?: string, prop?: string, ownOf?: number) => {
       const el = snapshot.nodes[n.id];
       const side = el && el.kind !== "external" ? boundaryOf(el) : above;
-      // only libraries' elements under it: they open like anything else, but start closed
-      const libOnly = n.kids.length > 0 && n.kids.every((k) => snapshot.nodes[k.id]?.kind === "external");
-      if (extra) out.push({ kind: "when", key: `${keyOf(path)}~own`, depth, text: extra, own: true });
-      const items = n.kids.map(itemOf);
-      // as written, a component handed JSX: that JSX is what's under it (each prop as its attribute,
-      // then its children) — always shown; what it renders itself opens from the icon by its name
+      const key = keyOf(path);
+      // a component handed JSX: what it was handed, in the order it renders it — its own render
+      // (around it: where it renders each) only while its "renders itself" is on
       // (a route isn't a call: its pending / error components aren't handed JSX, its routes not its own render)
-      const handed = el?.kind !== "route" ? items.filter((x) => x.prop) : [];
-      const own = items.filter((x) => !handed.includes(x));
-      // only a component has a render of its own to tuck away; anything else lists the rest after
-      const ownRender = handed.length && own.length && el?.kind === "component" ? own.map((x) => x.k) : undefined;
+      const uid = el?.kind !== "route" ? n.uid : undefined;
+      const hasOwn = uid !== undefined && n.kids.some((k) => !handedTo(k, uid));
+      const showOwn = hasOwn && ownShown.has(`${tabKey}|${key}`);
+      let items: Item[];
+      if (uid === undefined || showOwn) items = n.kids.map((k, i) => itemOf(k, [...path, i]));
+      else {
+        // its own render folded away: what it was handed, lifted out of it (in place, in order)
+        items = [];
+        const lift = (kids: StackNode[], at: (number | string)[]) =>
+          kids.forEach((k, i) => (handedTo(k, uid) ? items.push(itemOf(k, [...at, i])) : lift(k.kids, [...at, i])));
+        lift(n.kids, path);
+      }
+      const own = ownOf !== undefined && !handedTo(n, ownOf);
+      // only libraries' elements under it: they open like anything else, but start closed
+      const libOnly = items.length > 0 && items.every((x) => snapshot.nodes[x.k.id]?.kind === "external");
       out.push({
         kind: "el",
         node: n,
-        key: keyOf(path),
+        key,
         depth,
         el,
-        branch: handed.length ? true : n.kids.length > 0 || !!n.cut,
-        libOnly: !handed.length && libOnly,
+        branch: items.length > 0 || !!n.cut,
+        libOnly,
         side: side !== (above ?? "server") ? side : undefined,
         prop,
-        attr,
-        ownRender,
-        handed: handed.length > 0,
+        own,
+        ownToggle: hasOwn ? { on: showOwn } : undefined,
+        up,
       });
+      // (what it was handed isn't its own render: the marks start over under it)
+      const kidsOwnOf = showOwn ? uid : own ? ownOf : undefined;
+      emit(items, depth + 1, side, [...up, key], kidsOwnOf);
       // (where the tree stopped: said after what was listed, only to who opens this far)
-      const cutHere = () => n.cut && out.push({ kind: "cut", key: `${keyOf(path)}~cut`, depth: depth + 1 });
-      if (!handed.length) {
-        emit(items, path, depth + 1, side);
-        cutHere();
-        return;
-      }
-      for (const name of [...new Set(handed.filter((x) => x.prop !== "children").map((x) => x.prop!))]) {
-        const mine = handed.filter((x) => x.prop === name);
-        if (mine.length === 1) {
-          const x = mine[0]!;
-          walk(x.k, [...path, x.i], depth + 1, x.conds.length ? x.conds.join(" ∧ ") : undefined, side, name, true);
-        } else {
-          out.push({ kind: "when", key: `${keyOf(path)}~p~${name}`, depth: depth + 1, text: name, attr: true });
-          emit(mine.map((x) => ({ ...x, prop: undefined })), path, depth + 2, side);
-        }
-      }
-      emit(handed.filter((x) => x.prop === "children").map((x) => ({ ...x, prop: undefined })), path, depth + 1, side);
-      if (!ownRender) emit(own, path, depth + 1, side);
-      cutHere();
+      if (n.cut) out.push({ kind: "cut", key: `${key}~cut`, depth: depth + 1 });
     };
-    // siblings in a row whose next condition is the same go under one ◇ line, with what's left of theirs
-    const emit = (items: Item[], path: (number | string)[], depth: number, above?: string) => {
+    // every condition is a `when …` pill over what it holds (siblings in a row whose next condition is
+    // the same share one, with what's left of theirs under it); folded like a branch
+    const emit = (items: Item[], depth: number, above: string | undefined, up: string[], ownOf?: number) => {
       for (let a = 0; a < items.length; ) {
         const head = items[a]!.conds[0];
         let b = a + 1;
         while (head !== undefined && b < items.length && items[b]!.conds[0] === head) b++;
-        if (b - a > 1) {
-          out.push({ kind: "when", key: `${keyOf(path)}~${items[a]!.i}~${depth}`, depth, text: head! });
-          emit(items.slice(a, b).map((x) => ({ ...x, conds: x.conds.slice(1) })), path, depth + 1, above);
+        const x = items[a]!;
+        if (head === undefined) {
+          walk(x.k, x.path, depth, up, above, x.prop, ownOf);
         } else {
-          const x = items[a]!;
-          walk(x.k, [...path, x.i], depth, x.conds.length ? x.conds.join(" ∧ ") : undefined, above, x.prop);
+          const group = items.slice(a, b);
+          // one element: all its conditions on one pill; several: the shared one, the rest under it
+          const text = b - a > 1 ? head : x.conds.join(" ∧ ");
+          const key = `${keyOf(x.path)}~w${b - a > 1 ? `${depth}` : ""}`;
+          const own = ownOf !== undefined && group.every((g) => !handedTo(g.k, ownOf));
+          const at = out.length;
+          out.push({ kind: "when", key, depth, text, count: 0, own });
+          emit(b - a > 1 ? group.map((g) => ({ ...g, conds: g.conds.slice(1) })) : [{ ...x, conds: [] }], depth + 1, above, [...up, key], ownOf);
+          (out[at] as WhenRow).count = out.length - at - 1;
         }
         a = b;
       }
     };
     if (pinned) {
-      walk(pinned, ["p"], 0);
+      walk(pinned, ["p"], 0, []);
       return out;
     }
     // (keys keep each entry point's index, whichever are left out)
-    forest.entries.forEach((e, i) => shows(e.id) && walk(e, [i], 0));
+    forest.entries.forEach((e, i) => shows(e.id) && walk(e, [i], 0, []));
     const rest = forest.rest.filter((e) => shows(e.id));
     if (rest.length) {
       out.push({ kind: "section", key: "r", depth: 0, count: rest.length, label: "Not reached from an entry point" });
-      forest.rest.forEach((e, i) => shows(e.id) && walk(e, ["r", i], 1));
+      forest.rest.forEach((e, i) => shows(e.id) && walk(e, ["r", i], 1, ["r"]));
     }
     return out;
-  }, [forest, snapshot, pinned, shows]);
+  }, [forest, snapshot, pinned, shows, ownShown, tabKey]);
   const elements = useMemo(() => all.filter((r): r is ElRow => r.kind === "el"), [all]);
   // what's open, per tree (a new snapshot or filter starts over); the "not reached" branch starts closed
   // (each tab keeps its own: back on a tab, it's as you left it)
-  const tabKey = pinned ? `pin:${tab}` : "all";
   // (what the open rows belong to: the tab's tree and how it's drawn — not the row list, rebuilt on every switch)
   const source: object | undefined = pinned ?? forest;
   const variant = `${changedOnly}`;
   const [openByTab, setOpen] = useState<Record<string, { of?: object; variant: string; keys: ReadonlySet<string> }>>({});
   const open = openByTab[tabKey];
   const openKeys = useMemo(
-    () => (open && open.of === source && open.variant === variant ? open.keys : new Set(elements.filter((r) => r.branch && (!!r.handed || (!r.libOnly && (pinned || !r.key.startsWith("r.")) && (elements.length <= OPEN_ALL || r.key.split(".").length <= OPEN_DEPTH - 1)))).map((r) => r.key))),
+    () => (open && open.of === source && open.variant === variant ? open.keys : new Set(elements.filter((r) => r.branch && (r.node.uid !== undefined || (!r.libOnly && (pinned || !r.key.startsWith("r.")) && (elements.length <= OPEN_ALL || r.key.split(".").length <= OPEN_DEPTH - 1)))).map((r) => r.key))),
     [open, source, variant, elements, pinned],
   );
   const setKeys = (keys: ReadonlySet<string>) => setOpen((o) => ({ ...o, [tabKey]: { of: source, variant, keys } }));
+  // `when` pills start open, any that shows up later too: the ones folded are kept instead
+  const [foldedByTab, setFoldedByTab] = useState<Record<string, ReadonlySet<string>>>({});
+  const folded = foldedByTab[tabKey] ?? NONE;
+  const setFolded = (keys: ReadonlySet<string>) => setFoldedByTab((f) => ({ ...f, [tabKey]: keys }));
+  const isPill = (key: string) => key.includes("~w");
+  const isOpenKey = (key: string) => (isPill(key) ? !folded.has(key) : openKeys.has(key));
   const toggle = (key: string, to?: boolean) => {
-    const next = new Set(openKeys);
-    if (to ?? !next.has(key)) next.add(key);
+    const open = to ?? !isOpenKey(key);
+    const next = new Set(isPill(key) ? folded : openKeys);
+    if (open !== isPill(key)) next.add(key);
     else next.delete(key);
-    setKeys(next);
+    if (isPill(key)) setFolded(next);
+    else setKeys(next);
   };
   // a line that isn't an element opens on a click — and on a double-click (its second click doesn't close it again)
   const lastToggle = useRef<{ key: string; at: number }>(undefined);
@@ -254,16 +270,16 @@ export function RenderTreeView() {
     setSeenFocus(focus.n);
     const hits = elements.filter(marks);
     if (hits.length) {
+      // every branch above it: the elements opened, the pills unfolded
       const next = new Set(openKeys);
-      for (const h of hits) {
-        const parts = h.key ? h.key.split(".") : [];
-        for (let i = 0; i < parts.length; i++) {
-          const up = parts.slice(0, i).join(".");
-          // (and, as written, an ancestor's folded own render it's in)
-          next.add(up).add(`${up}~render`);
+      const unfold = new Set(folded);
+      for (const h of hits)
+        for (const up of h.up) {
+          if (isPill(up)) unfold.delete(up);
+          else next.add(up);
         }
-      }
       setKeys(next);
+      setFolded(unfold);
     }
   }
   const list = useRef<HTMLDivElement>(null);
@@ -284,10 +300,10 @@ export function RenderTreeView() {
       if (r.depth > skipBelow) continue;
       skipBelow = Infinity;
       out.push(r);
-      if ((r.kind === "el" ? r.branch : r.kind === "section") && !openKeys.has(r.key)) skipBelow = r.depth;
+      if ((r.kind === "el" ? r.branch : r.kind === "section" || r.kind === "when") && !(r.kind === "when" ? !folded.has(r.key) : openKeys.has(r.key))) skipBelow = r.depth;
     }
     return out;
-  }, [all, openKeys]);
+  }, [all, openKeys, folded]);
 
   if (!snapshot) return null;
   if (!forest?.entries.length)
@@ -396,7 +412,7 @@ export function RenderTreeView() {
             minW="28px"
             color="kind.module.fg"
             disabled={!pinned}
-            onClick={() => setKeys(new Set(branches))}
+            onClick={() => (setKeys(new Set(branches)), setFolded(NONE))}
           />
           <ActionIconButton label="Collapse all" icon={<IconCollapseAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set(pinned ? ["p"] : []))} />
         </div>
@@ -409,13 +425,12 @@ export function RenderTreeView() {
               No entry point's tree holds a changed file. Turn off "Changed only" to see them all.
             </p>
           )}
-          {rows.map((r, i) => {
+          {rows.map((r) => {
+            const branchKeys = (e: KeyboardEvent<HTMLDivElement>) => (e.key === "Enter" || e.key === " " || e.key === "ArrowRight" || e.key === "ArrowLeft") && (e.preventDefault(), toggle(r.key, e.key === "ArrowLeft" ? false : e.key === "ArrowRight" ? true : undefined));
             if (r.kind === "section") {
               const isOpen = openKeys.has(r.key);
-              const nested = r.key !== "r";
               return (
-                <div key={r.key} role="treeitem" aria-level={r.depth + 1} aria-expanded={isOpen} tabIndex={0} className={`rae-rtree__row ${nested ? "rae-rtree__render" : "rae-rtree__section"}`} style={nested ? { paddingLeft: 8 + r.depth * 18 } : undefined} onClick={(e) => toggleOnce(r.key, e.timeStamp)} onKeyDown={(e) => (e.key === "Enter" || e.key === " " || e.key === "ArrowRight" || e.key === "ArrowLeft") && (e.preventDefault(), toggle(r.key, e.key === "ArrowLeft" ? false : e.key === "ArrowRight" ? true : undefined))} title={nested ? "What the component renders itself (its implementation), besides what this call handed it" : "Components nothing in the project renders: a library does (a router's object, a nodeTypes map…)"}>
-                  {nested && guides(r.depth)}
+                <div key={r.key} role="treeitem" aria-level={r.depth + 1} aria-expanded={isOpen} tabIndex={0} className="rae-rtree__row rae-rtree__section" onClick={(e) => toggleOnce(r.key, e.timeStamp)} onKeyDown={branchKeys} title="Components nothing in the project renders: a library does (a router's object, a nodeTypes map…)">
                   <span className="rae-rtree__chev" aria-hidden>{isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}</span>
                   <span className="rae-rtree__line">
                     <span className="rae-rtree__section-name">{r.label}</span>
@@ -435,18 +450,19 @@ export function RenderTreeView() {
                 </div>
               );
             if (r.kind === "when") {
-              // one element's condition: part of its item (a click opens it)
-              const owner = r.own ? rows[i + 1] : undefined;
+              // a condition: a pill over what renders when it holds, folded like a branch
+              const isOpen = !folded.has(r.key);
               return (
-                <div key={r.key} role="none" className="rae-rtree__group" data-own={r.own || undefined} data-change={owner?.kind === "el" && diffOverlay ? changeOf(snapshot, owner.node.id) : undefined} onClick={owner?.kind === "el" ? () => openRow(owner) : undefined} style={{ paddingLeft: 8 + r.depth * 18 }} title={r.attr ? `passed as the prop ${r.text}: the elements under this line` : r.own ? `rendered when ${r.text}` : `the rows under this line render when ${r.text}`}>
+                <div key={r.key} role="treeitem" aria-level={r.depth + 1} aria-expanded={isOpen} tabIndex={0} className="rae-rtree__row rae-rtree__when" data-own={r.own || undefined} style={{ paddingLeft: 8 + r.depth * 18 }} onClick={(e) => toggleOnce(r.key, e.timeStamp)} onKeyDown={branchKeys} title={`What's under it renders when ${r.text}`}>
                   {guides(r.depth)}
-                  {r.attr ? (
-                    <span className="rae-rtree__group-text rae-rtree__attr-line">
-                      <span className="rae-rtree__attr">{r.text}</span>={"{…}"}
+                  <span className="rae-rtree__line">
+                    <span className="rae-rtree__pill">
+                      {isOpen ? <IconChevronDown size={12} aria-hidden /> : <IconChevronRight size={12} aria-hidden />}
+                      when {clip(r.text)}
                     </span>
-                  ) : (
-                    <span className="rae-rtree__group-text">◇ {clip(r.text)}</span>
-                  )}
+                    {r.own && <span className="rae-rtree__own">own</span>}
+                    {!isOpen && <span className="rae-rtree__count">{r.count} inside</span>}
+                  </span>
                 </div>
               );
             }
@@ -475,6 +491,7 @@ export function RenderTreeView() {
                 aria-current={marks(r) || undefined}
                 tabIndex={0}
                 className="rae-rtree__row"
+                data-own={r.own || undefined}
                 data-kind={el?.kind}
                 data-change={change}
                 style={{ paddingLeft: 8 + r.depth * 18 }}
@@ -504,16 +521,10 @@ export function RenderTreeView() {
                   </span>
                 )}
                 {Icon && el?.kind !== "component" && !libTag && <Icon size={13} className="rae-rtree__icon" aria-hidden />}
-                {/* handed to its parent as a prop: the prop's name first */}
-                {r.prop && r.attr && (
-                  <span className="rae-rtree__attr" title={`passed to its parent as the prop "${r.prop}"`}>
+                {/* handed in as a prop: its name first, as it's written (`header={<Header />}`) */}
+                {r.prop && (
+                  <span className="rae-rtree__prop" title={`handed in as the prop "${r.prop}"`}>
                     {r.prop}
-                    <span className="rae-jsx">={"{"}</span>
-                  </span>
-                )}
-                {r.prop && !r.attr && (
-                  <span className="rae-rtree__prop" title={`passed to its parent as the prop "${r.prop}"`}>
-                    {`{${r.prop}}`}
                   </span>
                 )}
                 <span className="rae-rtree__name">
@@ -527,23 +538,30 @@ export function RenderTreeView() {
                     name
                   )}
                 </span>
-                {r.prop && r.attr && <span className="rae-rtree__attr-close">{"}"}</span>}
-                {/* as written: what it renders itself, beside what this call handed it (under its row) */}
-                {r.ownRender && (
+                {r.own && <span className="rae-rtree__own" title="Part of the own render shown above, not what it was handed">own</span>}
+                {/* a component handed JSX: its own render around it, or not */}
+                {r.ownToggle && (
                   <button
                     type="button"
                     className="rae-rtree__ownbtn"
-                    title={`What ${name} renders itself (${r.ownRender.length}): its implementation, besides what this call handed it`}
+                    aria-pressed={r.ownToggle.on}
+                    title={`What ${name} renders itself: ${r.ownToggle.on ? "hide it" : "show it around what this call handed it, where it renders each"}`}
                     aria-label={`What ${name} renders itself`}
                     onClick={(e) => {
                       e.stopPropagation();
-                      const box = e.currentTarget.getBoundingClientRect();
-                      setOwnPopup({ at: { x: box.left, y: box.bottom }, owner: r.node, own: r.ownRender! });
+                      const k = `${tabKey}|${r.key}`;
+                      setOwnShown((o) => {
+                        const next = new Set(o);
+                        if (!next.delete(k)) next.add(k);
+                        return next;
+                      });
+                      // (opened, to show it)
+                      if (!openKeys.has(r.key)) toggle(r.key, true);
                     }}
                     onDoubleClick={(e) => e.stopPropagation()}
                   >
                     <IconRenderTree size={12} aria-hidden />
-                    {r.ownRender.length}
+                    renders itself
                   </button>
                 )}
                 {/* a library's element: <Link /> and the package it's from */}
@@ -596,12 +614,11 @@ export function RenderTreeView() {
       <div className="rae-stack__foot" role="toolbar" aria-label="Render tree">
         <span className="rae-stack__hint">
           <IconSelect size={13} aria-hidden />
-          Click an item to open it · double-click (or the chevron, → / ←) opens a branch · ◇ is when the rows under it render
+          Click an item to open it · double-click (or the chevron, → / ←) opens a branch · a "when" pill folds what renders when it holds · "renders itself" shows a component's own render around what it was handed
         </span>
         <ActionIconButton label="Back: the previous place (⌘ [)" icon={<IconBack />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" disabled={!canBack} onClick={goBack} />
         <ActionIconButton label="Forward: the next place (⌘ ])" icon={<IconForward />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" disabled={!canForward} onClick={goForward} />
       </div>
-      <OwnRenderPopup value={ownPopup} onClose={() => setOwnPopup(undefined)} />
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu?.entries ?? []} title={menu?.title} />
     </div>
   );

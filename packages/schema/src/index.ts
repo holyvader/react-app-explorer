@@ -219,6 +219,12 @@ export interface JsxNode {
   conditions: Condition[];
   loc: Loc;
   children: JsxNode[];
+  /**
+   * A placeholder, not an element: where the component renders one of its own props (`{header}`,
+   * `{children}`, `{props.footer}`, or handed on: `<Bar title={header} />`); the prop's name.
+   * `tag` is `{header}`, no `targetId`. What the caller hands as that prop renders here.
+   */
+  slot?: string;
 }
 
 export interface GraphNode {

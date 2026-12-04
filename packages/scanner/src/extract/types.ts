@@ -41,6 +41,8 @@ export interface RawJsxNode {
   conditions: Condition[];
   loc: Loc;
   children: RawJsxNode[];
+  /** Where the component renders this prop of its own (`{header}`): a placeholder, see JsxNode.slot. */
+  slot?: string;
 }
 
 export interface RawHook {

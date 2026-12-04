@@ -16,12 +16,55 @@ type Vars = Map<string, VarEntry[]>;
  * for each element to render (&&, ternaries, early returns, switch cases, .map, ...).
  */
 export class JsxAnalyzer {
+  /** The component's own props while its body is read: their local names (`{ header: top }` → top), and the props object's name (`props`, `this.props`). */
+  private own: { locals: Map<string, string>; obj?: string } = { locals: new Map() };
+
   constructor(private src: SourceText) {}
 
-  analyzeFunction(fn: N): { tree: RawJsxNode[]; renders: RawRef[] } {
+  analyzeFunction(fn: N, propsObj?: string): { tree: RawJsxNode[]; renders: RawRef[] } {
     const tree: RawJsxNode[] = [];
-    this.visitFnBody(fn, [], tree, new Map(), 0);
+    const before = this.own;
+    this.own = propsObj ? { locals: new Map(), obj: propsObj } : this.propsOf(fn.params?.[0]);
+    try {
+      this.visitFnBody(fn, [], tree, new Map(), 0);
+    } finally {
+      this.own = before;
+    }
     return { tree, renders: this.collectRenders(tree) };
+  }
+
+  /** A component's first parameter: `props`, or `{ header, footer: bottom = null, ...rest }`. */
+  private propsOf(param: N): { locals: Map<string, string>; obj?: string } {
+    const locals = new Map<string, string>();
+    let p = param;
+    if (p?.type === "AssignmentPattern") p = p.left;
+    if (p?.type === "Identifier") return { locals, obj: p.name };
+    if (p?.type !== "ObjectPattern") return { locals };
+    let obj: string | undefined;
+    for (const prop of p.properties ?? []) {
+      if (prop.type === "RestElement" && prop.argument?.type === "Identifier") obj = prop.argument.name;
+      if (prop.type !== "Property" || prop.computed) continue;
+      const key = prop.key?.type === "Identifier" ? prop.key.name : prop.key?.type === "Literal" ? String(prop.key.value) : undefined;
+      let value = prop.value;
+      if (value?.type === "AssignmentPattern") value = value.left;
+      if (key && value?.type === "Identifier") locals.set(value.name, key);
+    }
+    return { locals, obj };
+  }
+
+  /** The prop of its own an expression is (`header`, `props.header`, `this.props.header`), if it is one. */
+  private slotOf(e: N): string | undefined {
+    e = unwrap(e);
+    if (e?.type === "Identifier") return this.own.locals.get(e.name);
+    if (e?.type !== "MemberExpression" || e.computed || e.property?.type !== "Identifier" || !this.own.obj) return undefined;
+    const o = unwrap(e.object);
+    const objName = o?.type === "Identifier" ? o.name : o?.type === "MemberExpression" && unwrap(o.object)?.type === "ThisExpression" && o.property?.name === "props" ? "this.props" : undefined;
+    return objName === this.own.obj ? e.property.name : undefined;
+  }
+
+  /** A placeholder for a prop the component renders here (`{header}`). */
+  private slotNode(e: N, name: string, conds: Condition[]): RawJsxNode {
+    return { tag: `{${name}}`, native: true, props: [], conditions: conds, loc: this.src.loc(e.start), children: [], slot: name };
   }
 
   /** Module-level JSX (e.g. `createRoot(el).render(<App />)`), outside of any declaration. */
@@ -59,7 +102,7 @@ export class JsxAnalyzer {
     const render = cls.body?.body?.find(
       (m: N) => m.type === "MethodDefinition" && m.key?.name === "render" && isFunction(m.value),
     );
-    return render ? this.analyzeFunction(render.value) : { tree: [], renders: [] };
+    return render ? this.analyzeFunction(render.value, "this.props") : { tree: [], renders: [] };
   }
 
   private visitFnBody(fn: N, conds: Condition[], out: RawJsxNode[], vars: Vars, depth: number) {
@@ -209,6 +252,16 @@ export class JsxAnalyzer {
       case "Identifier": {
         const entries = depth < 4 ? vars.get(e.name) : undefined;
         if (entries) for (const v of entries) this.visitExpr(v.expr, [...conds, ...v.conds], out, vars, depth + 1);
+        else {
+          // a prop of its own: what the caller hands as it renders here
+          const slot = this.slotOf(e);
+          if (slot) out.push(this.slotNode(e, slot, conds));
+        }
+        return;
+      }
+      case "MemberExpression": {
+        const slot = this.slotOf(e);
+        if (slot) out.push(this.slotNode(e, slot, conds));
         return;
       }
       default:
@@ -257,7 +310,8 @@ export class JsxAnalyzer {
       const text = this.src.slice(valueNode, 120);
       props.push({ name, value: text });
       if (name === "fallback") fallback = text;
-      if (valueNode && valueNode.type !== "JSXEmptyExpression" && containsJsx(valueNode)) {
+      // JSX as a prop, or a prop of its own handed on (`<Bar title={header} />`)
+      if (valueNode && valueNode.type !== "JSXEmptyExpression" && (containsJsx(valueNode) || (!native && this.slotOf(valueNode)))) {
         this.visitExpr(valueNode, [{ kind: "prop", expr: name }], children, vars, depth);
       }
     }
