@@ -13,7 +13,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { gitFetch, gitOverview, gitPath, gitPull, gitRequests, gitReviewThreads, gitSource, gitTools, isRequestUrl, parseDiffRequest, refreshTools } from "@rae/scanner/git";
 import { installedEditors } from "@rae/scanner/editors";
-import { CODE_OPS, closeCodeNav, isCodeOp, parseCodeNavQuery } from "@rae/scanner/code-nav";
+import { closeCodeNav, codeRequest } from "@rae/scanner/code-nav";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopAllRuns, stopRun, type RunEvent } from "@rae/scanner/scripts";
 import { runScanJob, type ScanEvent } from "@rae/scanner/job";
 import { upgradeIndex } from "@rae/scanner/snapshot-index";
@@ -220,11 +220,8 @@ async function api(req: Request, url: URL): Promise<Response> {
 
   // the Code view's go to declaration / find usages (TypeScript's checker, scanner/src/codeNav.ts)
   if (path.startsWith("/api/code/")) {
-    const op = path.slice("/api/code/".length);
-    if (!isCodeOp(op)) return json({ error: "Not found" }, 404);
-    const q = parseCodeNavQuery(url.searchParams);
-    if ("error" in q) return json(q, 400);
-    return json(await CODE_OPS[op](resolve(q.root), q.file, q.line, q.col, q.rev));
+    const r = await codeRequest(path.slice("/api/code/".length), url.searchParams);
+    return json(r.body, r.status);
   }
 
   // the editors the OS can open files with (their URL schemes), for "Open in editor"

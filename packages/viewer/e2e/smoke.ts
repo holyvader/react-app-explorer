@@ -296,6 +296,14 @@ if (!((await page.locator(".rae-codev__hover").textContent()) ?? "").includes("s
 await page.mouse.move(5, 500);
 await page.keyboard.press("ControlOrMeta+BracketLeft");
 await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "App.tsx", null, { timeout: 5000 }).catch(() => fail("⌘[ should go back to App.tsx"));
+// ⌥F12: peek the declaration under the line; ⌘⇧F: find in files, starting from the caret's name
+await page.locator('.rae-codev [data-line="2"] .rae-codev__name', { hasText: "Button" }).first().click();
+await page.keyboard.press("Alt+F12");
+await page.locator(".rae-codev__peek").waitFor({ timeout: 15000 }).catch(() => fail("⌥F12 should peek the declaration"));
+await page.keyboard.press("Escape");
+await page.keyboard.press("ControlOrMeta+Shift+f");
+await page.locator(".rae-codev__results .rae-codev__hit").first().waitFor({ timeout: 15000 }).catch(() => fail("⌘⇧F should find the caret's name in files"));
+await page.keyboard.press("Escape");
 // ⌘P: a file by name; ⌃G: a line
 await page.keyboard.press("ControlOrMeta+p");
 await page.locator(".rae-codev__palette-input").fill("setti");

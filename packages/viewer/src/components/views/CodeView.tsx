@@ -1,12 +1,14 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
 import { IconBack, IconClose, IconCopy, IconFolderTree, IconForward, IconInvokes, IconOpen, IconRelations, IconSearch, IconType } from "@rae/design-system/icons";
 import type { Snapshot } from "@rae/schema";
-import { memo, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
-import { type CodeHover, fetchHover, fetchSource } from "../../lib/api.ts";
+import { Fragment, memo, type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type CodeHover, type CodeProblem, fetchHover, fetchProblems, fetchSource } from "../../lib/api.ts";
 import {
   checkerAnswers,
   closeAllTabs,
   closeOtherTabs,
+  closePeek,
+  type CodePeek,
   closeTabsToTheRight,
   closeResults,
   closeTab,
@@ -20,12 +22,18 @@ import {
   goToTypeDefinition,
   openCode,
   openPalette,
+  openSearch,
+  peekDeclaration,
   reopenClosedTab,
+  runSearch,
   setCaret,
+  setProblems,
+  showProblems,
   showTab,
   useCodeEditor,
 } from "../../lib/codeEditor.ts";
-import { changeOf, sourceOf } from "../../lib/diff.ts";
+import { changeOf, isComparison, sourceOf } from "../../lib/diff.ts";
+import { diffLines } from "../../lib/lineDiff.ts";
 import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
 import { lexSource, type Tok, type TokLine } from "../../lib/syntax.ts";
 import { useExplorer } from "../../store.ts";
@@ -110,6 +118,8 @@ export function CodeView() {
       else if (e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && k === "g") openPalette("line");
       else if (mod && e.shiftKey && !e.altKey && k === "o") openPalette("symbols");
       else if (mod && e.shiftKey && !e.altKey && k === "t") reopenClosedTab();
+      else if (mod && !e.shiftKey && !e.altKey && k === "t") openPalette("project");
+      else if (mod && e.shiftKey && !e.altKey && k === "f") openSearch(window.getSelection()?.toString().split("\n")[0] || caretName());
       else return;
       e.preventDefault();
     };
@@ -160,6 +170,7 @@ export function CodeView() {
           <div className="rae-codev__path">
             <span className="rae-codev__crumbs">{active}</span>
             <span className="rae-codev__source">{source.label}</span>
+            <ProblemsCount file={active} />
             <span className="rae-codev__hint">
               {MOD}click or F12: declaration · ⇧F12: usages · {MOD}P file · {MOD}⇧O symbol{exact ? "" : " · approximate (not the working tree)"}
             </span>
@@ -193,6 +204,12 @@ export function CodeView() {
       />
     </div>
   );
+}
+
+/** The name the caret is on in the file shown (for ⌘⇧F's first query). */
+function caretName(): string {
+  const { active, caret } = useCodeEditor.getState();
+  return (active && caret[active]?.name) || "";
 }
 
 /** A tab's right-click menu: copy its path, find it in the tree, open it in your editor, close tabs. */
@@ -266,6 +283,22 @@ function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: string; rev
   const hoverTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const hoverOn = useRef<HTMLElement | null>(null);
   const canHover = checkerAnswers(snapshot);
+  const problems = useCodeEditor((s) => s.problems[file]);
+  const peek = useCodeEditor((s) => (s.peek?.file === file ? s.peek : undefined));
+  useProblems(snapshot, file, rev, canHover && loaded?.text !== undefined);
+  const marks = useDiffMarks(snapshot, file, loaded?.text);
+  // the problems' lines (the gutter) and their messages
+  const problemLines = useMemo(() => {
+    const m = new Map<number, { severity: "error" | "warning"; messages: string[] }>();
+    for (const p of problems ?? []) {
+      const known = m.get(p.line);
+      if (known) {
+        known.messages.push(p.message);
+        if (p.severity === "error") known.severity = "error";
+      } else m.set(p.line, { severity: p.severity, messages: [p.message] });
+    }
+    return m;
+  }, [problems]);
 
   const lines = useMemo(() => {
     const text = loaded?.text;
@@ -274,6 +307,9 @@ function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: string; rev
     if (all.length > 1 && all.at(-1)!.length === 0) all.pop();
     return all;
   }, [loaded?.text]);
+
+  // squiggles: CSS highlights over the problems' text (no DOM changes)
+  useEffect(() => paintProblems(box.current, problems ?? []), [problems, lines]);
 
   // a jump (or the tab shown again): its line in view, in the middle when it was out of sight
   useEffect(() => {
@@ -367,22 +403,25 @@ function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: string; rev
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement | null)?.closest?.("input, textarea, [contenteditable]")) return;
-      if (e.key === "Escape" && useCodeEditor.getState().results) {
-        closeResults();
+      if (e.key === "Escape" && (useCodeEditor.getState().peek || useCodeEditor.getState().results)) {
+        if (useCodeEditor.getState().peek) closePeek();
+        else closeResults();
         e.preventDefault();
         return;
       }
+      const peekKey = e.key === "F12" && e.altKey && !e.shiftKey;
       const decl = e.key === "F12" && !e.shiftKey && !e.altKey ? true : (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b";
       const uses = (e.key === "F12" && e.shiftKey) || (e.altKey && e.code === "F7");
       const type = (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "b";
-      if (!decl && !uses && !type) return;
+      if (!decl && !uses && !type && !peekKey) return;
       e.preventDefault();
       const caret = useCodeEditor.getState().caret[file];
       const at = caret?.col !== undefined ? tokenAt(linesRef.current[caret.line - 1], caret.col) : undefined;
       if (!caret || !at || !isName(at.tok)) return;
       const name = at.tok.t;
       const pos = { ...caret, col: at.col, endCol: at.col + name.length, name };
-      if (decl) void goToDeclaration(pos, name);
+      if (peekKey) void peekDeclaration(pos, name);
+      else if (decl) void goToDeclaration(pos, name);
       else if (type) void goToTypeDefinition(pos, name);
       else void findUsages(pos, name);
     };
@@ -392,10 +431,12 @@ function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: string; rev
 
   const menuEntries = (pos: CodePos): MenuEntry[] => [
     { type: "item", value: "decl", label: "Go to declaration", icon: <IconRelations size={14} />, hint: `F12 · ${MOD}B`, disabled: !pos.name, onSelect: () => void goToDeclaration(pos, pos.name!) },
+    { type: "item", value: "peek", label: "Peek declaration", hint: `${ALT}F12`, disabled: !pos.name, onSelect: () => void peekDeclaration(pos, pos.name!) },
     { type: "item", value: "type", label: "Go to type definition", icon: <IconType size={14} />, hint: `${MOD}⇧B`, disabled: !pos.name, onSelect: () => void goToTypeDefinition(pos, pos.name!) },
     { type: "item", value: "uses", label: "Find usages", icon: <IconSearch size={14} />, hint: `⇧F12 · ${ALT}F7`, disabled: !pos.name, onSelect: () => void findUsages(pos, pos.name!) },
     ...callTreeEntry(pos),
     { type: "separator" },
+    { type: "item", value: "search", label: pos.name ? `Find "${pos.name}" in files` : "Find in files…", icon: <IconSearch size={14} />, hint: `${MOD}⇧F`, onSelect: () => openSearch(pos.name ?? "") },
     { type: "item", value: "symbol", label: "Go to symbol in file…", hint: `${MOD}⇧O`, onSelect: () => openPalette("symbols") },
     { type: "item", value: "line", label: "Go to line…", hint: "⌃G", onSelect: () => openPalette("line") },
     { type: "separator" },
@@ -430,7 +471,18 @@ function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: string; rev
       }}
     >
       {lines.map((line, n) => (
-        <Line key={n} toks={line} n={n + 1} caret={caret?.line === n + 1 ? (caretTok?.col ?? -1) : undefined} word={word} />
+        <Fragment key={n}>
+          <Line
+            toks={line}
+            n={n + 1}
+            caret={caret?.line === n + 1 ? (caretTok?.col ?? -1) : undefined}
+            word={word}
+            problem={problemLines.get(n + 1)?.severity}
+            problemText={problemLines.get(n + 1)?.messages.join("\n\n")}
+            mark={marks?.get(n + 1)}
+          />
+          {peek?.line === n + 1 && <PeekBox peek={peek} snapshot={snapshot} rev={rev} />}
+        </Fragment>
       ))}
       {loaded.truncated && <div className="rae-code-view__more">The file is longer than shown here.</div>}
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu ? menuEntries(menu.pos) : []} />
@@ -441,7 +493,7 @@ function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: string; rev
 
 /** A name's hover: what it is and its type, as code; its docs and tags under it. */
 function HoverCard({ x, y, info }: { x: number; y: number; info: CodeHover }) {
-  const head = `${info.kind ? `(${info.kind}) ` : ""}${info.name}: ${info.type}`;
+  const head = `${info.kind ? `(${info.kind}) ` : ""}${info.name}${info.type === info.name ? "" : `: ${info.type}`}`;
   const lines = useMemo(() => lexSource(head), [head]);
   return (
     <div className="rae-codev__hover" role="tooltip" style={{ left: Math.min(x, window.innerWidth - 520), top: y }}>
@@ -486,8 +538,240 @@ function callTreeEntry(pos: CodePos): MenuEntry[] {
   ];
 }
 
+/** A file's problems, asked once its code is on screen (again for another snapshot: the files changed). */
+function useProblems(snapshot: Snapshot, file: string, rev: string | undefined, on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    let live = true;
+    fetchProblems(snapshot.rootDir, file, rev)
+      .then((r) => live && setProblems(file, r.problems))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [snapshot.rootDir, file, rev, on]);
+}
+
+/** A range over a line's code from column `from` to `to` (its text spread over token spans). */
+function rangeIn(code: Element, from: number, to: number): Range | undefined {
+  const walker = document.createTreeWalker(code, NodeFilter.SHOW_TEXT);
+  const range = document.createRange();
+  let at = 0;
+  let started = false;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const len = node.textContent?.length ?? 0;
+    if (!started && from < at + len) {
+      range.setStart(node, from - at);
+      started = true;
+    }
+    if (started && to <= at + len) {
+      range.setEnd(node, Math.max(to - at, 0));
+      return range;
+    }
+    at += len;
+  }
+  if (!started) return undefined;
+  range.setEndAfter(code.lastChild ?? code);
+  return range;
+}
+
+/** Squiggles under the problems' text: the CSS Custom Highlight API (`::highlight(rae-problem-error)`). */
+function paintProblems(box: HTMLElement | null, problems: CodeProblem[]) {
+  const highlights = (globalThis.CSS as unknown as { highlights?: Map<string, unknown> } | undefined)?.highlights;
+  const HighlightCtor = (globalThis as unknown as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
+  if (!highlights || !HighlightCtor) return;
+  const ranges = { error: [] as Range[], warning: [] as Range[] };
+  for (const p of box ? problems : []) {
+    const code = box!.querySelector(`[data-line="${p.line}"] > .rae-code`);
+    if (!code) continue;
+    const len = code.textContent?.length ?? 0;
+    // a problem at a line's end (a missing `}`): the last character
+    const from = Math.min(p.col, Math.max(len - 1, 0));
+    const to = p.endLine === p.line ? Math.max(p.endCol, from + 1) : len;
+    const r = rangeIn(code, from, Math.min(to, len));
+    if (r) ranges[p.severity].push(r);
+  }
+  highlights.set("rae-problem-error", new HighlightCtor(...ranges.error));
+  highlights.set("rae-problem-warning", new HighlightCtor(...ranges.warning));
+  return () => {
+    highlights.delete("rae-problem-error");
+    highlights.delete("rae-problem-warning");
+  };
+}
+
+/** The path bar's problem count: a click lists them under the code. */
+function ProblemsCount({ file }: { file: string }) {
+  const problems = useCodeEditor((s) => s.problems[file]);
+  if (!problems?.length) return null;
+  const errors = problems.filter((p) => p.severity === "error").length;
+  const warnings = problems.length - errors;
+  return (
+    <button type="button" className="rae-codev__problems" data-severity={errors ? "error" : "warning"} onClick={() => showProblems(file)} title="TypeScript's problems in this file">
+      {errors ? `${errors} ${errors === 1 ? "error" : "errors"}` : ""}
+      {errors && warnings ? " · " : ""}
+      {warnings ? `${warnings} ${warnings === 1 ? "warning" : "warnings"}` : ""}
+    </button>
+  );
+}
+
+/** How a line changed in the comparison shown (the gutter's bar). `removed`: lines were deleted just above it. */
+type DiffMark = "added" | "changed" | "removed";
+
+/** While comparing: each head line's change against the base (the file's version compared against). */
+function useDiffMarks(snapshot: Snapshot, file: string, text: string | undefined): Map<number, DiffMark> | undefined {
+  const diff = snapshot.diff;
+  const comparing = isComparison(snapshot) && !!diff;
+  const baseSha = diff?.compared;
+  const [base, setBase] = useState<{ key: string; text?: string; missing?: boolean }>();
+  const key = `${snapshot.rootDir}|${baseSha}|${file}`;
+  useEffect(() => {
+    if (!comparing || !baseSha) return;
+    let live = true;
+    fetchSource(snapshot.rootDir, baseSha, file)
+      .then((r) => live && setBase({ key, text: r.text, missing: r.missing }))
+      .catch(() => live && setBase({ key, missing: true }));
+    return () => {
+      live = false;
+    };
+  }, [comparing, baseSha, key, snapshot.rootDir, file]);
+  return useMemo(() => {
+    if (!comparing || text === undefined || base?.key !== key) return undefined;
+    const head = text.replace(/\r/g, "").split("\n");
+    const marks = new Map<number, DiffMark>();
+    // a file the base didn't have: all of it added
+    if (base.missing || base.text === undefined) {
+      head.forEach((_, i) => marks.set(i + 1, "added"));
+      return marks;
+    }
+    const rows = diffLines(base.text.replace(/\r/g, "").split("\n"), head);
+    let dels = 0;
+    for (const r of rows) {
+      if (r.type === "del") dels++;
+      else if (r.type === "add") {
+        marks.set(r.b, dels > 0 ? "changed" : "added");
+        if (dels > 0) dels--;
+      } else {
+        if (dels > 0) marks.set(r.b, "removed");
+        dels = 0;
+      }
+    }
+    return marks;
+  }, [comparing, text, base, key]);
+}
+
+const PEEK_BEFORE = 3;
+const PEEK_LINES = 14;
+
+/** Peek declaration: the declaration's lines in a box under the line asked from; Open goes there, Esc or ✕ closes. */
+function PeekBox({ peek, snapshot, rev }: { peek: CodePeek; snapshot: Snapshot; rev: string | undefined }) {
+  const { target } = peek;
+  const loaded = useSource(snapshot, target.file, rev);
+  const text = loaded?.text;
+  const lines = useMemo(() => (text === undefined ? [] : lexSource(text)), [text]);
+  const from = Math.max(1, target.line - PEEK_BEFORE);
+  const shown = lines.slice(from - 1, from - 1 + PEEK_LINES);
+  return (
+    <div className="rae-codev__peek" onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.stopPropagation()}>
+      <div className="rae-codev__peek-bar">
+        <b>{peek.name}</b>
+        <span className="rae-codev__tab-dir">
+          {target.file}:{target.line}
+        </span>
+        <span className="rae-rtree__tools-gap" />
+        <button type="button" className="rae-codev__peek-open" onClick={() => (closePeek(), openCode({ file: target.file, line: target.line, col: target.col, endCol: target.endCol, name: peek.name }))}>
+          Open
+        </button>
+        <ActionIconButton label="Close (Esc)" icon={<IconClose />} size="2xs" onClick={closePeek} />
+      </div>
+      {!loaded ? (
+        <div className="rae-codev__note">
+          <Spinner size="xs" /> Reading {target.file}…
+        </div>
+      ) : (
+        <div className="rae-codev__peek-code">
+          {shown.map((toks, i) => (
+            <div key={i} className="rae-code-view__line" data-at={from + i === target.line || undefined}>
+              <span className="rae-code-view__no" aria-hidden>
+                {from + i}
+              </span>
+              <span className="rae-code">
+                {toks.map((t, j) => (
+                  <span key={j} className={`rae-tok--${t.k}`}>
+                    {t.t}
+                  </span>
+                ))}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Find in files' bar: the query and VS Code's three switches (case, whole word, regex), then a folder / extension filter. */
+function SearchBar({ results }: { results: CodeResults }) {
+  const [query, setQuery] = useState(results.name);
+  const [include, setInclude] = useState(results.search?.include ?? "");
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const opts = results.search ?? {};
+  const run = (q: string, o: typeof opts, delay = 250) => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => void runSearch(q, o), delay);
+  };
+  const toggle = (k: "caseSensitive" | "word" | "regex", label: string, text: string) => (
+    <button type="button" className="rae-codev__search-opt" aria-pressed={!!opts[k]} title={label} onClick={() => run(query, { ...opts, [k]: !opts[k] }, 0)}>
+      {text}
+    </button>
+  );
+  return (
+    <div className="rae-codev__search">
+      <input
+        // eslint-disable-next-line jsx-a11y/no-autofocus -- opened by ⌘⇧F: typing goes there
+        autoFocus
+        className="rae-codev__search-input"
+        placeholder="Find in files"
+        aria-label="Find in files"
+        value={query}
+        onChange={(e) => (setQuery(e.target.value), run(e.target.value, opts))}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") run(query, opts, 0);
+          if (e.key === "Escape") closeResults();
+        }}
+      />
+      {toggle("caseSensitive", "Match case", "Aa")}
+      {toggle("word", "Match whole word", "ab")}
+      {toggle("regex", "Use regular expression", ".*")}
+      <input
+        className="rae-codev__search-input rae-codev__search-include"
+        placeholder="in paths containing…"
+        aria-label="Only paths containing"
+        value={include}
+        onChange={(e) => (setInclude(e.target.value), run(query, { ...opts, include: e.target.value || undefined }))}
+        onKeyDown={(e) => e.key === "Escape" && closeResults()}
+      />
+    </div>
+  );
+}
+
 /** A line: its number and tokens; names carry their column (`data-col`) for the caret and the checker. */
-const Line = memo(function Line({ toks, n, caret, word }: { toks: TokLine; n: number; caret?: number; word?: string }) {
+const Line = memo(function Line({
+  toks,
+  n,
+  caret,
+  word,
+  problem,
+  problemText,
+  mark,
+}: {
+  toks: TokLine;
+  n: number;
+  caret?: number;
+  word?: string;
+  problem?: "error" | "warning";
+  problemText?: string;
+  mark?: DiffMark;
+}) {
   const starts = useMemo(() => {
     const at: number[] = [];
     let c = 0;
@@ -498,8 +782,8 @@ const Line = memo(function Line({ toks, n, caret, word }: { toks: TokLine; n: nu
     return at;
   }, [toks]);
   return (
-    <div className="rae-code-view__line" data-line={n} data-at={caret !== undefined || undefined}>
-      <span className="rae-code-view__no" aria-hidden>
+    <div className="rae-code-view__line" data-line={n} data-at={caret !== undefined || undefined} data-diff={mark}>
+      <span className="rae-code-view__no" aria-hidden={!problem} data-problem={problem} title={problemText}>
         {n}
       </span>
       <span className="rae-code">
@@ -527,16 +811,19 @@ function ResultsPanel({ results }: { results: CodeResults }) {
     return [...m];
   }, [results.locations]);
   const count = results.locations?.length ?? 0;
-  const what = results.kind === "usages" ? "Usages" : results.kind === "types" ? "Type definitions" : "Declarations";
+  const what = { usages: "Usages", types: "Type definitions", declarations: "Declarations", search: "Find in files", problems: "Problems" }[results.kind];
   return (
     <section className="rae-codev__results" aria-label={`${what} of ${results.name}`}>
       <header className="rae-codev__results-bar">
         <b>
-          {what} of <code>{results.name}</code>
+          {what}
+          {results.kind === "search" ? "" : results.kind === "problems" ? " in " : " of "}
+          {results.kind !== "search" && <code>{results.name}</code>}
         </b>
         {results.locations && count > 0 && (
           <span className="rae-codev__results-count">
             {count} in {groups.length} {groups.length === 1 ? "file" : "files"}
+            {results.truncated ? " (more not listed)" : ""}
             {results.approximate ? " · from the project's relations (approximate)" : ""}
           </span>
         )}
@@ -544,20 +831,21 @@ function ResultsPanel({ results }: { results: CodeResults }) {
         <span className="rae-rtree__tools-gap" />
         <ActionIconButton label="Close (Esc)" icon={<IconClose />} size="2xs" onClick={closeResults} />
       </header>
+      {results.kind === "search" && <SearchBar results={results} />}
       <div className="rae-codev__results-list">
-        {results.error && <p className="rae-codev__note">Couldn't ask TypeScript: {results.error}</p>}
-        {results.locations && !count && !results.error && (
-          <p className="rae-codev__note">{results.kind === "usages" ? `Nothing uses ${results.name}.` : results.kind === "types" ? `No declared type for ${results.name} (a primitive, or inferred).` : `No declaration found for ${results.name} (a global, a keyword, or not in a TypeScript project).`}</p>
+        {results.error && <p className="rae-codev__note">{results.kind === "search" ? results.error : `Couldn't ask TypeScript: ${results.error}`}</p>}
+        {results.locations && !count && !results.error && results.name && (
+          <p className="rae-codev__note">{results.kind === "search" ? `No match for "${results.name}".` : results.kind === "problems" ? "No problems." : results.kind === "usages" ? `Nothing uses ${results.name}.` : results.kind === "types" ? `No declared type for ${results.name} (a primitive, or inferred).` : `No declaration found for ${results.name} (a global, a keyword, or not in a TypeScript project).`}</p>
         )}
         {groups.map(([file, locs]) => (
           <div key={file} className="rae-codev__group">
             <div className="rae-codev__group-file" title={file}>
               <span>{baseName(file)}</span> <span className="rae-codev__tab-dir">{dirName(file)}</span> <span className="rae-codev__results-count">{locs.length}</span>
             </div>
-            {locs.map((l) => (
+            {locs.map((l, i) => (
               <button
                 type="button"
-                key={`${l.line}:${l.col}`}
+                key={`${l.line}:${l.col}:${i}`}
                 className="rae-codev__hit"
                 disabled={l.outside}
                 title={l.outside ? "In a library: its code isn't shown here" : `${file}:${l.line}`}
@@ -576,6 +864,7 @@ function ResultsPanel({ results }: { results: CodeResults }) {
                   )}
                 </span>
                 {l.role && l.role !== "usage" && <span className="rae-codev__hit-role">{l.role}</span>}
+                {l.severity && <span className="rae-codev__hit-role" data-severity={l.severity}>{l.severity}</span>}
               </button>
             ))}
           </div>
