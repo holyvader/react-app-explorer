@@ -7,6 +7,8 @@ import {
   checkerAnswers,
   closeAllTabs,
   closeOtherTabs,
+  applyRename,
+  cancelRename,
   closePeek,
   type CodePeek,
   closeTabsToTheRight,
@@ -19,11 +21,14 @@ import {
   elementAt,
   findUsages,
   goToDeclaration,
+  goToImplementation,
   goToTypeDefinition,
   openCode,
   openPalette,
   openSearch,
   peekDeclaration,
+  previewRename,
+  startRename,
   reopenClosedTab,
   runSearch,
   setCaret,
@@ -63,7 +68,9 @@ type Source = { key: string; text?: string; truncated?: boolean; missing?: boole
 /** A file's text for the version on screen; read again when the project is (another snapshot). */
 function useSource(snapshot: Snapshot, file: string | undefined, rev: string | undefined): Source | undefined {
   const sha = sourceOf(snapshot).sha;
-  const key = `${snapshot.rootDir}|${sha}|${file}|${rev}`;
+  // files written here (a rename) are read again at once, before the project's next snapshot
+  const written = useCodeEditor((s) => s.written);
+  const key = `${snapshot.rootDir}|${sha}|${file}|${rev}|${written}`;
   const [state, setState] = useState<Source>();
   useEffect(() => {
     if (!file) return;
@@ -181,6 +188,7 @@ export function CodeView() {
             </div>
             {!dialogOpen && <CodeFind area={area} />}
             <CodePalette file={active} />
+            <RenameBox />
           </div>
           {results && <ResultsPanel results={results} />}
         </>
@@ -410,17 +418,21 @@ function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: string; rev
         return;
       }
       const peekKey = e.key === "F12" && e.altKey && !e.shiftKey;
-      const decl = e.key === "F12" && !e.shiftKey && !e.altKey ? true : (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b";
+      const impl = (e.key === "F12" && (e.metaKey || e.ctrlKey) && !e.shiftKey) || ((e.metaKey || e.ctrlKey) && e.altKey && e.code === "KeyB");
+      const ren = (e.key === "F2" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) || (e.key === "F6" && e.shiftKey);
+      const decl = impl ? false : e.key === "F12" && !e.shiftKey && !e.altKey ? true : (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b";
       const uses = (e.key === "F12" && e.shiftKey) || (e.altKey && e.code === "F7");
       const type = (e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "b";
-      if (!decl && !uses && !type && !peekKey) return;
+      if (!decl && !uses && !type && !peekKey && !impl && !ren) return;
       e.preventDefault();
       const caret = useCodeEditor.getState().caret[file];
       const at = caret?.col !== undefined ? tokenAt(linesRef.current[caret.line - 1], caret.col) : undefined;
       if (!caret || !at || !isName(at.tok)) return;
       const name = at.tok.t;
       const pos = { ...caret, col: at.col, endCol: at.col + name.length, name };
-      if (peekKey) void peekDeclaration(pos, name);
+      if (ren) startRename(pos, name);
+      else if (impl) void goToImplementation(pos, name);
+      else if (peekKey) void peekDeclaration(pos, name);
       else if (decl) void goToDeclaration(pos, name);
       else if (type) void goToTypeDefinition(pos, name);
       else void findUsages(pos, name);
@@ -432,9 +444,12 @@ function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: string; rev
   const menuEntries = (pos: CodePos): MenuEntry[] => [
     { type: "item", value: "decl", label: "Go to declaration", icon: <IconRelations size={14} />, hint: `F12 · ${MOD}B`, disabled: !pos.name, onSelect: () => void goToDeclaration(pos, pos.name!) },
     { type: "item", value: "peek", label: "Peek declaration", hint: `${ALT}F12`, disabled: !pos.name, onSelect: () => void peekDeclaration(pos, pos.name!) },
+    { type: "item", value: "impl", label: "Go to implementation", hint: `${MOD}${ALT}B · ${MOD}F12`, disabled: !pos.name, onSelect: () => void goToImplementation(pos, pos.name!) },
     { type: "item", value: "type", label: "Go to type definition", icon: <IconType size={14} />, hint: `${MOD}⇧B`, disabled: !pos.name, onSelect: () => void goToTypeDefinition(pos, pos.name!) },
     { type: "item", value: "uses", label: "Find usages", icon: <IconSearch size={14} />, hint: `⇧F12 · ${ALT}F7`, disabled: !pos.name, onSelect: () => void findUsages(pos, pos.name!) },
     ...callTreeEntry(pos),
+    { type: "separator" },
+    { type: "item", value: "rename", label: "Rename…", hint: "F2 · ⇧F6", disabled: !pos.name || !checkerAnswers(snapshot), onSelect: () => startRename(pos, pos.name!) },
     { type: "separator" },
     { type: "item", value: "search", label: pos.name ? `Find "${pos.name}" in files` : "Find in files…", icon: <IconSearch size={14} />, hint: `${MOD}⇧F`, onSelect: () => openSearch(pos.name ?? "") },
     { type: "item", value: "symbol", label: "Go to symbol in file…", hint: `${MOD}⇧O`, onSelect: () => openPalette("symbols") },
@@ -540,6 +555,7 @@ function callTreeEntry(pos: CodePos): MenuEntry[] {
 
 /** A file's problems, asked once its code is on screen (again for another snapshot: the files changed). */
 function useProblems(snapshot: Snapshot, file: string, rev: string | undefined, on: boolean) {
+  const written = useCodeEditor((s) => s.written);
   useEffect(() => {
     if (!on) return;
     let live = true;
@@ -549,7 +565,7 @@ function useProblems(snapshot: Snapshot, file: string, rev: string | undefined, 
     return () => {
       live = false;
     };
-  }, [snapshot.rootDir, file, rev, on]);
+  }, [snapshot.rootDir, file, rev, on, written]);
 }
 
 /** A range over a line's code from column `from` to `to` (its text spread over token spans). */
@@ -709,6 +725,64 @@ function PeekBox({ peek, snapshot, rev }: { peek: CodePeek; snapshot: Snapshot; 
   );
 }
 
+/** Rename: the new name, and what it changes (places by file) before Enter writes them. */
+function RenameBox() {
+  const rename = useCodeEditor((s) => s.rename);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  if (!rename) return null;
+  const { plan } = rename;
+  const files = new Set(plan?.edits.map((e) => e.file));
+  const valid = /^[A-Za-z_$][\w$]*$/.test(rename.to);
+  return (
+    <div className="rae-codev__palette rae-codev__rename" role="dialog" aria-label={`Rename ${rename.name}`}>
+      <div className="rae-codev__rename-title">
+        Rename <code>{rename.name}</code>
+        {rename.busy && <Spinner size="xs" />}
+      </div>
+      <input
+        // eslint-disable-next-line jsx-a11y/no-autofocus -- opened by F2: typing the new name goes there
+        autoFocus
+        className="rae-codev__palette-input"
+        aria-label="New name"
+        defaultValue={rename.name}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => {
+          const to = e.target.value;
+          useCodeEditor.setState({ rename: { ...rename, to } });
+          clearTimeout(timer.current);
+          timer.current = setTimeout(() => void previewRename(to), 250);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") cancelRename();
+          else if (e.key === "Enter" && valid && !plan?.refused && !rename.busy) void applyRename(rename.to);
+          else return;
+          e.preventDefault();
+        }}
+      />
+      <div className="rae-codev__palette-list">
+        {!valid && <div className="rae-codev__palette-empty">Not a valid name</div>}
+        {plan?.refused && <div className="rae-codev__palette-empty">{plan.refused}</div>}
+        {plan?.error && <div className="rae-codev__palette-empty">Couldn't rename: {plan.error}</div>}
+        {valid && plan && !plan.refused && !plan.error && (
+          <>
+            <div className="rae-codev__palette-empty">
+              {plan.edits.length} {plan.edits.length === 1 ? "place" : "places"} in {files.size} {files.size === 1 ? "file" : "files"} · Enter renames, Esc cancels
+            </div>
+            {[...files].map((f) => (
+              <div key={f} className="rae-codev__palette-item">
+                <span className="rae-codev__palette-label">{baseName(f)}</span>
+                <span className="rae-codev__palette-detail">
+                  {plan.edits.filter((e) => e.file === f).length} · {dirName(f)}
+                </span>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
 /** Find in files' bar: the query and VS Code's three switches (case, whole word, regex), then a folder / extension filter. */
 function SearchBar({ results }: { results: CodeResults }) {
   const [query, setQuery] = useState(results.name);
@@ -811,7 +885,7 @@ function ResultsPanel({ results }: { results: CodeResults }) {
     return [...m];
   }, [results.locations]);
   const count = results.locations?.length ?? 0;
-  const what = { usages: "Usages", types: "Type definitions", declarations: "Declarations", search: "Find in files", problems: "Problems" }[results.kind];
+  const what = { usages: "Usages", types: "Type definitions", implementations: "Implementations", declarations: "Declarations", search: "Find in files", problems: "Problems" }[results.kind];
   return (
     <section className="rae-codev__results" aria-label={`${what} of ${results.name}`}>
       <header className="rae-codev__results-bar">

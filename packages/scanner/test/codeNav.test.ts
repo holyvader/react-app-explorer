@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { closeCodeNav, codeRequest, fileProblems, findDefinition, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles } from "../src/codeNav.ts";
+import { closeCodeNav, codeRequest, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles } from "../src/codeNav.ts";
 
 const root = join(import.meta.dir, "../../fixtures/next-app");
 
@@ -78,6 +78,54 @@ describe("code navigation (tsgo)", () => {
     expect((await codeRequest("nope", new URLSearchParams(`path=${root}`))).status).toBe(404);
     expect((await codeRequest("problems", new URLSearchParams(`path=${root}&file=../x.ts`))).status).toBe(400);
     expect((await codeRequest("search", new URLSearchParams(`path=${root}&q=TodoList`))).status).toBe(200);
+  });
+
+  const shapes = () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-rename-"));
+    writeFileSync(join(dir, "tsconfig.json"), `{ "compilerOptions": { "strict": true, "noEmit": true, "module": "esnext", "moduleResolution": "bundler", "target": "es2022" } }`);
+    writeFileSync(
+      join(dir, "shape.ts"),
+      [
+        `export interface Shape { area(): number; name: string }`,
+        `export class Square implements Shape { name = "sq"; area() { return 1; } }`,
+        `export const circle: Shape = { name: "c", area: () => 3 };`,
+        `export function total(value: number) { return { value }; }`,
+        ``,
+      ].join("\n"),
+    );
+    writeFileSync(join(dir, "use.ts"), [`import { Square, total, type Shape } from "./shape";`, `const s: Shape = new Square();`, `const { value } = total(2);`, `console.log(s.area(), value);`, ``].join("\n"));
+    return dir;
+  };
+
+  test("go to implementation: classes and objects of an interface, a member's overrides", async () => {
+    const dir = shapes();
+    const of = async (line: number, col: number) => (await findImplementations(dir, "use.ts", line, col, "i")).locations.map((l) => `${l.file}:${l.line}`);
+    expect(await of(1, 30)).toEqual(expect.arrayContaining(["shape.ts:2", "shape.ts:3", "use.ts:2"]));
+    expect(await of(4, 15)).toEqual(["shape.ts:2"]); // s.area() → Square's area
+    expect(await of(3, 19)).toEqual(["shape.ts:4"]); // a function: its declaration
+    closeCodeNav();
+  }, 60_000);
+
+  test("rename: everywhere, imports included; a destructured local keeps its key", async () => {
+    const dir = shapes();
+    const plan = await renameSymbol(dir, "shape.ts", 2, 14, "Box", false, "r");
+    expect(plan.edits.map((e) => `${e.file}:${e.line}`)).toEqual(["shape.ts:2", "use.ts:1", "use.ts:2"]);
+    expect(readFileSync(join(dir, "use.ts"), "utf8")).toContain("Square"); // a preview writes nothing
+    expect((await renameSymbol(dir, "shape.ts", 2, 14, "Box", true, "r")).applied).toEqual({ places: 3, files: 2 });
+    expect(readFileSync(join(dir, "use.ts"), "utf8")).toContain("import { Box, total");
+    expect((await renameSymbol(dir, "use.ts", 3, 8, "v", true, "r")).applied).toEqual({ places: 2, files: 1 });
+    const use = readFileSync(join(dir, "use.ts"), "utf8");
+    expect(use).toContain("const { value: v } = total(2);");
+    expect(use).toContain("console.log(s.area(), v);");
+    expect(readFileSync(join(dir, "shape.ts"), "utf8")).toContain("return { value };");
+    expect((await renameSymbol(dir, "use.ts", 4, 2, "log2", false, "r")).refused).toContain("outside the project");
+    expect((await renameSymbol(dir, "use.ts", 4, 22, "class", false, "r")).refused).toContain("valid name");
+    closeCodeNav();
+  }, 60_000);
+
+  test("rename writes only on a POST", async () => {
+    const r = await codeRequest("rename", new URLSearchParams(`path=${root}&file=app/page.tsx&line=7&col=22&to=x&apply=1`), "GET");
+    expect(r.status).toBe(405);
   });
 
   test("operations by name", () => {
