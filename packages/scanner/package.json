@@ -27,6 +27,7 @@
     "./agent-history": "./src/agentHistory.ts",
     "./snapshot-index": "./src/snapshotIndex.ts",
     "./watch": "./src/watch.ts",
-    "./version": "./src/version.ts"
+    "./version": "./src/version.ts",
+    "./code-nav": "./src/codeNav.ts"
   }
 }

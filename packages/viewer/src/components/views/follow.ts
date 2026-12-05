@@ -2,6 +2,7 @@ import { FOLDER_PREFIX } from "../../graph/drawn.ts";
 import { biggestRoot, placeHolds, rootHolding, stackRoots } from "../../graph/renderStack.ts";
 import { isStackView, relationFilterOf, useExplorer } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
+import { openNodeInCode } from "../../lib/codeEditor.ts";
 
 /**
  * A tree row clicked while the render stack is the main view: go there in it. Already in the part
@@ -33,4 +34,5 @@ export function openLinked(id: string, opts: Parameters<ReturnType<typeof useExp
   if (st.viewMode === "diagram") return st.addNodes([id], { select: id, focus: id, ...opts });
   showDetails(id);
   followInView(id);
+  if (st.viewMode === "code") openNodeInCode(id);
 }

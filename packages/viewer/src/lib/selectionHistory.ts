@@ -11,6 +11,7 @@
 import { useSyncExternalStore } from "react";
 import { isStackView, useExplorer } from "../store.ts";
 import { serverIsDesktop } from "./api.ts";
+import { codeBack, codeForward } from "./codeEditor.ts";
 import { stackTransition } from "../components/views/stackTransition.ts";
 
 /** `i`: the entry's position among the steps (0 = the first); `stack`: a render stack place (how many places before it). */
@@ -112,9 +113,10 @@ window.addEventListener("popstate", (e) => {
 });
 
 const inStack = () => isStackView(useExplorer.getState().viewMode);
+const inCode = () => useExplorer.getState().viewMode === "code";
 // in the stack, within its places (the browser's history holds them as entries: one path for all)
-export const goBack = () => (inStack() ? useExplorer.getState().stackPast.length > 0 && history.back() : snapshot.canBack && history.back());
-export const goForward = () => (inStack() ? useExplorer.getState().stackFuture.length > 0 && history.forward() : snapshot.canForward && history.forward());
+export const goBack = () => (inCode() ? (codeBack(), true) : inStack() ? useExplorer.getState().stackPast.length > 0 && history.back() : snapshot.canBack && history.back());
+export const goForward = () => (inCode() ? (codeForward(), true) : inStack() ? useExplorer.getState().stackFuture.length > 0 && history.forward() : snapshot.canForward && history.forward());
 
 /** Whether Back / Forward have somewhere to go (for the canvas buttons). */
 export function useSelectionHistory() {

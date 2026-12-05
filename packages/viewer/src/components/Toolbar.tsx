@@ -8,6 +8,7 @@ import {
   IconUndo,
   IconViewDiagram,
   IconViewOptions,
+  IconCode,
   IconInvokes,
   IconRenderTree,
 } from "@rae/design-system/icons";
@@ -121,6 +122,7 @@ const VIEWS: { value: ViewMode; label: string; hint: string; icon: React.ReactNo
   { value: "diagram", label: "Diagram", hint: "Elements on a canvas", icon: <IconViewDiagram size={15} /> },
   { value: "tree", label: "Render tree", hint: "What the app renders, from its entry points", icon: <IconRenderTree size={15} /> },
   { value: "calls", label: "Call tree", hint: "What an element calls — hooks, functions, data — down to its API calls", icon: <IconInvokes size={15} /> },
+  { value: "code", label: "Code", hint: "Files in tabs: go to declaration, find usages", icon: <IconCode size={15} /> },
 ];
 
 /**
