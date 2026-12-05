@@ -155,10 +155,10 @@ function CardNodeImpl({ data, width, height }: NodeProps<CardFlowNode>) {
   // the caption: the kind in its colour (not for components: the tag and <Name /> say it), then quiet extras
   const caption: ReactNode[] = [
     !(isComponent && !node.route) && what,
-    data.propsType && <PropsTypeLink {...data.propsType} owner={element.name} />,
-    ...extras.map((x) => <span className="rae-card__extra">{x}</span>),
+    data.propsType && <PropsTypeLink key="props-type" {...data.propsType} owner={element.name} />,
+    ...extras.map((x) => <span key={`extra-${x}`} className="rae-card__extra">{x}</span>),
     boundary && (
-      <span className="rae-card__extra" data-boundary={boundary}>
+      <span key="boundary" className="rae-card__extra" data-boundary={boundary}>
         {boundary}
       </span>
     ),
