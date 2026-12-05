@@ -176,7 +176,15 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       // the Code view's go to declaration / find usages (TypeScript's checker, scanner/src/codeNav.ts)
       server.middlewares.use("/api/code", async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
-        const r = await codeRequest(url.pathname.slice(1), url.searchParams, req.method);
+        let body: unknown;
+        if (req.method === "POST") {
+          try {
+            body = JSON.parse(await readBody(req));
+          } catch {
+            body = undefined;
+          }
+        }
+        const r = await codeRequest(url.pathname.slice(1), url.searchParams, req.method, body);
         json(res, r.status, r.body);
       });
 

@@ -283,3 +283,28 @@ export async function fetchRename(dir: string, file: string, line: number, col: 
   const res = await fetch(`/api/code/rename?${q}`, { method: apply ? "POST" : "GET", signal });
   return (await res.json()) as RenamePlan;
 }
+
+/** The editor's unsaved text of a file (`null`: back to the disk's): problems, completions and moves answer on it. */
+export async function sendBuffer(dir: string, file: string, text: string | null): Promise<void> {
+  await fetch("/api/code/buffer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text }) });
+}
+
+/** Saves a file; `expected` (textHash of the text it was opened with) → a conflict when the disk changed since. */
+export async function saveCode(dir: string, file: string, text: string, expected?: string): Promise<{ saved: boolean; conflict?: boolean; error?: string }> {
+  const res = await fetch("/api/code/save", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text, expected }) });
+  return (await res.json()) as { saved: boolean; conflict?: boolean; error?: string };
+}
+
+export interface CodeCompletion {
+  label: string;
+  kind?: string;
+  detail?: string;
+  sort?: string;
+  insert?: string;
+}
+
+export async function fetchCompletions(dir: string, file: string, line: number, col: number, rev?: string, signal?: AbortSignal): Promise<{ items: CodeCompletion[]; error?: string }> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}) });
+  const res = await fetch(`/api/code/completions?${q}`, { signal });
+  return (await res.json()) as { items: CodeCompletion[]; error?: string };
+}

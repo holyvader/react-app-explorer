@@ -281,30 +281,75 @@ await pickView("Code");
 const activeTab = page.locator(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name");
 await activeTab.waitFor();
 if ((await activeTab.textContent()) !== "App.tsx") fail("the Code view should open the element shown");
-const buttonName = page.locator('.rae-codev [data-line="2"] .rae-codev__name', { hasText: "Button" }).first();
-await buttonName.waitFor();
-await buttonName.click({ modifiers: ["ControlOrMeta"] });
+// a word on a line of the code shown (CodeMirror): its middle on screen
+const wordAt = (line: number, word: string) =>
+  page.evaluate(
+    ([line, word]) => {
+      const el = document.querySelectorAll(".rae-codev .cm-line")[(line as number) - 1];
+      if (!el) return undefined;
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      const nodes: Text[] = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+      const text = nodes.map((n) => n.data).join("");
+      const at = new RegExp(`\\b${word}\\b`).exec(text)?.index;
+      if (at === undefined) return undefined;
+      let offset = 0;
+      for (const n of nodes) {
+        if (at < offset + n.data.length) {
+          const range = document.createRange();
+          range.setStart(n, at - offset);
+          range.setEnd(n, Math.min(at - offset + (word as string).length, n.data.length));
+          const r = range.getBoundingClientRect();
+          return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+        }
+        offset += n.data.length;
+      }
+      return undefined;
+    },
+    [line, word] as const,
+  );
+const clickWord = async (line: number, word: string, modifiers: ("ControlOrMeta" | "Alt")[] = []) => {
+  await page.locator(".rae-codev .cm-line").nth(line - 1).waitFor();
+  const at = await wordAt(line, word);
+  if (!at) return fail(`no "${word}" on line ${line} of the code`);
+  const mod = modifiers.includes("ControlOrMeta") ? (process.platform === "darwin" ? "Meta" : "Control") : undefined;
+  if (mod) await page.keyboard.down(mod);
+  await page.mouse.click(at.x, at.y);
+  if (mod) await page.keyboard.up(mod);
+};
+await clickWord(2, "Button", ["ControlOrMeta"]);
 await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "Button.tsx", null, { timeout: 30000 }).catch(() => fail("⌘-click should open the declaration's file"));
-await page.locator(".rae-codev__name[data-caret]").waitFor({ timeout: 10000 }).catch(() => fail("the caret should sit on the declaration's name"));
+await page.waitForFunction(() => document.querySelector(".rae-codev .cm-activeLine")?.textContent?.includes("Button"), null, { timeout: 10000 }).catch(() => fail("the caret should sit on the declaration's line"));
 await page.keyboard.press("Shift+F12");
 await page.locator(".rae-codev__results .rae-codev__hit").first().waitFor({ timeout: 30000 }).catch(() => fail("⇧F12 should list the usages"));
 if (outDir) await page.screenshot({ path: `${outDir}/code-view.png` });
 // hover: the name's type from the checker
-await page.locator('.rae-codev [data-line="7"] .rae-codev__name', { hasText: "label" }).first().hover();
-await page.locator(".rae-codev__hover").waitFor({ timeout: 15000 }).catch(() => fail("hovering a name should show its type"));
-if (!((await page.locator(".rae-codev__hover").textContent()) ?? "").includes("string")) fail("the hover should show the name's type");
+{
+  const at = await wordAt(7, "label");
+  if (!at) fail('no "label" on line 7 of Button.tsx');
+  else await page.mouse.move(at.x, at.y);
+}
+await page.locator(".cm-tooltip .rae-codev__hover").waitFor({ timeout: 15000 }).catch(() => fail("hovering a name should show its type"));
+if (!((await page.locator(".cm-tooltip .rae-codev__hover").textContent()) ?? "").includes("string")) fail("the hover should show the name's type");
 await page.mouse.move(5, 500);
+// editing: a change marks the tab unsaved (●), undo makes it clean again (nothing is saved here)
+await page.keyboard.press("End");
+await page.keyboard.type(" ");
+await page.locator(".rae-codev__tab-close[data-dirty]").waitFor({ timeout: 5000 }).catch(() => fail("an edit should mark the tab unsaved"));
+await page.keyboard.press("ControlOrMeta+z");
+await page.waitForFunction(() => !document.querySelector(".rae-codev__tab-close[data-dirty]"), null, { timeout: 5000 }).catch(() => fail("undo should make the tab clean again"));
 await page.keyboard.press("ControlOrMeta+BracketLeft");
 await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "App.tsx", null, { timeout: 5000 }).catch(() => fail("⌘[ should go back to App.tsx"));
 // ⌥F12: peek the declaration under the line; ⌘⇧F: find in files, starting from the caret's name
-await page.locator('.rae-codev [data-line="2"] .rae-codev__name', { hasText: "Button" }).first().click();
+await clickWord(2, "Button");
 await page.keyboard.press("Alt+F12");
-await page.locator(".rae-codev__peek").waitFor({ timeout: 15000 }).catch(() => fail("⌥F12 should peek the declaration"));
+await page.locator(".cm-editor .rae-codev__peek").waitFor({ timeout: 15000 }).catch(() => fail("⌥F12 should peek the declaration"));
 await page.keyboard.press("Escape");
 await page.keyboard.press("ControlOrMeta+Shift+f");
 await page.locator(".rae-codev__results .rae-codev__hit").first().waitFor({ timeout: 15000 }).catch(() => fail("⌘⇧F should find the caret's name in files"));
 await page.keyboard.press("Escape");
 // ⌘P: a file by name; ⌃G: a line
+await page.locator(".rae-codev .cm-content").focus();
 await page.keyboard.press("ControlOrMeta+p");
 await page.locator(".rae-codev__palette-input").fill("setti");
 await page.keyboard.press("Enter");
@@ -312,7 +357,7 @@ await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__
 await page.keyboard.press("Control+g");
 await page.locator(".rae-codev__palette-input").fill("2");
 await page.keyboard.press("Enter");
-if ((await page.locator(".rae-codev .rae-code-view__line[data-at]").getAttribute("data-line")) !== "2") fail("⌃G should put the caret on the line");
+await page.waitForFunction(() => document.querySelector(".rae-codev .cm-activeLineGutter")?.textContent === "2", null, { timeout: 5000 }).catch(() => fail("⌃G should put the caret on the line"));
 await pickView("Diagram");
 if ((await page.locator(".rae-view").count()) !== 0) fail("the diagram view should hide the other views");
 if (errors.length) fail(`console errors:\n${errors.join("\n")}`);

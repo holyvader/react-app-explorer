@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { closeCodeNav, codeRequest, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles } from "../src/codeNav.ts";
+import { closeCodeNav, codeRequest, completionsAt, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
 
 const root = join(import.meta.dir, "../../fixtures/next-app");
 
@@ -122,6 +122,46 @@ describe("code navigation (tsgo)", () => {
     expect((await renameSymbol(dir, "use.ts", 4, 22, "class", false, "r")).refused).toContain("valid name");
     closeCodeNav();
   }, 60_000);
+
+  test("editing: problems and completions answer on the unsaved text; save checks the disk first", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-edit-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true }, include: ["*.ts"] }));
+    writeFileSync(join(dir, "a.ts"), "export interface Shape { area: number; label: string }\nexport const s: Shape = { area: 1, label: \"x\" };\n");
+    expect((await fileProblems(dir, "a.ts", "e")).problems).toEqual([]);
+    // typed, not saved: an error while typing; the disk is untouched
+    const typed = "export interface Shape { area: number; label: string }\nexport const s: Shape = { area: \"no\", label: \"x\" };\ns.\n";
+    setBuffer(dir, "a.ts", typed);
+    const problems = (await fileProblems(dir, "a.ts", "e")).problems;
+    expect(problems.some((p) => p.line === 2 && p.severity === "error")).toBe(true);
+    expect(readFileSync(join(dir, "a.ts"), "utf8")).not.toContain("no");
+    const labels = (await completionsAt(dir, "a.ts", 3, 2, "e")).items.map((i) => i.label);
+    expect(labels).toContain("area");
+    expect(labels).toContain("label");
+    // save: refused when the disk changed since the editor read it; else written, the buffer dropped
+    const opened = readFileSync(join(dir, "a.ts"), "utf8");
+    writeFileSync(join(dir, "a.ts"), `${opened}// elsewhere\n`);
+    const conflict = await codeRequest("save", new URLSearchParams(), "POST", { path: dir, file: "a.ts", text: typed, expected: textHash(opened) });
+    expect(conflict.status).toBe(409);
+    const fixed = typed.replace('"no"', "2").replace("s.\n", "");
+    const ok = await codeRequest("save", new URLSearchParams(), "POST", { path: dir, file: "a.ts", text: fixed });
+    expect(ok).toEqual({ status: 200, body: { saved: true } });
+    expect(readFileSync(join(dir, "a.ts"), "utf8")).toBe(fixed);
+    expect((await fileProblems(dir, "a.ts", "e")).problems).toEqual([]);
+    // dropping a buffer: the disk's text again
+    setBuffer(dir, "a.ts", "export const n: number = 'x';\n");
+    expect((await fileProblems(dir, "a.ts", "e")).problems).toHaveLength(1);
+    expect((await codeRequest("buffer", new URLSearchParams(), "POST", { path: dir, file: "a.ts", text: null })).status).toBe(200);
+    expect((await fileProblems(dir, "a.ts", "e")).problems).toEqual([]);
+    expect((await codeRequest("buffer", new URLSearchParams(), "GET")).status).toBe(405);
+    expect((await codeRequest("save", new URLSearchParams(), "POST", { path: dir, file: "../x.ts", text: "" })).status).toBe(400);
+    closeCodeNav();
+  }, 60_000);
+
+  test("the editor's hash is the server's", () => {
+    expect(textHash("")).toBe("0-811c9dc5");
+    expect(textHash("héllo")).toBe(textHash("héllo"));
+    expect(textHash("a")).not.toBe(textHash("b"));
+  });
 
   test("rename writes only on a POST", async () => {
     const r = await codeRequest("rename", new URLSearchParams(`path=${root}&file=app/page.tsx&line=7&col=22&to=x&apply=1`), "GET");

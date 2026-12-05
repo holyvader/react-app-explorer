@@ -13,18 +13,21 @@
 .rae-codev__hint { color: var(--fg-subtle); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .rae-codev__main { position: relative; flex: 1; min-height: 0; display: flex; }
-.rae-codev__scroll { flex: 1; min-width: 0; overflow: auto; }
-/* the editor fills the view: no frame of its own */
-.rae-codev__code.rae-code-view { border: 0; border-radius: 0; min-height: 100%; box-sizing: border-box; overflow: visible; font-size: var(--rae-codev-text); outline: none; }
-.rae-codev__code .rae-code-view__line { content-visibility: auto; contain-intrinsic-size: auto 1.6em; }
-.rae-codev__code .rae-code { white-space: pre; overflow-wrap: normal; }
-.rae-codev__code .rae-code-view__line[data-at] { background: var(--chakra-colors-bg-muted); box-shadow: none; }
-.rae-codev__code:focus-visible .rae-code-view__line[data-at] { box-shadow: inset 2px 0 0 var(--sel); }
-.rae-codev__name { cursor: text; border-radius: 2px; }
-.rae-codev__name[data-same] { background: var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized)); }
-.rae-codev__name[data-caret] { background: var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized)); box-shadow: 0 0 0 1px var(--chakra-colors-border-emphasized); }
-/* ⌘ / Ctrl held: a name is a link to its declaration */
-.rae-codev__code[data-mod] .rae-codev__name:hover { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; color: var(--sel); }
+.rae-codev__scroll { flex: 1; min-width: 0; display: flex; overflow: hidden; }
+/* the editor (CodeMirror, lib/codeMirror.ts's theme) fills the view and scrolls itself */
+.rae-codev__code { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--chakra-colors-syntax-bg); }
+.rae-codev__cm { flex: 1; min-height: 0; }
+.rae-codev__cm[hidden] { display: none; }
+.rae-codev__cm .cm-editor { height: 100%; }
+/* unsaved: ● where the tab's ✕ is (the ✕ on hover), and a word in the path bar */
+.rae-rtree__tab-close.rae-codev__tab-close { position: relative; }
+.rae-codev__tab-dot { display: none; font-size: 10px; }
+.rae-codev__tab-close[data-dirty] { opacity: 1; }
+.rae-codev__tab-close[data-dirty] .rae-codev__tab-x { visibility: hidden; }
+.rae-codev__tab-close[data-dirty] .rae-codev__tab-dot { position: absolute; inset: 0; display: grid; place-items: center; color: var(--fg); }
+.rae-codev__tab-close[data-dirty]:hover .rae-codev__tab-x { visibility: visible; }
+.rae-codev__tab-close[data-dirty]:hover .rae-codev__tab-dot { display: none; }
+.rae-codev__unsaved { color: var(--chakra-colors-diff-changed-fg); white-space: nowrap; font-size: calc(11.5px * var(--rae-text-scale, 1)); }
 
 .rae-codev__note { display: flex; align-items: center; gap: 8px; margin: 12px 16px; color: var(--fg-muted); font-size: calc(12.5px * var(--rae-text-scale, 1)); }
 .rae-codev__empty p { margin: 4px 0; }
@@ -46,7 +49,7 @@
 .rae-codev__hit-role { font: 500 calc(10.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-body); color: var(--fg-subtle); padding: 2px 6px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--chakra-colors-border); }
 
 /* a name's hover: type and docs */
-.rae-codev__hover { position: fixed; z-index: 30; max-width: 520px; max-height: 320px; overflow: auto; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg, var(--chakra-colors-bg)); box-shadow: var(--chakra-shadows-popover, 0 6px 24px rgba(0,0,0,.25)); pointer-events: none; font-size: calc(12px * var(--rae-text-scale, 1)); }
+.rae-codev__hover { max-width: 520px; max-height: 320px; overflow: auto; padding: 8px 10px; font-size: calc(12px * var(--rae-text-scale, 1)); }
 .rae-codev__hover-code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .rae-codev__hover-docs { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--chakra-colors-border-muted); color: var(--fg-muted); white-space: pre-wrap; }
 .rae-codev__hover-tag { margin: 4px 0 0; color: var(--fg-muted); }
@@ -63,11 +66,6 @@
 .rae-codev__empty { position: relative; }
 
 /* problems: squiggles (CSS highlights), a mark on the line number, the count in the path bar */
-::highlight(rae-problem-error) { text-decoration: wavy underline var(--chakra-colors-diff-removed-fg, #e5484d); text-decoration-thickness: 1px; text-underline-offset: 3px; }
-::highlight(rae-problem-warning) { text-decoration: wavy underline var(--chakra-colors-diff-changed-fg, #f5a524); text-decoration-thickness: 1px; text-underline-offset: 3px; }
-.rae-codev__code .rae-code-view__no[data-problem] { cursor: help; font-weight: 600; }
-.rae-codev__code .rae-code-view__no[data-problem="error"] { color: var(--chakra-colors-diff-removed-fg); }
-.rae-codev__code .rae-code-view__no[data-problem="warning"] { color: var(--chakra-colors-diff-changed-fg); }
 .rae-codev__problems { all: unset; cursor: pointer; white-space: nowrap; font-size: calc(12px * var(--rae-text-scale, 1)); padding: 0 6px; border-radius: 8px; }
 .rae-codev__problems[data-severity="error"] { color: var(--chakra-colors-diff-removed-fg); }
 .rae-codev__problems[data-severity="warning"] { color: var(--chakra-colors-diff-changed-fg); }
@@ -76,14 +74,9 @@
 .rae-codev__hit-role[data-severity="error"] { color: var(--chakra-colors-diff-removed-fg); }
 .rae-codev__hit-role[data-severity="warning"] { color: var(--chakra-colors-diff-changed-fg); }
 
-/* while comparing: a bar by the line number for what changed (VS Code's gutter marks) */
-.rae-codev__code .rae-code-view__line[data-diff] > .rae-code-view__no { box-shadow: inset -3px 0 0 var(--rae-diff-mark); }
-.rae-codev__code .rae-code-view__line[data-diff="added"] { --rae-diff-mark: var(--chakra-colors-diff-added-solid, var(--chakra-colors-diff-added-fg)); }
-.rae-codev__code .rae-code-view__line[data-diff="changed"] { --rae-diff-mark: var(--chakra-colors-diff-changed-solid, var(--chakra-colors-diff-changed-fg)); }
-.rae-codev__code .rae-code-view__line[data-diff="removed"] > .rae-code-view__no { box-shadow: inset -3px 2px 0 -1px var(--chakra-colors-diff-removed-solid, var(--chakra-colors-diff-removed-fg)); }
 
 /* peek declaration: a box under the line, the declaration's code in it */
-.rae-codev__peek { margin: 4px 14px 6px 4.5em; border: 1px solid var(--sel); border-radius: 6px; background: var(--chakra-colors-panel-bg); overflow: hidden; font-family: var(--chakra-fonts-body); }
+.rae-codev__peek { margin: 4px 14px 6px 8px; border: 1px solid var(--sel); border-radius: 6px; background: var(--chakra-colors-panel-bg); overflow: hidden; font-family: var(--chakra-fonts-body); }
 .rae-codev__peek-bar { display: flex; align-items: center; gap: 10px; padding: 3px 6px 3px 10px; border-bottom: 1px solid var(--chakra-colors-border-muted); font-size: calc(12px * var(--rae-text-scale, 1)); }
 .rae-codev__peek-bar b { font-family: var(--chakra-fonts-mono); }
 .rae-codev__peek-open { all: unset; cursor: pointer; padding: 1px 8px; border-radius: 4px; box-shadow: inset 0 0 0 1px var(--chakra-colors-border); font-size: calc(11.5px * var(--rae-text-scale, 1)); }
