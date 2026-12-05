@@ -268,6 +268,29 @@ const rtree = page.getByRole("tree", { name: "Render tree" });
 await rtree.getByRole("treeitem").first().waitFor();
 await rtree.getByRole("treeitem").nth(1).click();
 if (!(await store<string | undefined>("s.inspectedId ?? s.selectedId"))) fail("a render tree row should show its element's details");
+// the Code view: entered with nothing open, it opens the element shown (App) in a tab; a ⌃-click on a
+// name goes to its declaration (TypeScript's checker), ⇧F12 lists its usages, ⌃[ goes back
+await page.evaluate(() => localStorage.removeItem(`rae.codeTabs:${(window as any).__rae.getState().snapshot.rootDir}`));
+await page.evaluate(() => {
+  const st = (window as any).__rae.getState();
+  const app = Object.values(st.snapshot.nodes).find((n: any) => n.kind === "component" && n.name === "App") as { id: string };
+  st.select(undefined);
+  st.inspect(app.id);
+});
+await pickView("Code");
+const activeTab = page.locator(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name");
+await activeTab.waitFor();
+if ((await activeTab.textContent()) !== "App.tsx") fail("the Code view should open the element shown");
+const buttonName = page.locator('.rae-codev [data-line="2"] .rae-codev__name', { hasText: "Button" }).first();
+await buttonName.waitFor();
+await buttonName.click({ modifiers: ["ControlOrMeta"] });
+await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "Button.tsx", null, { timeout: 30000 }).catch(() => fail("⌘-click should open the declaration's file"));
+await page.locator(".rae-codev__name[data-caret]").waitFor({ timeout: 10000 }).catch(() => fail("the caret should sit on the declaration's name"));
+await page.keyboard.press("Shift+F12");
+await page.locator(".rae-codev__results .rae-codev__hit").first().waitFor({ timeout: 30000 }).catch(() => fail("⇧F12 should list the usages"));
+if (outDir) await page.screenshot({ path: `${outDir}/code-view.png` });
+await page.keyboard.press("ControlOrMeta+BracketLeft");
+await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "App.tsx", null, { timeout: 5000 }).catch(() => fail("⌘[ should go back to App.tsx"));
 await pickView("Diagram");
 if ((await page.locator(".rae-view").count()) !== 0) fail("the diagram view should hide the other views");
 if (errors.length) fail(`console errors:\n${errors.join("\n")}`);

@@ -193,3 +193,28 @@ export async function revertProject(path: string): Promise<{ reverted: number; b
   if (!res.ok || data.reverted === undefined) throw new Error(data.error ?? `Couldn't revert (${res.status})`);
   return { reverted: data.reverted, backup: data.backup ?? null };
 }
+
+/** A place in the code from the Code view's checker (scanner/src/codeNav.ts): 1-based line, 0-based UTF-16 columns. */
+export interface CodeLocation {
+  file: string;
+  line: number;
+  col: number;
+  endCol: number;
+  text: string;
+  outside?: boolean;
+  role?: "declaration" | "import" | "usage";
+}
+export interface CodeNavAnswer {
+  name?: string;
+  locations: CodeLocation[];
+  error?: string;
+}
+
+/** Go to declaration / find usages of the name at a position (TypeScript's checker, on the working tree). */
+export async function fetchCodeNav(what: "definition" | "usages", dir: string, file: string, line: number, col: number, rev?: string): Promise<CodeNavAnswer> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}) });
+  const res = await fetch(`/api/code/${what}?${q}`);
+  const data = (await res.json()) as CodeNavAnswer;
+  if (!res.ok) throw new Error(data.error ?? `Couldn't ask about ${file}`);
+  return data;
+}

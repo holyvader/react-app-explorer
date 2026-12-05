@@ -3,7 +3,7 @@ import type { GraphNode, NodeId, Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useState } from "react";
 import { fetchSource } from "../lib/api.ts";
 import { codeLinks } from "../lib/codeLinks.ts";
-import { sideLabel } from "../lib/diff.ts";
+import { sourceOf } from "../lib/diff.ts";
 import { isWholeFile } from "../lib/nodeDiff.ts";
 import { lexSource, type TokLine } from "../lib/syntax.ts";
 import { useExplorer } from "../store.ts";
@@ -13,13 +13,6 @@ import "./syntax.css";
 /** Files bigger than this (characters) are shown without colours or links. */
 const COLOUR_LIMIT = 400_000;
 
-/** Which version of the file the snapshot describes: a diff's head, a scanned commit, else the working tree. */
-function sourceOf(s: Snapshot): { sha: string; label: string } {
-  if (s.diff?.session) return { sha: "worktree", label: "working tree" };
-  if (s.diff) return { sha: s.diff.head.worktree ? "worktree" : s.diff.head.sha, label: sideLabel(s.diff.head.ref, s.diff.head.sha, s.diff.head.worktree) };
-  if (s.commit) return { sha: s.commit.sha, label: sideLabel(s.commit.ref, s.commit.sha) };
-  return { sha: "worktree", label: "working tree" };
-}
 
 /**
  * A node's code (NodeCodeDialog's Code tab): its declaration's lines (or its whole file), coloured,

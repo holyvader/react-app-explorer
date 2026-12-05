@@ -72,7 +72,7 @@ function watchProcess(api: API): { died: Promise<never>; stop: () => void } {
  * one): RAE_TSGO_PATH points at it. Its lib.*.d.ts files must sit next to it — that build of tsgo
  * doesn't embed them and crashes without them.
  */
-function tsgoPath(): string | undefined {
+export function tsgoPath(): string | undefined {
   const exe = process.env.RAE_TSGO_PATH;
   if (!exe) return undefined;
   if (!existsSync(join(dirname(exe), "lib.d.ts"))) throw new Error(`TypeScript's lib files are missing next to ${exe}`);

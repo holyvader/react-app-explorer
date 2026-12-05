@@ -1,0 +1,46 @@
+/* The Code view (CodeView.tsx): tabs (the render tree's tab bar), the path, the code, usages under it. */
+.rae-codev { --rae-codev-text: calc(12.5px * var(--rae-text-scale, 1)); }
+.rae-codev__tab-name { font-weight: 500; }
+.rae-codev__tab-dir { color: var(--fg-subtle); font-weight: 400; }
+.rae-codev__tab-change { font: 600 calc(10.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--chakra-colors-diff-changed-fg); }
+.rae-rtree__tab[data-change="added"] .rae-codev__tab-name, .rae-rtree__tab[data-change="added"] .rae-codev__tab-change { color: var(--chakra-colors-diff-added-fg); }
+.rae-rtree__tab[data-change="changed"] .rae-codev__tab-name { color: var(--chakra-colors-diff-changed-fg); }
+.rae-rtree__tab[data-change="removed"] .rae-codev__tab-name, .rae-rtree__tab[data-change="removed"] .rae-codev__tab-change { color: var(--chakra-colors-diff-removed-fg); }
+
+.rae-codev__path { display: flex; align-items: baseline; gap: 12px; padding: 6px 14px; border-bottom: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg); font-size: calc(12px * var(--rae-text-scale, 1)); flex-shrink: 0; min-width: 0; }
+.rae-codev__crumbs { font-family: var(--chakra-fonts-mono); color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rae-codev__source { color: var(--fg-subtle); white-space: nowrap; }
+.rae-codev__hint { color: var(--fg-subtle); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.rae-codev__main { position: relative; flex: 1; min-height: 0; display: flex; }
+.rae-codev__scroll { flex: 1; min-width: 0; overflow: auto; }
+/* the editor fills the view: no frame of its own */
+.rae-codev__code.rae-code-view { border: 0; border-radius: 0; min-height: 100%; box-sizing: border-box; overflow: visible; font-size: var(--rae-codev-text); outline: none; }
+.rae-codev__code .rae-code-view__line { content-visibility: auto; contain-intrinsic-size: auto 1.6em; }
+.rae-codev__code .rae-code { white-space: pre; overflow-wrap: normal; }
+.rae-codev__code .rae-code-view__line[data-at] { background: var(--chakra-colors-bg-muted); box-shadow: none; }
+.rae-codev__code:focus-visible .rae-code-view__line[data-at] { box-shadow: inset 2px 0 0 var(--sel); }
+.rae-codev__name { cursor: text; border-radius: 2px; }
+.rae-codev__name[data-same] { background: var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized)); }
+.rae-codev__name[data-caret] { background: var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized)); box-shadow: 0 0 0 1px var(--chakra-colors-border-emphasized); }
+/* ⌘ / Ctrl held: a name is a link to its declaration */
+.rae-codev__code[data-mod] .rae-codev__name:hover { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; color: var(--sel); }
+
+.rae-codev__note { display: flex; align-items: center; gap: 8px; margin: 12px 16px; color: var(--fg-muted); font-size: calc(12.5px * var(--rae-text-scale, 1)); }
+.rae-codev__empty p { margin: 4px 0; }
+
+/* usages / declarations: a panel under the code */
+.rae-codev__results { display: flex; flex-direction: column; height: 38%; min-height: 140px; border-top: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg); flex-shrink: 0; }
+.rae-codev__results-bar { display: flex; align-items: center; gap: 10px; padding: 4px 8px 4px 14px; border-bottom: 1px solid var(--chakra-colors-border-muted); font-size: calc(12.5px * var(--rae-text-scale, 1)); flex-shrink: 0; }
+.rae-codev__results-bar code { font-family: var(--chakra-fonts-mono); }
+.rae-codev__results-count { color: var(--fg-subtle); font-size: calc(12px * var(--rae-text-scale, 1)); }
+.rae-codev__results-list { flex: 1; min-height: 0; overflow: auto; padding: 4px 0 10px; }
+.rae-codev__group-file { padding: 6px 14px 2px; font: 600 calc(12px * var(--rae-text-scale, 1))/1.4 var(--chakra-fonts-mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rae-codev__hit { all: unset; box-sizing: border-box; display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 1px 14px 1px 24px; cursor: pointer; font: calc(12px * var(--rae-text-scale, 1))/1.6 var(--chakra-fonts-mono); }
+.rae-codev__hit:hover { background: var(--chakra-colors-bg-muted); }
+.rae-codev__hit:focus-visible { outline: 1.5px solid var(--sel); outline-offset: -1.5px; }
+.rae-codev__hit:disabled { cursor: default; opacity: 0.7; }
+.rae-codev__hit-no { color: var(--fg-subtle); min-width: 3em; text-align: right; font-variant-numeric: tabular-nums; }
+.rae-codev__hit-text { flex: 1; min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
+.rae-codev__hit-text mark { background: var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized)); color: inherit; border-radius: 2px; font-weight: 600; }
+.rae-codev__hit-role { font: 500 calc(10.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-body); color: var(--fg-subtle); padding: 2px 6px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--chakra-colors-border); }

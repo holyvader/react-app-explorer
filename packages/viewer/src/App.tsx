@@ -10,6 +10,7 @@ import { DetailsPanel } from "./components/DetailsPanel.tsx";
 import { SettingsModal } from "./components/settings/SettingsModal.tsx";
 import { CallTreeView } from "./components/views/CallTreeView.tsx";
 import { RenderTreeView } from "./components/views/RenderTreeView.tsx";
+import { CodeView } from "./components/views/CodeView.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
 import { startOutdatedCheck } from "./lib/outdated.ts";
@@ -210,6 +211,7 @@ export function App() {
                 {/* the toolbar's View menu: the render stack over the diagram (which stays as it is) */}
                 {viewMode === "calls" && <CallTreeView />}
                 {viewMode === "tree" && <RenderTreeView />}
+                {viewMode === "code" && <CodeView />}
                 {/* ⌘F: find an element in the view shown */}
                 <ViewFind />
                 {viewMode === "diagram" && visible.length === 0 && (

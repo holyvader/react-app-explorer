@@ -10,7 +10,7 @@ import { followInView } from "./follow.ts";
 import { showDetails } from "./showDetails.ts";
 
 /** Where each view writes an element's name: what's marked on the page. */
-const NAME_SCOPES = { diagram: ".react-flow__node .rae-name, .react-flow__node .rae-card__big", calls: ".rae-calls__name", tree: ".rae-rtree__name" } as const;
+const NAME_SCOPES = { diagram: ".react-flow__node .rae-name, .react-flow__node .rae-card__big", calls: ".rae-calls__name", tree: ".rae-rtree__name", code: ".rae-codev__name" } as const;
 /** The element a mark is in is the current one: the selected node, or the row / block marked as shown. */
 const CURRENT = '.react-flow__node.selected, [aria-current="true"]';
 /** Typing waits this long before going to the first match (moving a view at every key is a lot). */
@@ -40,7 +40,7 @@ export function ViewFind() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useExplorer.getState();
-      if (!isFindKey(e) || st.codeView || !st.snapshot) return;
+      if (!isFindKey(e) || st.codeView || !st.snapshot || st.viewMode === "code") return;
       e.preventDefault();
       setOpen(true);
       input.current?.focus();

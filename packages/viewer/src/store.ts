@@ -79,7 +79,7 @@ export interface ScanState {
 export type DiffMode = "off" | "overlay" | "code";
 export type TreeView = "project" | "diff";
 /** What fills the middle: the diagram, or one entry point's render tree — as a stack (an icicle) or as a tree. */
-export type ViewMode = "diagram" | "calls" | "tree";
+export type ViewMode = "diagram" | "calls" | "tree" | "code";
 /** The views of an entry point's render tree: they share its places (Back / Forward, the details kept with each). */
 /** The render tree: it keeps places (`stackPlace`: Back / Forward, tree-following), once shared with the render stack. */
 export const isStackView = (mode: ViewMode) => mode === "tree";
@@ -409,7 +409,7 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     treeView: "project",
     // a view no longer offered (the ledger, 0.1.38) reads as the diagram
     // the render stack (until 0.1.41) became the call tree; a view no longer offered reads as the diagram
-    viewMode: ((m) => (m === "calls" || m === "stack" ? "calls" : m === "tree" ? "tree" : "diagram"))(readSetting<string>(KEYS.viewMode, "diagram")),
+    viewMode: ((m) => (m === "calls" || m === "stack" ? "calls" : m === "tree" ? "tree" : m === "code" ? "code" : "diagram"))(readSetting<string>(KEYS.viewMode, "diagram")),
     stackPlace: { path: [] },
     treeChangedOnly: readSetting(KEYS.treeChangedOnly, true),
     setTreeChangedOnly: (treeChangedOnly) => {
