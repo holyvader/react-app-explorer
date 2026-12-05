@@ -80,7 +80,24 @@ interface CodeEditorState {
   conflict?: string;
   /** A dirty tab closed once: closing it again discards its changes. */
   closing?: string;
+  /**
+   * Split editor (⌘\): the other group's tabs. `tabs` / `active` are always the focused group's
+   * (every move acts there); `side` is where the focused group sits. Focusing the other one swaps them.
+   */
+  other?: { tabs: string[]; active?: string };
+  side: "left" | "right";
 }
+
+export type GroupSide = "left" | "right";
+
+/** A group's tabs and the one shown, by where it sits. */
+export function groupAt(s: Pick<CodeEditorState, "tabs" | "active" | "other" | "side">, side: GroupSide): { tabs: string[]; active?: string } | undefined {
+  if (side === s.side) return { tabs: s.tabs, active: s.active };
+  return s.other;
+}
+
+/** Whether a file is open in a tab of either group. */
+export const isOpen = (s: Pick<CodeEditorState, "tabs" | "other">, file: string) => s.tabs.includes(file) || !!s.other?.tabs.includes(file);
 
 const MOD_KEY = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
 const baseName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
@@ -162,20 +179,23 @@ const fetchCodeNav: typeof askCodeNav = async (...args) => {
 const tabsKey = (root: string) => `rae.codeTabs:${root}`;
 const HISTORY_MAX = 100;
 
-export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0, dirty: {} }));
+export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0, dirty: {}, side: "left" }));
 
 function persist() {
-  const { root, tabs, active } = useCodeEditor.getState();
-  if (root) writeSetting(tabsKey(root), { tabs, active });
+  const { root, tabs, active, other, side } = useCodeEditor.getState();
+  if (root) writeSetting(tabsKey(root), { tabs, active, other, side });
 }
 
 /** The project's tabs, read when another project is open. */
 function loadProject(root: string | undefined) {
   if (useCodeEditor.getState().root === root) return;
   pending.clear();
-  const saved = root ? readSetting<{ tabs?: string[]; active?: string }>(tabsKey(root), {}) : {};
-  const tabs = Array.isArray(saved.tabs) ? saved.tabs.filter((t) => typeof t === "string") : [];
-  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {}, rename: undefined, dirty: {}, conflict: undefined, closing: undefined });
+  const saved = root ? readSetting<{ tabs?: string[]; active?: string; other?: { tabs?: string[]; active?: string }; side?: GroupSide }>(tabsKey(root), {}) : {};
+  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is string => typeof t === "string") : []);
+  const tabs = strings(saved.tabs);
+  const otherTabs = strings(saved.other?.tabs);
+  const other = tabs.length && otherTabs.length ? { tabs: otherTabs, active: otherTabs.includes(saved.other?.active ?? "") ? saved.other!.active : otherTabs[0] } : undefined;
+  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], other, side: other && saved.side === "right" ? "right" : "left", caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {}, rename: undefined, dirty: {}, conflict: undefined, closing: undefined });
 }
 
 const here = (): CodePos | undefined => {
@@ -212,16 +232,68 @@ export function closeTab(file: string) {
   const s = useCodeEditor.getState();
   const at = s.tabs.indexOf(file);
   if (at < 0) return;
-  if (s.dirty[file] && s.closing !== file) {
+  const elsewhere = !!s.other?.tabs.includes(file);
+  if (s.dirty[file] && s.closing !== file && !elsewhere) {
     useCodeEditor.setState({ closing: file });
     useExplorer.getState().notify(`${baseName(file)} has unsaved changes: ${MOD_KEY}S saves them, closing it again discards them`);
     return;
   }
-  discardBuffer(file);
+  if (!elsewhere) discardBuffer(file);
   const tabs = s.tabs.filter((t) => t !== file);
   const active = s.active === file ? (tabs[at] ?? tabs[at - 1]) : s.active;
-  const { [file]: _, ...caret } = s.caret;
+  const { [file]: _, ...rest } = s.caret;
+  const caret = elsewhere ? s.caret : rest;
   useCodeEditor.setState({ tabs, active, caret, reveal: s.reveal + 1, closed: [...s.closed.filter((c) => c !== file), file].slice(-HISTORY_MAX) });
+  if (!tabs.length && s.other) closeGroup();
+  persist();
+}
+
+/** Focuses the group at `side` (the other one's tabs become `tabs`): a click or the focus in it. */
+export function focusGroup(side: GroupSide) {
+  const s = useCodeEditor.getState();
+  if (s.side === side || !s.other) return;
+  useCodeEditor.setState({ tabs: s.other.tabs, active: s.other.active, other: { tabs: s.tabs, active: s.active }, side });
+  persist();
+}
+
+/**
+ * Split editor (⌘\, a tab's "Split right"): the file (the one shown) in a group of its own beside;
+ * already split, it opens in the other group. The focus goes there.
+ */
+export function splitEditor(file = useCodeEditor.getState().active) {
+  const s = useCodeEditor.getState();
+  if (!file) return;
+  if (s.other) {
+    focusGroup(s.side === "left" ? "right" : "left");
+    const caret = useCodeEditor.getState().caret[file];
+    openCode(caret ?? { file, line: 1 }, false);
+    return;
+  }
+  useCodeEditor.setState({ other: { tabs: s.tabs, active: s.active }, tabs: [file], active: file, side: "right", reveal: s.reveal + 1 });
+  persist();
+}
+
+/** Moves a tab of the focused group to the other one (split first when there's one group). */
+export function moveToOtherGroup(file: string) {
+  const s = useCodeEditor.getState();
+  if (!s.tabs.includes(file)) return;
+  if (!s.other && s.tabs.length < 2) return;
+  const from = s.side;
+  splitEditor(file);
+  // back in the group it came from: closed there (it's open in the other one: nothing discarded)
+  focusGroup(from);
+  closeTab(file);
+  focusGroup(from === "left" ? "right" : "left");
+}
+
+/** Closes the focused group: its tabs not open in the other one move there (a tab's changes are never dropped). */
+export function closeGroup() {
+  const s = useCodeEditor.getState();
+  if (!s.other) return;
+  const moved = s.tabs.filter((t) => !s.other!.tabs.includes(t) && s.dirty[t]);
+  const gone = s.tabs.filter((t) => !s.other!.tabs.includes(t) && !s.dirty[t]);
+  const caret = Object.fromEntries(Object.entries(s.caret).filter(([f]) => !gone.includes(f)));
+  useCodeEditor.setState({ tabs: [...s.other.tabs, ...moved], active: s.other.active ?? moved[0], other: undefined, side: "left", caret, reveal: s.reveal + 1 });
   persist();
 }
 
@@ -233,9 +305,11 @@ function closeWhere(file: string, keep: (t: string, i: number) => boolean) {
   const kept = s.tabs.filter((t, i) => !keep(t, i) && s.dirty[t]).length;
   if (kept) useExplorer.getState().notify(`Kept ${kept} ${kept === 1 ? "tab" : "tabs"} with unsaved changes open`);
   const gone = s.tabs.filter((t) => !tabs.includes(t));
-  const caret = Object.fromEntries(Object.entries(s.caret).filter(([f]) => tabs.includes(f)));
+  const caret = Object.fromEntries(Object.entries(s.caret).filter(([f]) => tabs.includes(f) || s.other?.tabs.includes(f)));
   const active = s.active && tabs.includes(s.active) ? s.active : tabs.includes(file) ? file : tabs.at(-1);
+  for (const g of gone) if (!s.other?.tabs.includes(g)) discardBuffer(g);
   useCodeEditor.setState({ tabs, active, caret, reveal: s.reveal + 1, closed: [...s.closed.filter((c) => !gone.includes(c)), ...gone].slice(-HISTORY_MAX) });
+  if (!tabs.length && s.other) closeGroup();
   persist();
 }
 
