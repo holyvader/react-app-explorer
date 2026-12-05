@@ -289,8 +289,22 @@ await page.locator(".rae-codev__name[data-caret]").waitFor({ timeout: 10000 }).c
 await page.keyboard.press("Shift+F12");
 await page.locator(".rae-codev__results .rae-codev__hit").first().waitFor({ timeout: 30000 }).catch(() => fail("⇧F12 should list the usages"));
 if (outDir) await page.screenshot({ path: `${outDir}/code-view.png` });
+// hover: the name's type from the checker
+await page.locator('.rae-codev [data-line="7"] .rae-codev__name', { hasText: "label" }).first().hover();
+await page.locator(".rae-codev__hover").waitFor({ timeout: 15000 }).catch(() => fail("hovering a name should show its type"));
+if (!((await page.locator(".rae-codev__hover").textContent()) ?? "").includes("string")) fail("the hover should show the name's type");
+await page.mouse.move(5, 500);
 await page.keyboard.press("ControlOrMeta+BracketLeft");
 await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "App.tsx", null, { timeout: 5000 }).catch(() => fail("⌘[ should go back to App.tsx"));
+// ⌘P: a file by name; ⌃G: a line
+await page.keyboard.press("ControlOrMeta+p");
+await page.locator(".rae-codev__palette-input").fill("setti");
+await page.keyboard.press("Enter");
+await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "Settings.tsx", null, { timeout: 5000 }).catch(() => fail("⌘P should open the file picked"));
+await page.keyboard.press("Control+g");
+await page.locator(".rae-codev__palette-input").fill("2");
+await page.keyboard.press("Enter");
+if ((await page.locator(".rae-codev .rae-code-view__line[data-at]").getAttribute("data-line")) !== "2") fail("⌃G should put the caret on the line");
 await pickView("Diagram");
 if ((await page.locator(".rae-view").count()) !== 0) fail("the diagram view should hide the other views");
 if (errors.length) fail(`console errors:\n${errors.join("\n")}`);

@@ -44,3 +44,20 @@
 .rae-codev__hit-text { flex: 1; min-width: 0; white-space: pre; overflow: hidden; text-overflow: ellipsis; }
 .rae-codev__hit-text mark { background: var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized)); color: inherit; border-radius: 2px; font-weight: 600; }
 .rae-codev__hit-role { font: 500 calc(10.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-body); color: var(--fg-subtle); padding: 2px 6px; border-radius: 8px; box-shadow: inset 0 0 0 1px var(--chakra-colors-border); }
+
+/* a name's hover: type and docs */
+.rae-codev__hover { position: fixed; z-index: 30; max-width: 520px; max-height: 320px; overflow: auto; padding: 8px 10px; border-radius: 6px; border: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg, var(--chakra-colors-bg)); box-shadow: var(--chakra-shadows-popover, 0 6px 24px rgba(0,0,0,.25)); pointer-events: none; font-size: calc(12px * var(--rae-text-scale, 1)); }
+.rae-codev__hover-code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.rae-codev__hover-docs { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--chakra-colors-border-muted); color: var(--fg-muted); white-space: pre-wrap; }
+.rae-codev__hover-tag { margin: 4px 0 0; color: var(--fg-muted); }
+
+/* the quick pickers (⌘P, ⌃G, ⌘⇧O) over the code's top */
+.rae-codev__palette { position: absolute; z-index: 20; top: 8px; left: 50%; transform: translateX(-50%); width: min(560px, 90%); display: flex; flex-direction: column; border-radius: 8px; border: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg, var(--chakra-colors-bg)); box-shadow: var(--chakra-shadows-popover, 0 8px 30px rgba(0,0,0,.3)); overflow: hidden; text-align: left; }
+.rae-codev__palette-input { all: unset; box-sizing: border-box; padding: 9px 12px; font: calc(13px * var(--rae-text-scale, 1))/1.4 var(--chakra-fonts-body); color: var(--fg); border-bottom: 1px solid var(--chakra-colors-border); }
+.rae-codev__palette-list { max-height: 360px; overflow: auto; padding: 4px 0; }
+.rae-codev__palette-item { display: flex; align-items: baseline; gap: 10px; padding: 4px 12px; cursor: pointer; font-size: calc(12.5px * var(--rae-text-scale, 1)); }
+.rae-codev__palette-item[aria-selected="true"] { background: var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized)); }
+.rae-codev__palette-label { font-family: var(--chakra-fonts-mono); white-space: nowrap; }
+.rae-codev__palette-detail { color: var(--fg-subtle); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: calc(11.5px * var(--rae-text-scale, 1)); }
+.rae-codev__palette-empty { padding: 8px 12px; color: var(--fg-subtle); font-size: calc(12.5px * var(--rae-text-scale, 1)); }
+.rae-codev__empty { position: relative; }

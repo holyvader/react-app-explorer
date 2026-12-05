@@ -211,10 +211,26 @@ export interface CodeNavAnswer {
 }
 
 /** Go to declaration / find usages of the name at a position (TypeScript's checker, on the working tree). */
-export async function fetchCodeNav(what: "definition" | "usages", dir: string, file: string, line: number, col: number, rev?: string): Promise<CodeNavAnswer> {
+export async function fetchCodeNav(what: "definition" | "usages" | "typeDefinition", dir: string, file: string, line: number, col: number, rev?: string): Promise<CodeNavAnswer> {
   const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}) });
   const res = await fetch(`/api/code/${what}?${q}`);
   const data = (await res.json()) as CodeNavAnswer;
   if (!res.ok) throw new Error(data.error ?? `Couldn't ask about ${file}`);
   return data;
+}
+
+export interface CodeHover {
+  name?: string;
+  kind?: string;
+  type?: string;
+  docs?: string;
+  tags?: { name: string; text?: string }[];
+  error?: string;
+}
+
+/** The type and docs of the name at a position (the Code view's hover). */
+export async function fetchHover(dir: string, file: string, line: number, col: number, rev?: string, signal?: AbortSignal): Promise<CodeHover> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}) });
+  const res = await fetch(`/api/code/hover?${q}`, { signal });
+  return (await res.json()) as CodeHover;
 }

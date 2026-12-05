@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { closeCodeNav, findDefinition, findUsages, parseCodeNavQuery } from "../src/codeNav.ts";
+import { closeCodeNav, findDefinition, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery } from "../src/codeNav.ts";
 
 const root = join(import.meta.dir, "../../fixtures/next-app");
 
@@ -37,6 +37,24 @@ describe("code navigation (tsgo)", () => {
     const r = await findDefinition(root, "app/page.tsx", 5, 0, "t1");
     expect(r.locations).toEqual([]);
   }, 60_000);
+
+  test("hover: what it is, its type and docs", async () => {
+    expect(await hoverInfo(root, "app/page.tsx", 7, 22, "t1")).toMatchObject({ name: "getUser", kind: "function", type: "() => Promise<User | null>" });
+    expect(await hoverInfo(root, "app/page.tsx", 7, 9, "t1")).toMatchObject({ name: "user", kind: "const", type: "User | null" });
+    const lib = await hoverInfo(root, "app/page.tsx", 1, 10, "t1");
+    expect(lib.docs).toContain("fallback");
+  }, 60_000);
+
+  test("go to type definition sees through `| null`", async () => {
+    const r = await findTypeDefinition(root, "app/page.tsx", 7, 9, "t1");
+    expect(r.locations).toHaveLength(1);
+    expect(r.locations[0]).toMatchObject({ file: "lib/data.ts", line: 3 });
+  }, 60_000);
+
+  test("operations by name", () => {
+    expect(isCodeOp("hover")).toBe(true);
+    expect(isCodeOp("toString")).toBe(false);
+  });
 
   test("query parsing refuses paths leaving the project", () => {
     expect(parseCodeNavQuery(new URLSearchParams("path=/x&file=../etc/passwd&line=1&col=0"))).toHaveProperty("error");

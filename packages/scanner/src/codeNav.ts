@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { SyntaxKind } from "typescript/ast";
 import { getNameOfDeclaration } from "typescript/ast/utils";
-import { API, type Project, type Snapshot as TsSnapshot, SymbolFlags } from "typescript/async";
+import { API, type Project, type Snapshot as TsSnapshot, SymbolFlags, TypeFormatFlags } from "typescript/async";
 import { tsgoPath } from "./types/tsgo.ts";
 
 /*
@@ -261,7 +261,109 @@ export function findUsages(root: string, file: string, line: number, col: number
   });
 }
 
-/** Parses `/api/code/definition|usages` query parameters. */
+/** What a name is: its declaration as TypeScript prints it (`const x: Foo`, `function f(a: string): void`), its docs and tags. */
+export interface CodeHover {
+  name?: string;
+  /** What kind of thing it is: `function`, `const`, `interface`, `property`… */
+  kind?: string;
+  type?: string;
+  docs?: string;
+  tags?: { name: string; text?: string }[];
+  error?: string;
+}
+
+const KIND_NAMES: [number, string][] = [
+  [SymbolFlags.Class, "class"],
+  [SymbolFlags.Interface, "interface"],
+  [SymbolFlags.TypeAlias, "type"],
+  [SymbolFlags.Enum, "enum"],
+  [SymbolFlags.EnumMember, "enum member"],
+  [SymbolFlags.Function, "function"],
+  [SymbolFlags.Method, "method"],
+  [SymbolFlags.Property, "property"],
+  [SymbolFlags.Module, "module"],
+  [SymbolFlags.TypeParameter, "type parameter"],
+  [SymbolFlags.BlockScopedVariable, "let"],
+  [SymbolFlags.FunctionScopedVariable, "var"],
+];
+
+const HOVER_MAX = 1200;
+
+/** The type and docs of the name at a position (the editor's hover). */
+export function hoverInfo(root: string, file: string, line: number, col: number, rev?: string): Promise<CodeHover> {
+  return serial(root, async () => {
+    try {
+      const { project, node } = await prepare(root, file, line, col, rev);
+      const name = nameOf(node);
+      if (!name) return {};
+      let sym = await project.checker.getSymbolAtLocation(node as never);
+      if (!sym) return { name };
+      if (sym.flags & SymbolFlags.Alias) sym = (await project.checker.getAliasedSymbol(sym)) ?? sym;
+      const isType = !!(sym.flags & (SymbolFlags.Interface | SymbolFlags.TypeAlias | SymbolFlags.TypeParameter)) && !(sym.flags & SymbolFlags.Value);
+      const t = isType ? await project.checker.getDeclaredTypeOfSymbol(sym) : await project.checker.getTypeOfSymbolAtLocation(sym, node as never);
+      const type = t ? await project.checker.typeToString(t, undefined, TypeFormatFlags.NoTruncation | TypeFormatFlags.UseAliasDefinedOutsideCurrentScope) : undefined;
+      // a `const` is block scoped too: told apart by its declaration's flags
+      let kind = KIND_NAMES.find(([f]) => sym!.flags & f)?.[1];
+      if (kind === "let") {
+        const decl = sym.valueDeclaration && ((await sym.valueDeclaration.resolve(project)) as unknown as TsNode | undefined);
+        const list = decl?.parent as (TsNode & { flags?: number }) | undefined;
+        if (list && typeof list.flags === "number" && list.flags & 2 /* NodeFlags.Const */) kind = "const";
+      }
+      if (kind === "var" || kind === "let") {
+        // a parameter (or a name destructured from one) is a function-scoped variable too
+        let d = sym.valueDeclaration && ((await sym.valueDeclaration.resolve(project)) as unknown as TsNode | undefined);
+        while (d && (d.kind === SyntaxKind.BindingElement || d.kind === SyntaxKind.ObjectBindingPattern || d.kind === SyntaxKind.ArrayBindingPattern)) d = d.parent;
+        if (d?.kind === SyntaxKind.Parameter) kind = "parameter";
+      }
+      const docs = (await project.checker.getDocumentationCommentOfSymbol(sym)) || undefined;
+      const tags = (await project.checker.getJsDocTagsOfSymbol(sym)).map((x) => ({ name: x.name, ...(x.text ? { text: x.text } : {}) }));
+      return { name, kind, type: type && type.length > HOVER_MAX ? `${type.slice(0, HOVER_MAX - 1)}…` : type, docs, ...(tags.length ? { tags } : {}) };
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+  });
+}
+
+/** Where the type of the name at a position is declared (`user` → `interface User`). */
+export function findTypeDefinition(root: string, file: string, line: number, col: number, rev?: string): Promise<CodeNavAnswer> {
+  return serial(root, async () => {
+    try {
+      const { project, node } = await prepare(root, file, line, col, rev);
+      const name = nameOf(node);
+      if (!name) return { locations: [] };
+      const t = await project.checker.getTypeAtLocation(node as never);
+      // `User | null` → User; then `User[]`, `Promise<User>`: the type arguments when the outer one is a library's
+      const outer = await project.checker.getNonNullableType(t);
+      const members = outer.isUnionType() ? ((await outer.getTypes()) ?? [outer]) : [outer];
+      const candidates = [...members];
+      for (const m of members) if (m.isTypeReference()) for (const arg of await project.checker.getTypeArguments(m as never).catch(() => [] as never[])) candidates.push(arg as typeof t);
+      const locations: CodeLocation[] = [];
+      for (const c of candidates) {
+        const sym = (await c.getAliasSymbol()) ?? (await c.getSymbol());
+        for (const d of sym?.declarations ?? []) {
+          const decl = (await d.resolve(project)) as unknown as TsNode | undefined;
+          const declSf = decl && (await sourceFileOf(project, d.path));
+          if (!decl || !declSf) continue;
+          const target = (getNameOfDeclaration(decl as never) as unknown as TsNode | undefined) ?? decl;
+          const [start, end] = span(target, declSf);
+          locations.push(locate(root, d.path, start, end));
+        }
+      }
+      // the project's own first; a library's only when there's nothing else
+      if (locations.some((l) => !l.outside)) locations.splice(0, locations.length, ...locations.filter((l) => !l.outside));
+      return { name, locations: locations.filter((l, i) => locations.findIndex((o) => o.file === l.file && o.line === l.line && o.col === l.col) === i) };
+    } catch (e) {
+      return { locations: [], error: (e as Error).message };
+    }
+  });
+}
+
+/** `/api/code/<op>`: the operations by name. */
+export const CODE_OPS = { definition: findDefinition, usages: findUsages, hover: hoverInfo, typeDefinition: findTypeDefinition } as const;
+export type CodeOp = keyof typeof CODE_OPS;
+export const isCodeOp = (op: string): op is CodeOp => Object.hasOwn(CODE_OPS, op);
+
+/** Parses `/api/code/<op>` query parameters. */
 export function parseCodeNavQuery(q: URLSearchParams): { root: string; file: string; line: number; col: number; rev?: string } | { error: string } {
   const root = q.get("path");
   const file = q.get("file");

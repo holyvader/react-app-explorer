@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Plugin } from "vite";
 import { installedEditors } from "../scanner/src/editors.ts";
-import { findDefinition, findUsages, parseCodeNavQuery } from "../scanner/src/codeNav.ts";
+import { CODE_OPS, isCodeOp, parseCodeNavQuery } from "../scanner/src/codeNav.ts";
 import { gitFetch, gitOverview, gitPull, isBranchName, gitRequests, gitReviewThreads, gitSource, gitTools, parseDiffRequest, refreshTools } from "../scanner/src/gitApi.ts";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopRun } from "../scanner/src/scripts.ts";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent } from "../scanner/src/agent.ts";
@@ -61,7 +61,7 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   GET /api/fs?path=…        → directory listing for the scan folder picker
  *   POST /api/scan {path, types, merge, diff?} → runs the scanner CLI (under Bun), snapshot lands in the
  *                                                snapshots dir (diff: base / head / request refs)
- *   GET /api/code/definition|usages?path=&file=&line=&col=&rev= → { name, locations } (Code view, tsgo)
+ *   GET /api/code/definition|usages|hover|typeDefinition?path=&file=&line=&col=&rev= → { name, locations } (Code view, tsgo)
  *   GET /api/editors          → { editors: ["idea", "vscode"…] | null } (null: the OS couldn't be asked)
  *   GET /api/git?path=…, /api/git/requests?path=… → repo, branches; open pull / merge requests
  *   GET /api/git/changes?path=… → uncommitted changes; POST /api/git/revert {path} → back to the last commit (backup first)
@@ -176,11 +176,11 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       // the Code view's go to declaration / find usages (TypeScript's checker, scanner/src/codeNav.ts)
       server.middlewares.use("/api/code", async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
-        if (url.pathname !== "/definition" && url.pathname !== "/usages") return json(res, 404, { error: "Not found" });
+        const op = url.pathname.slice(1);
+        if (!isCodeOp(op)) return json(res, 404, { error: "Not found" });
         const q = parseCodeNavQuery(url.searchParams);
         if ("error" in q) return json(res, 400, q);
-        const run = url.pathname === "/definition" ? findDefinition : findUsages;
-        json(res, 200, await run(resolve(q.root), q.file, q.line, q.col, q.rev));
+        json(res, 200, await CODE_OPS[op](resolve(q.root), q.file, q.line, q.col, q.rev));
       });
 
       // git, for diff scans: the repo a folder is in and its branches; open pull / merge requests (network)

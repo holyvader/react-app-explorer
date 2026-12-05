@@ -13,7 +13,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { gitFetch, gitOverview, gitPath, gitPull, gitRequests, gitReviewThreads, gitSource, gitTools, isRequestUrl, parseDiffRequest, refreshTools } from "@rae/scanner/git";
 import { installedEditors } from "@rae/scanner/editors";
-import { closeCodeNav, findDefinition, findUsages, parseCodeNavQuery } from "@rae/scanner/code-nav";
+import { CODE_OPS, closeCodeNav, isCodeOp, parseCodeNavQuery } from "@rae/scanner/code-nav";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopAllRuns, stopRun, type RunEvent } from "@rae/scanner/scripts";
 import { runScanJob, type ScanEvent } from "@rae/scanner/job";
 import { upgradeIndex } from "@rae/scanner/snapshot-index";
@@ -219,11 +219,12 @@ async function api(req: Request, url: URL): Promise<Response> {
   }
 
   // the Code view's go to declaration / find usages (TypeScript's checker, scanner/src/codeNav.ts)
-  if (path === "/api/code/definition" || path === "/api/code/usages") {
+  if (path.startsWith("/api/code/")) {
+    const op = path.slice("/api/code/".length);
+    if (!isCodeOp(op)) return json({ error: "Not found" }, 404);
     const q = parseCodeNavQuery(url.searchParams);
     if ("error" in q) return json(q, 400);
-    const run = path === "/api/code/definition" ? findDefinition : findUsages;
-    return json(await run(resolve(q.root), q.file, q.line, q.col, q.rev));
+    return json(await CODE_OPS[op](resolve(q.root), q.file, q.line, q.col, q.rev));
   }
 
   // the editors the OS can open files with (their URL schemes), for "Open in editor"
