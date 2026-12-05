@@ -1,6 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { closeCodeNav, findDefinition, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery } from "../src/codeNav.ts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { closeCodeNav, codeRequest, fileProblems, findDefinition, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles } from "../src/codeNav.ts";
 
 const root = join(import.meta.dir, "../../fixtures/next-app");
 
@@ -50,6 +52,33 @@ describe("code navigation (tsgo)", () => {
     expect(r.locations).toHaveLength(1);
     expect(r.locations[0]).toMatchObject({ file: "lib/data.ts", line: 3 });
   }, 60_000);
+
+  test("problems: TypeScript's errors with their places", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-problems-"));
+    writeFileSync(join(dir, "tsconfig.json"), `{ "compilerOptions": { "strict": true, "noEmit": true } }`);
+    writeFileSync(join(dir, "bad.ts"), `const a: number = "x";\nexport const b = a;\n`);
+    const r = await fileProblems(dir, "bad.ts", "p1");
+    expect(r.problems).toHaveLength(1);
+    expect(r.problems[0]).toMatchObject({ line: 1, col: 6, endLine: 1, endCol: 7, severity: "error", code: 2322 });
+    closeCodeNav();
+  }, 60_000);
+
+  test("find in files: plain, whole word, regex, case", async () => {
+    const plain = await searchFiles(root, "getUser");
+    expect(plain.locations.map((l) => `${l.file}:${l.line}`)).toEqual(expect.arrayContaining(["app/page.tsx:2", "app/page.tsx:7", "lib/data.ts:6"]));
+    expect(plain.locations.every((l) => !l.file.includes(".explorer"))).toBe(true);
+    const word = await searchFiles(root, "user", { word: true, caseSensitive: true, include: "app/page" });
+    expect(word.locations.every((l) => l.text.slice(l.col, l.endCol) === "user")).toBe(true);
+    const re = await searchFiles(root, "get(User|Todos)\\(", { regex: true });
+    expect(re.locations.length).toBeGreaterThan(1);
+    expect((await searchFiles(root, "(", { regex: true })).error).toBeDefined();
+  });
+
+  test("one handler for every route", async () => {
+    expect((await codeRequest("nope", new URLSearchParams(`path=${root}`))).status).toBe(404);
+    expect((await codeRequest("problems", new URLSearchParams(`path=${root}&file=../x.ts`))).status).toBe(400);
+    expect((await codeRequest("search", new URLSearchParams(`path=${root}&q=TodoList`))).status).toBe(200);
+  });
 
   test("operations by name", () => {
     expect(isCodeOp("hover")).toBe(true);

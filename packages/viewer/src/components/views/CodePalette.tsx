@@ -27,10 +27,14 @@ export function CodePalette({ file }: { file: string | undefined }) {
   return palette ? <Picker key={palette} palette={palette} file={file} /> : null;
 }
 
-function Picker({ file, palette }: { file: string | undefined; palette: "files" | "line" | "symbols" }) {
+function Picker({ file, palette: opened }: { file: string | undefined; palette: "files" | "line" | "symbols" | "project" }) {
   const tabs = useCodeEditor((s) => s.tabs);
   const snapshot = useExplorer((s) => s.snapshot);
-  const [query, setQuery] = useState("");
+  const [typed, setQuery] = useState("");
+  // VS Code's prefixes in the file picker: `#` a symbol in the project, `@` in this file, `:` a line
+  const prefix = opened === "files" ? ({ "#": "project", "@": "symbols", ":": "line" } as const)[typed[0] as "#" | "@" | ":"] : undefined;
+  const palette = prefix ?? opened;
+  const query = prefix ? typed.slice(1) : typed;
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
 
@@ -41,6 +45,11 @@ function Picker({ file, palette }: { file: string | undefined; palette: "files" 
       .filter((n) => n.kind !== "module" && n.filePath === file && n.loc && hasCode(n))
       .sort((a, b) => a.loc!.line - b.loc!.line);
   }, [snapshot, file]);
+
+  const declarations = useMemo(() => {
+    if (!snapshot || palette !== "project") return [] as GraphNode[];
+    return Object.values(snapshot.nodes).filter((n) => n.kind !== "module" && n.kind !== "external" && n.kind !== "route" && n.loc && hasCode(n));
+  }, [snapshot, palette]);
 
   const items = useMemo((): Item[] => {
     const close = () => openPalette(undefined);
@@ -60,13 +69,29 @@ function Picker({ file, palette }: { file: string | undefined; palette: "files" 
       return scored.slice(0, LIMIT).map((f) => ({ key: f, label: baseName(f), detail: f.slice(0, -baseName(f).length - 1), run: () => (close(), openCode({ file: f, line: 1 })) }));
     }
     if (palette === "symbols") {
-      const q = query.trim().replace(/^@/, "");
+      const q = query.trim();
       const found = q ? symbols.filter((n) => fuzzyScore(n.name, q) >= 0).sort((a, b) => fuzzyScore(b.name, q) - fuzzyScore(a.name, q)) : symbols;
       return found.slice(0, LIMIT).map((n) => ({
         key: n.id,
         label: n.name,
         detail: `${KIND_META[n.kind].label.toLowerCase()} · :${n.loc!.line}`,
         run: () => (close(), file && openCode({ file, line: n.loc!.line, col: n.loc!.col - 1 })),
+      }));
+    }
+    if (palette === "project") {
+      const q = query.trim();
+      const found = q
+        ? declarations
+            .map((n) => ({ n, s: fuzzyScore(n.name, q) }))
+            .filter((x) => x.s >= 0)
+            .sort((a, b) => b.s - a.s)
+            .map((x) => x.n)
+        : declarations.slice().sort((a, b) => a.name.localeCompare(b.name));
+      return found.slice(0, LIMIT).map((n) => ({
+        key: n.id,
+        label: n.name,
+        detail: `${KIND_META[n.kind].label.toLowerCase()} · ${n.filePath}:${n.loc!.line}`,
+        run: () => (close(), openCode({ file: n.filePath, line: n.loc!.line, col: n.loc!.col - 1 })),
       }));
     }
     if (palette === "line") {
@@ -77,10 +102,10 @@ function Picker({ file, palette }: { file: string | undefined; palette: "files" 
       return [{ key: "line", label: `Go to line ${line}${col !== undefined ? `, column ${col + 1}` : ""}`, run: () => (close(), openCode({ file, line, col })) }];
     }
     return [];
-  }, [palette, query, files, tabs, symbols, file]);
+  }, [palette, query, files, tabs, symbols, declarations, file]);
 
   const pick = Math.min(at, Math.max(items.length - 1, 0));
-  const placeholder = palette === "files" ? "Go to file…" : palette === "symbols" ? "Go to symbol in this file…" : "Line number (or line:column)…";
+  const placeholder = opened === "files" ? "Go to file…  (# symbol, @ symbol in this file, : line)" : palette === "symbols" ? "Go to symbol in this file…" : palette === "project" ? "Go to symbol in the project…" : "Line number (or line:column)…";
   return (
     <div className="rae-codev__palette" role="dialog" aria-label={placeholder}>
       <input
@@ -88,7 +113,7 @@ function Picker({ file, palette }: { file: string | undefined; palette: "files" 
         autoFocus
         className="rae-codev__palette-input"
         placeholder={placeholder}
-        value={query}
+        value={typed}
         onChange={(e) => (setQuery(e.target.value), setAt(0))}
         onBlur={() => openPalette(undefined)}
         onKeyDown={(e) => {
@@ -119,7 +144,7 @@ function Picker({ file, palette }: { file: string | undefined; palette: "files" 
         ))}
         {!items.length && (
           <div className="rae-codev__palette-empty">
-            {palette === "line" ? (file ? "Type a line number" : "Open a file first") : palette === "symbols" ? (symbols.length ? "No symbol matches" : "This file declares no elements") : "No file matches"}
+            {palette === "line" ? (file ? "Type a line number" : "Open a file first") : palette === "symbols" ? (symbols.length ? "No symbol matches" : "This file declares no elements") : palette === "project" ? "No symbol matches" : "No file matches"}
           </div>
         )}
       </div>

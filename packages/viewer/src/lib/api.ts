@@ -203,6 +203,8 @@ export interface CodeLocation {
   text: string;
   outside?: boolean;
   role?: "declaration" | "import" | "usage";
+  /** A problem's (the problems list). */
+  severity?: "error" | "warning";
 }
 export interface CodeNavAnswer {
   name?: string;
@@ -233,4 +235,36 @@ export async function fetchHover(dir: string, file: string, line: number, col: n
   const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}) });
   const res = await fetch(`/api/code/hover?${q}`, { signal });
   return (await res.json()) as CodeHover;
+}
+
+/** A problem TypeScript reports in a file (scanner/src/codeNav.ts `fileProblems`). */
+export interface CodeProblem {
+  line: number;
+  col: number;
+  endLine: number;
+  endCol: number;
+  message: string;
+  code: number;
+  severity: "error" | "warning";
+}
+
+/** A file's errors and warnings (the working tree). */
+export async function fetchProblems(dir: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; error?: string }> {
+  const q = new URLSearchParams({ path: dir, file, ...(rev ? { rev } : {}) });
+  const res = await fetch(`/api/code/problems?${q}`);
+  return (await res.json()) as { problems: CodeProblem[]; error?: string };
+}
+
+export interface SearchOptions {
+  regex?: boolean;
+  caseSensitive?: boolean;
+  word?: boolean;
+  include?: string;
+}
+
+/** Find in files: matches of `query` in the project's text files (the working tree). */
+export async function searchInFiles(dir: string, query: string, opts: SearchOptions, signal?: AbortSignal): Promise<{ locations: CodeLocation[]; truncated?: boolean; error?: string }> {
+  const q = new URLSearchParams({ path: dir, q: query, ...(opts.regex ? { regex: "1" } : {}), ...(opts.caseSensitive ? { case: "1" } : {}), ...(opts.word ? { word: "1" } : {}), ...(opts.include ? { include: opts.include } : {}) });
+  const res = await fetch(`/api/code/search?${q}`, { signal });
+  return (await res.json()) as { locations: CodeLocation[]; truncated?: boolean; error?: string };
 }

@@ -1,5 +1,7 @@
-import { readFileSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { execFile } from "node:child_process";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 import { SyntaxKind } from "typescript/ast";
 import { getNameOfDeclaration } from "typescript/ast/utils";
 import { API, type Project, type Snapshot as TsSnapshot, SymbolFlags, TypeFormatFlags } from "typescript/async";
@@ -356,6 +358,143 @@ export function findTypeDefinition(root: string, file: string, line: number, col
       return { locations: [], error: (e as Error).message };
     }
   });
+}
+
+/** A problem TypeScript reports in a file (errors and warnings; suggestions left out). */
+export interface CodeProblem {
+  line: number;
+  col: number;
+  endLine: number;
+  endCol: number;
+  message: string;
+  code: number;
+  severity: "error" | "warning";
+}
+
+type TsDiagnostic = { startPosition?: { line: number; character: number }; endPosition?: { line: number; character: number }; code: number; category: number; text: string; messageChain?: TsDiagnostic[] };
+
+const chainText = (d: TsDiagnostic, depth = 0): string => [`${"  ".repeat(depth)}${d.text}`, ...(d.messageChain ?? []).map((c) => chainText(c, depth + 1))].join("\n");
+
+/** The file's errors and warnings (syntax and types), as the editor's squiggles. */
+export function fileProblems(root: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; error?: string }> {
+  return serial(root, async () => {
+    try {
+      const { project, path } = await prepare(root, file, 1, 0, rev);
+      const all = [...(await project.program.getSyntacticDiagnostics(path)), ...(await project.program.getSemanticDiagnostics(path))] as unknown as TsDiagnostic[];
+      const problems: CodeProblem[] = [];
+      for (const d of all) {
+        if (!d.startPosition || (d.category !== 0 && d.category !== 1)) continue;
+        const end = d.endPosition ?? d.startPosition;
+        problems.push({
+          line: d.startPosition.line + 1,
+          col: d.startPosition.character,
+          endLine: end.line + 1,
+          endCol: end.character,
+          message: chainText(d),
+          code: d.code,
+          severity: d.category === 1 ? "error" : "warning",
+        });
+      }
+      problems.sort((a, b) => a.line - b.line || a.col - b.col);
+      return { problems };
+    } catch (e) {
+      return { problems: [], error: (e as Error).message };
+    }
+  });
+}
+
+const SEARCH_MAX = 2000;
+const SEARCH_FILE_MAX = 1_000_000;
+const SKIP_DIRS = new Set(["node_modules", ".git", ".explorer", "dist", "build", ".next", "out", "coverage", ".turbo"]);
+
+/** The project's files: git's (tracked and untracked, ignored left out), else a walk past the usual build folders. */
+async function projectFiles(root: string): Promise<string[]> {
+  try {
+    const { stdout } = await promisify(execFile)("git", ["ls-files", "-co", "--exclude-standard", "-z"], { cwd: root, maxBuffer: 64 * 1024 * 1024 });
+    const files = stdout.split("\0").filter(Boolean);
+    if (files.length) return files.filter((f) => !f.split("/").some((part) => SKIP_DIRS.has(part)));
+  } catch {
+    // not a repo: walk it
+  }
+  const out: string[] = [];
+  const walk = (dir: string, rel: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      if (e.isDirectory()) {
+        if (!SKIP_DIRS.has(e.name) && !e.name.startsWith(".")) walk(join(dir, e.name), rel ? `${rel}/${e.name}` : e.name);
+      } else if (e.isFile()) out.push(rel ? `${rel}/${e.name}` : e.name);
+      if (out.length > 50_000) return;
+    }
+  };
+  walk(root, "");
+  return out;
+}
+
+export interface SearchOptions {
+  regex?: boolean;
+  caseSensitive?: boolean;
+  word?: boolean;
+  /** Only paths containing this (a folder, an extension). */
+  include?: string;
+}
+
+/** Find in files: every match of `query` in the project's text files (capped at SEARCH_MAX). */
+export async function searchFiles(root: string, query: string, opts: SearchOptions = {}): Promise<{ locations: CodeLocation[]; truncated?: boolean; error?: string }> {
+  if (!query) return { locations: [] };
+  let re: RegExp;
+  try {
+    const src = opts.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    re = new RegExp(opts.word ? `\\b(?:${src})\\b` : src, opts.caseSensitive ? "g" : "gi");
+  } catch (e) {
+    return { locations: [], error: `Not a valid regular expression: ${(e as Error).message}` };
+  }
+  const locations: CodeLocation[] = [];
+  const base = resolve(root);
+  for (const rel of await projectFiles(base)) {
+    if (opts.include && !rel.includes(opts.include)) continue;
+    const path = join(base, rel);
+    let text: string;
+    try {
+      if (statSync(path).size > SEARCH_FILE_MAX) continue;
+      text = readFileSync(path, "utf8");
+    } catch {
+      continue;
+    }
+    if (text.includes("\0")) continue; // binary
+    const lines = text.split("\n");
+    for (let n = 0; n < lines.length; n++) {
+      const line = lines[n]!.replace(/\r$/, "");
+      re.lastIndex = 0;
+      for (let m = re.exec(line); m; m = re.exec(line)) {
+        if (!m[0]) {
+          re.lastIndex++;
+          continue;
+        }
+        locations.push({ file: rel, line: n + 1, col: m.index, endCol: m.index + m[0].length, text: line.length > 400 ? line.slice(0, 400) : line });
+        if (locations.length >= SEARCH_MAX) return { locations, truncated: true };
+      }
+    }
+  }
+  return { locations };
+}
+
+/** One handler for `/api/code/*` in both servers: an operation at a position, a file's problems, or a search. */
+export async function codeRequest(op: string, q: URLSearchParams): Promise<{ status: number; body: unknown }> {
+  const root = q.get("path");
+  if (op === "search") {
+    if (!root) return { status: 400, body: { error: "path is required" } };
+    const flag = (k: string) => q.get(k) === "1";
+    return { status: 200, body: await searchFiles(root, q.get("q") ?? "", { regex: flag("regex"), caseSensitive: flag("case"), word: flag("word"), include: q.get("include") || undefined }) };
+  }
+  if (op === "problems") {
+    const file = q.get("file");
+    if (!root || !file) return { status: 400, body: { error: "path and file are required" } };
+    if (file.split(/[\\/]/).includes("..")) return { status: 400, body: { error: "file must be inside the project" } };
+    return { status: 200, body: await fileProblems(resolve(root), file, q.get("rev") ?? undefined) };
+  }
+  if (!isCodeOp(op)) return { status: 404, body: { error: "Not found" } };
+  const p = parseCodeNavQuery(q);
+  if ("error" in p) return { status: 400, body: p };
+  return { status: 200, body: await CODE_OPS[op](resolve(p.root), p.file, p.line, p.col, p.rev) };
 }
 
 /** `/api/code/<op>`: the operations by name. */

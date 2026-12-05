@@ -2,7 +2,7 @@ import type { GraphNode, NodeId, Snapshot } from "@rae/schema";
 import { create } from "zustand";
 import type { GraphIndex } from "../graph/relations.ts";
 import { useExplorer } from "../store.ts";
-import { type CodeLocation, fetchCodeNav } from "./api.ts";
+import { type CodeLocation, type CodeProblem, fetchCodeNav, type SearchOptions, searchInFiles } from "./api.ts";
 import { codeLinks } from "./codeLinks.ts";
 import { sourceOf } from "./diff.ts";
 import { hasCode } from "./nodeDiff.ts";
@@ -28,7 +28,7 @@ export interface CodePos {
 }
 
 export interface CodeResults {
-  kind: "usages" | "declarations" | "types";
+  kind: "usages" | "declarations" | "types" | "search" | "problems";
   name: string;
   /** Where it was asked from (not listed as a usage target to jump to first). */
   from: CodePos;
@@ -36,6 +36,17 @@ export interface CodeResults {
   error?: string;
   /** From the snapshot's relations, not the checker: lines may be the element's, not the name's. */
   approximate?: boolean;
+  /** Find in files: the options searched with; more matches than listed. */
+  search?: SearchOptions;
+  truncated?: boolean;
+}
+
+/** Peek declaration: the declaration's code shown under a line of the file, without leaving it. */
+export interface CodePeek {
+  file: string;
+  line: number;
+  name: string;
+  target: CodeLocation;
 }
 
 interface CodeEditorState {
@@ -54,13 +65,16 @@ interface CodeEditorState {
   /** Tabs closed, the last last (⌘⇧T opens it again). */
   closed: string[];
   /** The quick pickers over the code: a file (⌘P), a line (⌃G), a symbol in the file (⌘⇧O). */
-  palette?: "files" | "line" | "symbols";
+  palette?: "files" | "line" | "symbols" | "project";
+  peek?: CodePeek;
+  /** The problems of each file shown (TypeScript's errors and warnings), by file. */
+  problems: Record<string, CodeProblem[]>;
 }
 
 const tabsKey = (root: string) => `rae.codeTabs:${root}`;
 const HISTORY_MAX = 100;
 
-export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [] }));
+export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {} }));
 
 function persist() {
   const { root, tabs, active } = useCodeEditor.getState();
@@ -72,7 +86,7 @@ function loadProject(root: string | undefined) {
   if (useCodeEditor.getState().root === root) return;
   const saved = root ? readSetting<{ tabs?: string[]; active?: string }>(tabsKey(root), {}) : {};
   const tabs = Array.isArray(saved.tabs) ? saved.tabs.filter((t) => typeof t === "string") : [];
-  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined });
+  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {} });
 }
 
 const here = (): CodePos | undefined => {
@@ -170,6 +184,70 @@ export function codeForward() {
 }
 
 export const closeResults = () => useCodeEditor.setState({ results: undefined });
+export const closePeek = () => useCodeEditor.setState({ peek: undefined });
+
+/** Opens find in files (⌘⇧F) with `query` (the caret's name, the selection), searching at once when there is one. */
+export function openSearch(query = "") {
+  const prev = useCodeEditor.getState().results;
+  const search = prev?.kind === "search" ? (prev.search ?? {}) : {};
+  const s = useExplorer.getState().snapshot;
+  useCodeEditor.setState({ results: { kind: "search", name: query, from: { file: "", line: 1 }, search } });
+  if (query && s) void runSearch(query, search);
+}
+
+let searching: AbortController | undefined;
+/** Find in files, the last request winning. */
+export async function runSearch(query: string, search: SearchOptions) {
+  const s = useExplorer.getState().snapshot;
+  if (!s) return;
+  searching?.abort();
+  const ctl = (searching = new AbortController());
+  if (!query) return useCodeEditor.setState({ results: { kind: "search", name: "", from: { file: "", line: 1 }, search } });
+  useCodeEditor.setState({ busy: "search", results: { ...useCodeEditor.getState().results!, kind: "search", name: query, search } });
+  try {
+    const r = await searchInFiles(s.rootDir, query, search, ctl.signal);
+    if (ctl.signal.aborted) return;
+    useCodeEditor.setState({ results: { kind: "search", name: query, from: { file: "", line: 1 }, search, locations: r.locations, truncated: r.truncated, error: r.error } });
+  } catch (e) {
+    if (!ctl.signal.aborted) useCodeEditor.setState({ results: { kind: "search", name: query, from: { file: "", line: 1 }, search, error: (e as Error).message } });
+  } finally {
+    if (searching === ctl) useCodeEditor.setState({ busy: undefined });
+  }
+}
+
+export const setProblems = (file: string, problems: CodeProblem[]) => useCodeEditor.setState((s) => ({ problems: { ...s.problems, [file]: problems } }));
+
+/** The file's problems, listed under the code. */
+export function showProblems(file: string) {
+  const problems = useCodeEditor.getState().problems[file] ?? [];
+  useCodeEditor.setState({
+    results: {
+      kind: "problems",
+      name: file.slice(file.lastIndexOf("/") + 1),
+      from: { file, line: 1 },
+      locations: problems.map((p) => ({ file, line: p.line, col: 0, endCol: 0, text: p.message.split("\n")[0]!, severity: p.severity })),
+    },
+  });
+}
+
+/** Peek declaration (⌥F12): its code under the caret's line; several or a library's → listed instead. */
+export async function peekDeclaration(pos: CodePos, name: string) {
+  const st = useExplorer.getState();
+  const s = st.snapshot;
+  if (!s) return;
+  if (!checkerAnswers(s)) return void goToDeclaration(pos, name);
+  useCodeEditor.setState({ busy: "peek" });
+  try {
+    const r = await fetchCodeNav("definition", s.rootDir, pos.file, pos.line, pos.col ?? 0, st.snapshotName);
+    const inside = r.locations.filter((l) => !l.outside);
+    if (inside.length === 1 && r.locations.length === 1) useCodeEditor.setState({ peek: { file: pos.file, line: pos.line, name: r.name ?? name, target: inside[0]! } });
+    else useCodeEditor.setState({ results: { kind: "declarations", name: r.name ?? name, from: pos, locations: r.locations, error: r.error } });
+  } catch (e) {
+    useCodeEditor.setState({ results: { kind: "declarations", name, from: pos, error: (e as Error).message } });
+  } finally {
+    useCodeEditor.setState({ busy: undefined });
+  }
+}
 
 /** A graph node's place: its file, at its declaration's line (a file from the top). */
 export function nodePos(n: GraphNode): CodePos | undefined {
