@@ -359,6 +359,11 @@ export interface ScanStats {
 
 export interface Snapshot {
   schemaVersion: number;
+  /**
+   * How it was built (scanner/src/version.ts: schema, extraction and graph versions). One built
+   * another way (or before this was recorded) is read again when opened. Compare for equality only.
+   */
+  scanVersion?: string;
   createdAt: string;
   rootDir: string;
   entry: string;
@@ -432,6 +437,8 @@ export interface SnapshotIndexEntry {
   nodeCount: number;
   edgeCount: number;
   durationMs: number;
+  /** The snapshot's `scanVersion`: how it was built (absent: before that was recorded). */
+  scanVersion?: string;
   /** Which view of the project it is: the folder (working tree), a branch's newest commit, or a comparison. Absent on entries written before it was recorded. */
   kind?: "worktree" | "branch" | "diff";
   /** Diff snapshots: what they compare (refs and short shas), how many nodes changed, and how. */

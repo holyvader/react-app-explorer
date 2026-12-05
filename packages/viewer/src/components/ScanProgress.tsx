@@ -58,15 +58,20 @@ export function ScanProgress() {
 
   const name = scan.path.split(/[\\/]/).filter(Boolean).pop() ?? scan.path;
   const problem = scan.phase === "failed" || (scan.phase === "typed" && scan.typed === false);
+  const updating = scan.reason === "outdated";
   const title = running
-    ? `Opening ${name}`
+    ? updating
+      ? `Updating ${name}`
+      : `Opening ${name}`
     : scan.phase === "cancelled"
       ? "Opening cancelled"
       : scan.phase === "failed"
         ? `Couldn't open ${name}`
         : problem
           ? "Diagram ready, without types"
-          : `Opened ${name}`;
+          : updating
+            ? `Updated ${name}`
+            : `Opened ${name}`;
   // the clock stops with the scan, so this freezes at the total time
   const elapsed = secs(Math.max(0, now - scan.startedAt));
   const progress = progressOf(scan, now);
@@ -109,6 +114,11 @@ export function ScanProgress() {
             {progress.text}
           </Text>
         </Flex>
+        {updating && running && (
+          <Text mt="1.5" fontSize="xs" color="fg.subtle">
+            The app was updated since this project was last read: reading it again so everything shows.
+          </Text>
+        )}
         {problem && scan.message && (
           <Text mt="2.5" fontSize="xs" color="fg.muted" lineClamp={4} whiteSpace="pre-wrap" wordBreak="break-word" title={scan.message} userSelect="text">
             {scan.message}

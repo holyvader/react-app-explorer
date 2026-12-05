@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { isOutdated } from "../src/lib/api.ts";
 import { diffRequestOf, viewKey } from "../src/lib/projects.ts";
 
 describe("viewKey", () => {
@@ -23,5 +24,17 @@ describe("diffRequestOf", () => {
     expect(diffRequestOf({ base: side("main"), head: side("refs/pull/12/head", { request: { number: 12, provider: "github", title: "Fix" } }), against: "merge-base" } as never)).toMatchObject({ base: "main", request: "refs/pull/12/head", against: "merge-base", requestInfo: { title: "Fix" } });
     expect(diffRequestOf({ base: side("main"), head: side("feat", { worktree: true }), against: "base" } as never)).toEqual({ base: "main", worktree: true, against: "base" });
     expect(diffRequestOf({ base: side("main"), head: side("feat"), against: "merge-base" } as never)).toEqual({ base: "main", head: "feat", against: "merge-base" });
+  });
+});
+
+describe("isOutdated", () => {
+  test("built another way than the server builds now, or before that was recorded", () => {
+    expect(isOutdated({ scanVersion: "2.27.1" }, "2.27.1")).toBe(false);
+    expect(isOutdated({ scanVersion: "2.26.1" }, "2.27.1")).toBe(true);
+    expect(isOutdated({}, "2.27.1")).toBe(true);
+  });
+  test("never when the server doesn't say, or nothing is open", () => {
+    expect(isOutdated({}, undefined)).toBe(false);
+    expect(isOutdated(undefined, "2.27.1")).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import type { Snapshot } from "@rae/schema";
-import { deleteSnapshots, fetchSnapshotList, type ScanSettings, type SnapshotList } from "./api.ts";
+import { deleteSnapshots, fetchSnapshotList, isOutdated, lastSnapshotList, type ScanSettings, serverScanVersion, type SnapshotList } from "./api.ts";
 import { readMergeSetting, SCAN_PATH_KEY, startScan } from "./scanJob.ts";
 import { writeSetting } from "./settings.ts";
 import { useExplorer } from "../store.ts";
@@ -74,6 +74,10 @@ export async function openView(dir: string, view: View, opts: { refresh?: boolea
 export async function read(dir: string, settings: Pick<ScanSettings, "latest" | "diff">, quiet = false): Promise<void> {
   if (!host) return;
   writeSetting(SCAN_PATH_KEY, dir);
+  // what's cached was built by an older version of the app: the refresh shows its progress, and its
+  // result replaces the copy on screen as soon as there is one (not only once typed)
+  const outdated = quiet && cachedOutdated(dir, settings);
+  if (outdated) markUpdated(dir);
   const outcome = await startScan(
     dir,
     { types: true, merge: readMergeSetting(), ...settings },
@@ -81,9 +85,34 @@ export async function read(dir: string, settings: Pick<ScanSettings, "latest" | 
       if (quiet && !stillShowing(dir, settings)) return void host?.relist();
       void host?.relist(file, quiet);
     },
-    { quiet },
+    { quiet: quiet && !outdated, reason: outdated ? "outdated" : undefined },
   );
   if (outcome.ok && outcome.file) await pruneOlder(outcome.file);
+}
+
+/**
+ * Projects already read again because their cache was outdated, per version of the app: once each.
+ * (A read that fails, or a dev server still reporting the version it started with while the scanner
+ * changed under it, never starts another.)
+ */
+const updated = new Set<string>();
+const updatedKey = (dir: string) => `${serverScanVersion ?? ""}|${dir}`;
+function markUpdated(dir: string) {
+  updated.add(updatedKey(dir));
+}
+export const wasUpdated = (dir: string) => updated.has(updatedKey(dir));
+
+/**
+ * Whether what is cached of this project's view was built by an older version of the app: the copy
+ * on screen (any view of it, a comparison too), else the newest cached snapshot of that view.
+ */
+function cachedOutdated(dir: string, settings: Pick<ScanSettings, "latest" | "diff">): boolean {
+  if (wasUpdated(dir)) return false;
+  if (stillShowing(dir, settings)) return isOutdated(useExplorer.getState().snapshot);
+  if (settings.diff) return false;
+  const view: View = settings.latest ? { kind: "branch", branch: settings.latest === true ? "" : settings.latest } : { kind: "worktree" };
+  if (view.kind === "branch" && !view.branch) return false;
+  return isOutdated(cachedEntry(lastSnapshotList, dir, view));
 }
 
 /** Whether the screen still shows this project's view (what a quiet refresh is refreshing). */

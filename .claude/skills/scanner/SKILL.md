@@ -32,6 +32,7 @@ Incremental cache: `<root>/.explorer/cache/extract-v<EXTRACT_VERSION>.json`, key
 
 ## Rules
 1. **Bump `EXTRACT_VERSION` in `cache.ts`** whenever the `FileExtract` shape or semantics change, or users get stale cache data.
+   Bump `GRAPH_VERSION` (`src/version.ts`) when building the graph changes what a snapshot holds (graph.ts, merge.ts, resolve.ts, diff.ts) without an extraction change. Both feed `SCAN_VERSION`, stamped on every snapshot and index entry as `scanVersion` and reported by both servers with `GET /api/snapshots`: the viewer reads a project again, with progress, when what it has cached was built another way (an "outdated" read). Forget to bump and old snapshots stay on screen as they were.
 2. oxc offsets are UTF-16 and match what tsgo positions expect. Pass `node.start` directly.
 3. tsgo prints types with `FORMAT` (TypeScript's defaults + `NoTruncation`: no `... N more ...`), clipped at `MAX_TYPE` (2000).
 3a. Props / params keep their annotation as written in `written` (and `signature.returnWritten`): the type

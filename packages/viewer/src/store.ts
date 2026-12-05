@@ -71,6 +71,8 @@ export interface ScanState {
    * fresh snapshot loaded only once it is complete (types included). Failures still show.
    */
   quiet?: boolean;
+  /** Why it runs, when not asked for: `outdated` — what was cached was built by an older version of the app. */
+  reason?: "outdated";
 }
 
 /** The diff view: nothing marked, the overlay (colours, ghosts), or the overlay plus the selection's changed lines. */

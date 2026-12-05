@@ -6,6 +6,7 @@ import { collectFiles } from "./collect.ts";
 import type { FileExtract } from "./extract/types.ts";
 import { buildGraph } from "./graph.ts";
 import { mergeSingleExportModules } from "./merge.ts";
+import { SCAN_VERSION } from "./version.ts";
 import { discoverProject } from "./project.ts";
 import { applyTypes } from "./types/tsgo.ts";
 
@@ -53,6 +54,7 @@ function toSnapshot(scan: Omit<StructureScan, "snapshot">, createdAt: string, ty
   const { nodes, edges } = merge ? mergeSingleExportModules(graph.nodes, graph.edges) : graph;
   return {
     schemaVersion: SCHEMA_VERSION,
+    scanVersion: SCAN_VERSION,
     createdAt,
     rootDir: scan.info.rootDir,
     entry: scan.info.entry,
@@ -199,6 +201,7 @@ export function writeSnapshot(snapshot: Snapshot, outDir: string): string {
     nodeCount: Object.keys(snapshot.nodes).length,
     edgeCount: snapshot.edges.length,
     durationMs: snapshot.stats.durationMs,
+    ...(snapshot.scanVersion ? { scanVersion: snapshot.scanVersion } : {}),
     ...indexViewOf(snapshot),
   });
   writeFileSync(indexPath, JSON.stringify(index, null, 2));
