@@ -2,9 +2,9 @@ import type { GraphNode, NodeId, Snapshot } from "@rae/schema";
 import { create } from "zustand";
 import type { GraphIndex } from "../graph/relations.ts";
 import { useExplorer } from "../store.ts";
-import { type CodeLocation, type CodeProblem, fetchCodeNav, type SearchOptions, searchInFiles } from "./api.ts";
+import { type CodeLocation, type CodeProblem, fetchCodeNav, fetchRename, type RenamePlan, type SearchOptions, searchInFiles } from "./api.ts";
 import { codeLinks } from "./codeLinks.ts";
-import { sourceOf } from "./diff.ts";
+import { isComparison, sourceOf } from "./diff.ts";
 import { hasCode } from "./nodeDiff.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 
@@ -28,7 +28,7 @@ export interface CodePos {
 }
 
 export interface CodeResults {
-  kind: "usages" | "declarations" | "types" | "search" | "problems";
+  kind: "usages" | "declarations" | "types" | "implementations" | "search" | "problems";
   name: string;
   /** Where it was asked from (not listed as a usage target to jump to first). */
   from: CodePos;
@@ -69,12 +69,16 @@ interface CodeEditorState {
   peek?: CodePeek;
   /** The problems of each file shown (TypeScript's errors and warnings), by file. */
   problems: Record<string, CodeProblem[]>;
+  /** Rename (F2 / ⇧F6): the name, where, and what renaming it would change. */
+  rename?: { pos: CodePos; name: string; to: string; plan?: RenamePlan; busy?: boolean };
+  /** Bumped after files were written here: the code shown is read again. */
+  written: number;
 }
 
 const tabsKey = (root: string) => `rae.codeTabs:${root}`;
 const HISTORY_MAX = 100;
 
-export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {} }));
+export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0 }));
 
 function persist() {
   const { root, tabs, active } = useCodeEditor.getState();
@@ -86,7 +90,7 @@ function loadProject(root: string | undefined) {
   if (useCodeEditor.getState().root === root) return;
   const saved = root ? readSetting<{ tabs?: string[]; active?: string }>(tabsKey(root), {}) : {};
   const tabs = Array.isArray(saved.tabs) ? saved.tabs.filter((t) => typeof t === "string") : [];
-  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {} });
+  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {}, rename: undefined });
 }
 
 const here = (): CodePos | undefined => {
@@ -333,6 +337,90 @@ export async function goToTypeDefinition(pos: CodePos, name: string) {
     useCodeEditor.setState({ results: { kind: "types", name, from: pos, error: (e as Error).message } });
   } finally {
     useCodeEditor.setState({ busy: undefined });
+  }
+}
+
+/** Go to implementation: what implements an interface / type / class (or a member of one); else the declaration. */
+export async function goToImplementation(pos: CodePos, name: string) {
+  const st = useExplorer.getState();
+  const s = st.snapshot;
+  if (!s) return;
+  if (!checkerAnswers(s)) return void goToDeclaration(pos, name);
+  useCodeEditor.setState({ busy: "implementation" });
+  try {
+    const r = await fetchCodeNav("implementation", s.rootDir, pos.file, pos.line, pos.col ?? 0, st.snapshotName);
+    if (useExplorer.getState().snapshot?.rootDir !== s.rootDir) return;
+    const inside = r.locations.filter((l) => !l.outside);
+    if (r.error || inside.length !== 1 || r.locations.length !== 1) {
+      useCodeEditor.setState({ results: { kind: "implementations", name: r.name ?? name, from: pos, locations: r.locations, error: r.error } });
+      return;
+    }
+    const l = inside[0]!;
+    openCode({ file: l.file, line: l.line, col: l.col, endCol: l.endCol });
+  } catch (e) {
+    useCodeEditor.setState({ results: { kind: "implementations", name, from: pos, error: (e as Error).message } });
+  } finally {
+    useCodeEditor.setState({ busy: undefined });
+  }
+}
+
+/** Opens the rename box on the name at `pos` (the working tree only: it writes files). */
+export function startRename(pos: CodePos, name: string) {
+  const s = useExplorer.getState().snapshot;
+  if (!s) return;
+  if (!checkerAnswers(s)) {
+    useExplorer.getState().notify("Rename changes files: open the working tree (not a commit or a comparison's base) to rename");
+    return;
+  }
+  useCodeEditor.setState({ rename: { pos, name, to: name } });
+  void previewRename(name);
+}
+
+export const cancelRename = () => useCodeEditor.setState({ rename: undefined });
+
+let renaming: AbortController | undefined;
+/** What renaming to `to` would change (the box's preview), the last request winning. */
+export async function previewRename(to: string) {
+  const st = useExplorer.getState();
+  const r = useCodeEditor.getState().rename;
+  if (!r || !st.snapshot) return;
+  renaming?.abort();
+  const ctl = (renaming = new AbortController());
+  useCodeEditor.setState({ rename: { ...r, to, busy: true } });
+  try {
+    // the places are the same whatever the new name: ask with the old one while it's unchanged or invalid
+    const plan = await fetchRename(st.snapshot.rootDir, r.pos.file, r.pos.line, r.pos.col ?? 0, /^[A-Za-z_$][\w$]*$/.test(to) ? to : r.name, false, st.snapshotName, ctl.signal);
+    const now = useCodeEditor.getState().rename;
+    if (!ctl.signal.aborted && now) useCodeEditor.setState({ rename: { ...now, plan, busy: false } });
+  } catch {
+    // aborted, or the server's gone: the box says nothing more
+  }
+}
+
+/** Renames on disk; the files shown are read again, and the project too (the file watcher, else here). */
+export async function applyRename(to: string) {
+  const st = useExplorer.getState();
+  const r = useCodeEditor.getState().rename;
+  if (!r || !st.snapshot || to === r.name) return cancelRename();
+  useCodeEditor.setState({ rename: { ...r, to, busy: true } });
+  const plan = await fetchRename(st.snapshot.rootDir, r.pos.file, r.pos.line, r.pos.col ?? 0, to, true, st.snapshotName).catch((e: Error) => ({ edits: [], error: e.message }) as RenamePlan);
+  if (!plan.applied) {
+    useCodeEditor.setState({ rename: { ...r, to, plan, busy: false } });
+    return;
+  }
+  const s = useCodeEditor.getState();
+  // the caret on the renamed name, where it was
+  const caret = s.caret[r.pos.file];
+  useCodeEditor.setState({
+    rename: undefined,
+    written: s.written + 1,
+    caret: caret ? { ...s.caret, [r.pos.file]: { ...caret, name: to, endCol: caret.col !== undefined ? caret.col + to.length : undefined } } : s.caret,
+  });
+  st.notify(`Renamed ${r.name} to ${to}: ${plan.applied.places} ${plan.applied.places === 1 ? "place" : "places"} in ${plan.applied.files} ${plan.applied.files === 1 ? "file" : "files"}`);
+  // the snapshot follows: the watcher reads the project again when it's on; else read it here
+  if (!st.watchFiles && !isComparison(st.snapshot)) {
+    const { read } = await import("./projects.ts");
+    void read(st.snapshot.rootDir, {}, true);
   }
 }
 

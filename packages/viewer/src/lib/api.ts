@@ -213,7 +213,7 @@ export interface CodeNavAnswer {
 }
 
 /** Go to declaration / find usages of the name at a position (TypeScript's checker, on the working tree). */
-export async function fetchCodeNav(what: "definition" | "usages" | "typeDefinition", dir: string, file: string, line: number, col: number, rev?: string): Promise<CodeNavAnswer> {
+export async function fetchCodeNav(what: "definition" | "usages" | "typeDefinition" | "implementation", dir: string, file: string, line: number, col: number, rev?: string): Promise<CodeNavAnswer> {
   const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}) });
   const res = await fetch(`/api/code/${what}?${q}`);
   const data = (await res.json()) as CodeNavAnswer;
@@ -267,4 +267,19 @@ export async function searchInFiles(dir: string, query: string, opts: SearchOpti
   const q = new URLSearchParams({ path: dir, q: query, ...(opts.regex ? { regex: "1" } : {}), ...(opts.caseSensitive ? { case: "1" } : {}), ...(opts.word ? { word: "1" } : {}), ...(opts.include ? { include: opts.include } : {}) });
   const res = await fetch(`/api/code/search?${q}`, { signal });
   return (await res.json()) as { locations: CodeLocation[]; truncated?: boolean; error?: string };
+}
+
+export interface RenamePlan {
+  name?: string;
+  edits: { file: string; line: number; col: number; endCol: number; text: string; insert: string }[];
+  refused?: string;
+  applied?: { places: number; files: number };
+  error?: string;
+}
+
+/** Rename: the places TypeScript would change (`apply` false), or change them on disk (a POST). */
+export async function fetchRename(dir: string, file: string, line: number, col: number, to: string, apply: boolean, rev?: string, signal?: AbortSignal): Promise<RenamePlan> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), to, ...(apply ? { apply: "1" } : {}), ...(rev ? { rev } : {}) });
+  const res = await fetch(`/api/code/rename?${q}`, { method: apply ? "POST" : "GET", signal });
+  return (await res.json()) as RenamePlan;
 }

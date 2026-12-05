@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { SyntaxKind } from "typescript/ast";
@@ -477,9 +477,225 @@ export async function searchFiles(root: string, query: string, opts: SearchOptio
   return { locations };
 }
 
+// ---- go to implementation -------------------------------------------------------------------
+
+const CLASS_LIKE = new Set<number>([SyntaxKind.ClassDeclaration, SyntaxKind.ClassExpression, SyntaxKind.InterfaceDeclaration]);
+
+/**
+ * Go to implementation: for an interface, a type or a class, what implements or extends it (classes
+ * and interfaces by their heritage, objects declared or `satisfies`-checked as it); for a member of
+ * one, the members of the same name in those; anything else (a function, a variable) has one
+ * implementation, its declaration. The checker's API has no implementation search, so it's built on
+ * its references.
+ */
+export function findImplementations(root: string, file: string, line: number, col: number, rev?: string): Promise<CodeNavAnswer> {
+  return serial(root, async () => {
+    try {
+      const { project, node, offset } = await prepare(root, file, line, col, rev);
+      const name = nameOf(node);
+      if (!name) return { locations: [] };
+      let sym = await project.checker.getSymbolAtLocation(node as never);
+      if (sym && sym.flags & SymbolFlags.Alias) sym = (await project.checker.getAliasedSymbol(sym)) ?? sym;
+      if (!sym) return { name, locations: [] };
+      const isTypeLike = !!(sym.flags & (SymbolFlags.Interface | SymbolFlags.Class | SymbolFlags.TypeAlias));
+      const isMember = !!(sym.flags & (SymbolFlags.Method | SymbolFlags.Property)) && !!(await project.checker.getParentOfSymbol(sym));
+      const declarationsOf = async (target: typeof sym) => {
+        const out: CodeLocation[] = [];
+        for (const d of target!.declarations) {
+          const decl = (await d.resolve(project)) as unknown as TsNode | undefined;
+          const declSf = decl && (await sourceFileOf(project, d.path));
+          if (!decl || !declSf) continue;
+          const nameNode = (getNameOfDeclaration(decl as never) as unknown as TsNode | undefined) ?? decl;
+          out.push(locate(root, d.path, ...span(nameNode, declSf)));
+        }
+        return out;
+      };
+      if (!isTypeLike && !isMember) return { name, locations: await declarationsOf(sym) };
+
+      // the type whose implementations are looked for: the symbol, or a member's owner
+      const owner = isMember ? (await project.checker.getParentOfSymbol(sym))! : sym;
+      const ownerDecl = owner.declarations[0];
+      const ownerNode = ownerDecl && ((await ownerDecl.resolve(project)) as unknown as TsNode | undefined);
+      const ownerName = ownerNode && ((getNameOfDeclaration(ownerNode as never) as unknown as TsNode | undefined) ?? undefined);
+      if (!ownerNode || !ownerName || !ownerDecl) return { name, locations: await declarationsOf(sym) };
+      const ownerSf = await sourceFileOf(project, ownerDecl.path);
+      const entries = await project.languageService.getReferencedSymbolsForNode(ownerName as never, span(ownerName, ownerSf!)[0]);
+      const locations: CodeLocation[] = [];
+      const seen = new Set<string>();
+      const add = (path: string, n: TsNode, nSf: TsNode) => {
+        const [start, end] = span(n, nSf);
+        const key = `${path}:${start}`;
+        if (seen.has(key)) return;
+        seen.add(key);
+        locations.push(locate(root, path, start, end));
+      };
+      for (const entry of entries) {
+        for (const h of entry.references) {
+          const ref = (await h.resolve(project)) as unknown as TsNode | undefined;
+          const refSf = ref && (await sourceFileOf(project, h.path));
+          if (!ref || !refSf) continue;
+          let p = ref.parent;
+          // `implements Foo` / `extends Foo<T>` → the class or interface (TypeScript 7 parses the
+          // heritage as a type reference, 5 as an expression with type arguments)
+          const heritage = (p?.kind === SyntaxKind.ExpressionWithTypeArguments || p?.kind === SyntaxKind.TypeReference) && p.parent?.kind === SyntaxKind.HeritageClause;
+          if (heritage && p!.parent!.parent && CLASS_LIKE.has(p!.parent!.parent.kind)) {
+            const impl: TsNode = p!.parent!.parent!;
+            if (isMember) {
+              // the member of the same name in it
+              let member: TsNode | undefined;
+              impl.forEachChild((c) => {
+                const n = getNameOfDeclaration(c as never) as unknown as TsNode | undefined;
+                if (n && nameOf(n) === sym!.name) member = n;
+                return undefined;
+              });
+              if (member) add(h.path, member, refSf);
+            } else {
+              const implName = getNameOfDeclaration(impl as never) as unknown as TsNode | undefined;
+              add(h.path, implName ?? impl, refSf);
+            }
+            continue;
+          }
+          // `const x: Foo = …`, `… satisfies Foo`: that object
+          if (p?.kind === SyntaxKind.TypeReference && p.parent?.kind !== SyntaxKind.HeritageClause) {
+            const holder = p.parent;
+            if (holder?.kind === SyntaxKind.VariableDeclaration && !isMember) {
+              const varName = getNameOfDeclaration(holder as never) as unknown as TsNode | undefined;
+              if (varName) add(h.path, varName, refSf);
+            } else if (holder?.kind === SyntaxKind.SatisfiesExpression && !isMember) add(h.path, holder, refSf);
+          }
+        }
+      }
+      void offset;
+      // nothing implements it: its own declaration (a class is its own implementation)
+      if (!locations.length) return { name, locations: await declarationsOf(sym) };
+      return { name, locations };
+    } catch (e) {
+      return { locations: [], error: (e as Error).message };
+    }
+  });
+}
+
+// ---- rename -----------------------------------------------------------------------------------
+
+const IDENT_RE = /^[A-Za-z_$][\w$]*$/;
+const RESERVED = new Set("break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await".split(" "));
+
+export interface RenameEdit {
+  file: string;
+  line: number;
+  col: number;
+  endCol: number;
+  /** The line as it is, and the text replacing [col, endCol). */
+  text: string;
+  insert: string;
+}
+
+export interface RenamePlan {
+  name?: string;
+  edits: RenameEdit[];
+  /** Why it can't be renamed (a library's, a keyword, not a name). */
+  refused?: string;
+  /** Written: how many places in how many files. */
+  applied?: { places: number; files: number };
+  error?: string;
+}
+
+/**
+ * Rename the name at a position everywhere TypeScript finds it (imports and re-exports too). A
+ * shorthand property `{ value }` keeps its key (`{ value: renamed }`), or its value when the
+ * property itself is renamed. `apply`: write the files (each once, atomically), else only the plan.
+ * Only names declared inside the project folder (never node_modules) can be renamed.
+ */
+export function renameSymbol(root: string, file: string, line: number, col: number, newName: string, apply: boolean, rev?: string): Promise<RenamePlan> {
+  return serial(root, async () => {
+    try {
+      if (!IDENT_RE.test(newName) || RESERVED.has(newName)) return { edits: [], refused: `"${newName}" isn't a valid name` };
+      const s = sessionFor(root);
+      const { project, node, offset } = await prepare(root, file, line, col, rev);
+      const name = nameOf(node);
+      if (!name) return { edits: [], refused: "Put the caret on a name to rename it" };
+      let sym = await project.checker.getSymbolAtLocation(node as never);
+      const local = sym;
+      if (sym && sym.flags & SymbolFlags.Alias) sym = (await project.checker.getAliasedSymbol(sym)) ?? sym;
+      if (!sym) return { name, edits: [], refused: `TypeScript doesn't know what ${name} is` };
+      for (const d of sym.declarations) {
+        const rel = relative(root, d.path);
+        if (rel.startsWith("..") || isAbsolute(rel) || rel.split(sep).includes("node_modules")) return { name, edits: [], refused: `${name} is declared outside the project (a library's or TypeScript's own types): it can't be renamed here` };
+      }
+      void local;
+      const renamingProperty = !!(sym.flags & SymbolFlags.Property);
+      let entries = await project.languageService.getReferencedSymbolsForNode(node as never, offset);
+      // a local taken from an object (`const { value } = …`, `({ value }) =>`): only the local is
+      // renamed (`{ value: renamed }`), not the property it was read from
+      const decl0 = sym.declarations[0];
+      const declNode = decl0 && ((await decl0.resolve(project)) as unknown as (TsNode & { propertyName?: unknown }) | undefined);
+      if (declNode?.kind === SyntaxKind.BindingElement && !declNode.propertyName && !renamingProperty) {
+        const own = [];
+        for (const e of entries) {
+          const def = (await e.definition.resolve(project)) as unknown as TsNode | undefined;
+          if (e.definition.path === decl0!.path && def && (def === declNode || def.parent === declNode || (def.pos === declNode.pos && def.end === declNode.end))) own.push(e);
+        }
+        if (own.length) entries = own;
+      }
+      const edits: RenameEdit[] = [];
+      const seen = new Set<string>();
+      for (const entry of entries) {
+        for (const h of entry.references) {
+          const ref = (await h.resolve(project)) as unknown as TsNode | undefined;
+          const refSf = ref && (await sourceFileOf(project, h.path));
+          if (!ref || !refSf || nameOf(ref) !== name) continue;
+          const rel = relative(root, h.path);
+          if (rel.startsWith("..") || isAbsolute(rel) || rel.split(sep).includes("node_modules")) continue;
+          const [start, end] = span(ref, refSf);
+          const key = `${h.path}:${start}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const loc = locate(root, h.path, start, end);
+          const shorthand = ref.parent?.kind === SyntaxKind.ShorthandPropertyAssignment || (ref.parent?.kind === SyntaxKind.BindingElement && !(ref.parent as TsNode & { propertyName?: unknown }).propertyName && ref.parent.parent?.kind === SyntaxKind.ObjectBindingPattern);
+          const insert = shorthand ? (renamingProperty ? `${newName}: ${name}` : `${name}: ${newName}`) : newName;
+          edits.push({ file: loc.file, line: loc.line, col: loc.col, endCol: loc.endCol, text: loc.text, insert });
+        }
+      }
+      edits.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.col - b.col);
+      if (!apply) return { name, edits };
+      // write: per file, from the end so earlier offsets hold; the file must still read as planned
+      const byFile = new Map<string, RenameEdit[]>();
+      for (const e of edits) byFile.set(e.file, [...(byFile.get(e.file) ?? []), e]);
+      for (const [rel, list] of byFile) {
+        const path = join(root, rel);
+        const text = readFileSync(path, "utf8");
+        const starts = lineStarts(text);
+        let out = text;
+        for (const e of [...list].sort((a, b) => b.line - a.line || b.col - a.col)) {
+          const at = starts[e.line - 1]! + e.col;
+          if (out.slice(at, at + (e.endCol - e.col)) !== name) throw new Error(`${rel} changed since it was read: open it again and retry`);
+          out = out.slice(0, at) + e.insert + out.slice(at + (e.endCol - e.col));
+        }
+        writeFileSync(`${path}.rae-rename`, out);
+        renameSync(`${path}.rae-rename`, path);
+      }
+      // the checker reads the files again on the next question
+      texts.clear();
+      if (s.snapshot) s.snapshot = await s.snapshot.update({ fileNotifications: { changed: [...byFile.keys()].map((f) => join(root, f)) } });
+      s.rev = undefined; // and everything again on the next question: the watcher's snapshot follows
+      return { name, edits, applied: { places: edits.length, files: byFile.size } };
+    } catch (e) {
+      return { edits: [], error: (e as Error).message };
+    }
+  });
+}
+
 /** One handler for `/api/code/*` in both servers: an operation at a position, a file's problems, or a search. */
-export async function codeRequest(op: string, q: URLSearchParams): Promise<{ status: number; body: unknown }> {
+export async function codeRequest(op: string, q: URLSearchParams, method = "GET"): Promise<{ status: number; body: unknown }> {
   const root = q.get("path");
+  if (op === "rename") {
+    // a preview is a GET; writing the files only a POST
+    const p = parseCodeNavQuery(q);
+    if ("error" in p) return { status: 400, body: p };
+    const apply = q.get("apply") === "1";
+    if (apply && method !== "POST") return { status: 405, body: { error: "POST to rename" } };
+    return { status: 200, body: await renameSymbol(resolve(p.root), p.file, p.line, p.col, q.get("to") ?? "", apply, p.rev) };
+  }
   if (op === "search") {
     if (!root) return { status: 400, body: { error: "path is required" } };
     const flag = (k: string) => q.get(k) === "1";
@@ -498,7 +714,7 @@ export async function codeRequest(op: string, q: URLSearchParams): Promise<{ sta
 }
 
 /** `/api/code/<op>`: the operations by name. */
-export const CODE_OPS = { definition: findDefinition, usages: findUsages, hover: hoverInfo, typeDefinition: findTypeDefinition } as const;
+export const CODE_OPS = { definition: findDefinition, usages: findUsages, hover: hoverInfo, typeDefinition: findTypeDefinition, implementation: findImplementations } as const;
 export type CodeOp = keyof typeof CODE_OPS;
 export const isCodeOp = (op: string): op is CodeOp => Object.hasOwn(CODE_OPS, op);
 
