@@ -1,6 +1,6 @@
 import { completionStatus } from "@codemirror/autocomplete";
 import { openSearchPanel } from "@codemirror/search";
-import type { EditorState, Text } from "@codemirror/state";
+import { type EditorState, type Text, Transaction } from "@codemirror/state";
 import type { Command, EditorView, KeyBinding, ViewUpdate } from "@codemirror/view";
 import { type CodeHover, fetchCompletions, fetchHover, fetchProblems } from "./api.ts";
 import {
@@ -15,6 +15,8 @@ import {
   goToDeclaration,
   goToImplementation,
   goToTypeDefinition,
+  type GroupSide,
+  groupAt,
   markBuffer,
   openPalette,
   peekDeclaration,
@@ -37,25 +39,43 @@ const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 export interface FileState {
   root: string;
   file: string;
+  /** The file's key (`keyOf`), the same in both groups. */
+  key: string;
+  side: GroupSide;
   state: EditorState;
+}
+/** The disk's text a file was read with, shared by both groups' states of it. */
+export interface FileBase {
   base: string;
   baseDoc: Text;
 }
 export const keyOf = (root: string, sha: string, file: string) => `${root}|${sha}|${file}`;
+/** A group's state of a file (split editor: the same file can be open in both, its text kept in step). */
+export const stateKey = (side: GroupSide, key: string) => `${side}|${key}`;
 
-// a tab closed (or another project): its state goes
-useCodeEditor.subscribe((s, prev) => {
-  if (s.tabs === prev.tabs && s.root === prev.root) return;
-  for (const [k, f] of files) if (f.root !== s.root || !s.tabs.includes(f.file)) files.delete(k);
-});
-
-/** The open files' states; the editor on screen (the one the keys outside it act on); its context menu. */
+/**
+ * The open files' states (by group); their disk texts; the editor of each group and which one is
+ * focused (the one ⌘S and ⌘F act on); the code's context menu.
+ */
 export const session: {
   files: Map<string, FileState>;
+  bases: Map<string, FileBase>;
+  /** Each group's editor: the state on screen (`stateKey`), its context menu. */
+  views: Map<EditorView, { side: GroupSide; skey?: string; menu: (at: { x: number; y: number }, pos: CodePos) => void }>;
   current?: { view: EditorView; key: string };
-  menu?: (at: { x: number; y: number }, pos: CodePos) => void;
-} = { files: new Map() };
+} = { files: new Map(), bases: new Map(), views: new Map() };
 const files = session.files;
+
+// a tab closed (or another project): its state goes; a text no group has open goes too
+useCodeEditor.subscribe((s, prev) => {
+  if (s.tabs === prev.tabs && s.other === prev.other && s.root === prev.root && s.side === prev.side) return;
+  for (const [k, f] of files) if (f.root !== s.root || !groupAt(s, f.side)?.tabs.includes(f.file)) files.delete(k);
+  const keys = new Set([...files.values()].map((f) => f.key));
+  for (const k of session.bases.keys()) if (!keys.has(k)) session.bases.delete(k);
+});
+
+/** A change mirrored from the other group's editor of the same file (not an edit of its own). */
+const FROM_TWIN = "rae.twin";
 
 /** A change that is the disk's text read again (not an edit: nothing unsaved). */
 export const FROM_DISK = "rae.disk";
@@ -81,14 +101,15 @@ const onName =
 export async function saveCurrent(): Promise<void> {
   const c = session.current;
   const f = c && files.get(c.key);
-  if (!c || !f) return;
+  const b = f && session.bases.get(f.key);
+  if (!c || !f || !b) return;
   const doc = c.view.state.doc;
   const { dirty, conflict } = useCodeEditor.getState();
   if (!dirty[f.file] && conflict !== f.file) return;
   const text = doc.toString();
-  if (!(await saveBuffer(f.file, text, f.base))) return;
-  f.base = text;
-  f.baseDoc = doc;
+  if (!(await saveBuffer(f.file, text, b.base))) return;
+  b.base = text;
+  b.baseDoc = doc;
   // typed on while saving: still unsaved
   const now = files.get(c.key)?.state.doc ?? doc;
   markBuffer(f.file, now.eq(doc) ? null : now.toString());
@@ -168,7 +189,7 @@ export const editorHooks: CodeHooks = {
     const r = await fetchProblems(st.snapshot.rootDir, file, st.snapshotName).catch(() => undefined);
     if (!r) return undefined;
     // (the text moved on meanwhile: the next run answers)
-    if (session.current && files.get(session.current.key)?.state.doc === doc) setProblems(file, r.problems);
+    if ([...files.values()].some((f) => f.file === file && f.state.doc === doc)) setProblems(file, r.problems);
     return r.problems;
   },
   keys: KEYS,
@@ -214,19 +235,29 @@ export const editorHooks: CodeHooks = {
       if (pos < sel.from || pos > sel.to) view.dispatch({ selection: { anchor: pos } });
       const at = nameAt(view.state, pos);
       const file = currentFile(view);
-      session.menu?.({ x: e.clientX, y: e.clientY }, at ? posOf(view, at) : { file, line: view.state.doc.lineAt(pos).number });
+      session.views.get(view)?.menu({ x: e.clientX, y: e.clientY }, at ? posOf(view, at) : { file, line: view.state.doc.lineAt(pos).number });
       return true;
     },
   },
   changed: (u: ViewUpdate) => {
-    const c = session.current;
-    if (!c || c.view !== u.view) return;
-    const f = files.get(c.key);
+    const skey = session.views.get(u.view)?.skey;
+    const f = skey ? files.get(skey) : undefined;
     if (!f) return;
     f.state = u.state;
-    if (u.docChanged && !u.transactions.some((tr) => tr.isUserEvent(FROM_DISK))) {
-      markBuffer(f.file, u.state.doc.eq(f.baseDoc) ? null : u.state.doc.toString());
+    const twin = u.transactions.some((tr) => tr.isUserEvent(FROM_TWIN));
+    if (u.docChanged && !twin) {
+      // the other group's editor of the same file: the same change (on screen, or its kept state)
+      const other = files.get(stateKey(f.side === "left" ? "right" : "left", f.key));
+      if (other && other.state.doc.length === u.startState.doc.length) {
+        const spec = { changes: u.changes, annotations: [Transaction.userEvent.of(FROM_TWIN), Transaction.addToHistory.of(false)] };
+        const view = [...session.views].find(([, v]) => v.skey === stateKey(other.side, other.key))?.[0];
+        if (view) view.dispatch(spec);
+        else other.state = other.state.update(spec).state;
+      }
+      const b = session.bases.get(f.key);
+      if (b && !u.transactions.some((tr) => tr.isUserEvent(FROM_DISK))) markBuffer(f.file, u.state.doc.eq(b.baseDoc) ? null : u.state.doc.toString());
     }
+    if (twin || session.current?.view !== u.view) return;
     if (u.selectionSet || u.docChanged) {
       const head = u.state.selection.main.head;
       const { line, col } = lineCol(u.state.doc, head);

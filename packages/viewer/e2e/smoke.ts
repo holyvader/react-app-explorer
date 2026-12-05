@@ -358,6 +358,12 @@ await page.keyboard.press("Control+g");
 await page.locator(".rae-codev__palette-input").fill("2");
 await page.keyboard.press("Enter");
 await page.waitForFunction(() => document.querySelector(".rae-codev .cm-activeLineGutter")?.textContent === "2", null, { timeout: 5000 }).catch(() => fail("⌃G should put the caret on the line"));
+// ⌘\: split editor — a second group with the file, closing it leaves one
+await page.locator(".rae-codev .cm-content").first().focus();
+await page.keyboard.press("ControlOrMeta+Backslash");
+await page.waitForFunction(() => document.querySelectorAll(".rae-codev__group-pane .cm-editor").length === 2, null, { timeout: 5000 }).catch(() => fail("⌘\\ should split the editor"));
+await page.locator(".rae-codev__group-pane").nth(1).getByRole("button", { name: "Close this group" }).click();
+if ((await page.locator(".rae-codev__group-pane").count()) !== 1) fail("closing a group should leave one");
 await pickView("Diagram");
 if ((await page.locator(".rae-view").count()) !== 0) fail("the diagram view should hide the other views");
 if (errors.length) fail(`console errors:\n${errors.join("\n")}`);

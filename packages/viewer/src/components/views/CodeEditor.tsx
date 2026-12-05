@@ -13,6 +13,7 @@ import {
   type CodePeek,
   type CodePos,
   elementAt,
+  type GroupSide,
   findUsages,
   goToDeclaration,
   goToImplementation,
@@ -24,7 +25,7 @@ import {
   startRename,
   useCodeEditor,
 } from "../../lib/codeEditor.ts";
-import { editorHooks, FROM_DISK, keyOf, minimalChange, session } from "../../lib/codeEditorSession.ts";
+import { editorHooks, FROM_DISK, keyOf, minimalChange, session, stateKey } from "../../lib/codeEditorSession.ts";
 import { codeExtensions, type DiffMark, offsetOf, setDiffMarks, setPeek } from "../../lib/codeMirror.ts";
 import { isComparison, sourceOf } from "../../lib/diff.ts";
 import { diffLines } from "../../lib/lineDiff.ts";
@@ -62,7 +63,7 @@ function useSource(snapshot: Snapshot, file: string | undefined, rev: string | u
  * CodeMirror view, each tab's state swapped in. Problems while typing, completions, hover, the IDE's
  * keys and ⌘-click on its names (lib/codeEditor.ts), ⌘S saves.
  */
-export function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: string; rev: string | undefined }) {
+export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snapshot; file: string; rev: string | undefined; side: GroupSide; focused: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView>(undefined);
   const loaded = useSource(snapshot, file, rev);
@@ -74,68 +75,83 @@ export function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: stri
   const marks = useDiffMarks(snapshot, file, loaded?.text);
   const editable = checkerAnswers(snapshot);
 
-  // one view for the whole Code view
+  // one view per editor group
   useEffect(() => {
     const view = new EditorView({ parent: host.current! });
     viewRef.current = view;
-    if (import.meta.env.DEV) (window as unknown as { __raeEditor?: EditorView }).__raeEditor = view;
-    session.menu = (at, pos) => setMenu({ at, pos });
+    session.views.set(view, { side, menu: (at, pos) => setMenu({ at, pos }) });
     return () => {
       if (session.current?.view === view) session.current = undefined;
-      session.menu = undefined;
+      session.views.delete(view);
       view.destroy();
     };
-  }, []);
+  }, [side]);
+  const skey = stateKey(side, key);
 
-  // the file's state on screen: kept from before (instant), else made when its text arrives
+  // the file's state on screen: kept from before (instant), else made when its text arrives (or
+  // from the other group's, when it has the file open: the same text, kept in step)
   useEffect(() => {
     const view = viewRef.current!;
-    let f = session.files.get(key);
+    const entry = session.views.get(view)!;
+    let f = session.files.get(skey);
     const text = loaded?.text;
-    if (!f && text !== undefined) {
+    const twin = session.files.get(stateKey(side === "left" ? "right" : "left", key));
+    if (!f && (text !== undefined || twin)) {
       const readOnly = !editable || !!loaded?.truncated;
-      const state = EditorState.create({ doc: text, extensions: codeExtensions(file, readOnly, editorHooks) });
-      f = { root: snapshot.rootDir, file, state, base: text, baseDoc: state.doc };
-      session.files.set(key, f);
+      const state = EditorState.create({ doc: twin?.state.doc ?? text, selection: twin?.state.selection, extensions: codeExtensions(file, readOnly, editorHooks) });
+      f = { root: snapshot.rootDir, file, key, side, state };
+      session.files.set(skey, f);
+      if (!session.bases.has(key)) session.bases.set(key, { base: text ?? state.doc.toString(), baseDoc: state.doc });
     }
     if (!f) {
       // reading it (or it can't be read): an empty page meanwhile
-      session.current = undefined;
+      entry.skey = undefined;
       if (view.state.doc.length || view.state.facet(EditorState.readOnly) === false) view.setState(EditorState.create({ doc: "", extensions: [EditorState.readOnly.of(true), EditorView.editable.of(false)] }));
       return;
     }
-    session.current = { view, key };
+    entry.skey = skey;
     if (view.state !== f.state) view.setState(f.state);
     // the disk's text changed (saved elsewhere, a rename, git): taken unless there are unsaved changes
-    if (text !== undefined && text !== f.base) {
-      const clean = f.state.doc.eq(f.baseDoc);
-      f.base = text;
+    // (the other group's editor follows: the change is mirrored)
+    const b = session.bases.get(key)!;
+    if (text !== undefined && text !== b.base) {
+      const clean = f.state.doc.eq(b.baseDoc);
+      b.base = text;
       if (clean) {
         view.dispatch({ changes: minimalChange(f.state.doc.toString(), text), annotations: [Transaction.userEvent.of(FROM_DISK), Transaction.addToHistory.of(false)] });
-        f.baseDoc = view.state.doc;
+        b.baseDoc = view.state.doc;
       }
     }
-  }, [key, loaded, editable, file, snapshot.rootDir]);
-  const shown = () => session.current?.key === key;
+  }, [skey, key, side, loaded, editable, file, snapshot.rootDir]);
+  const shown = () => !!viewRef.current && session.views.get(viewRef.current)?.skey === skey;
+
+  // the focused group's editor is the one ⌘S, ⌘F and the moves act on
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !focused || !shown()) return;
+    session.current = { view, key: skey };
+    if (import.meta.env.DEV) (window as unknown as { __raeEditor?: EditorView }).__raeEditor = view;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
+  }, [focused, skey, loaded]);
 
   // another snapshot (files changed elsewhere): problems asked again
   useEffect(() => {
     const view = viewRef.current;
     if (view && shown() && editable) forceLinting(view);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
-  }, [snapshot, loaded, key, editable]);
+  }, [snapshot, loaded, skey, editable]);
 
   // diff marks while comparing
   useEffect(() => {
     const view = viewRef.current;
     if (view && shown()) view.dispatch({ effects: setDiffMarks.of(marks ?? null) });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
-  }, [marks, loaded, key]);
+  }, [marks, loaded, skey]);
 
-  // a jump (or the tab shown again): the caret there, its line in view (in the middle when out of sight)
+  // a jump (or the tab shown again) in this group: the caret there, its line in view (in the middle when out of sight)
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || !shown()) return;
+    if (!view || !shown() || !focused) return;
     const caret = useCodeEditor.getState().caret[file];
     if (caret) {
       const pos = offsetOf(view.state.doc, caret.line, caret.col ?? 0);
@@ -149,19 +165,20 @@ export function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: stri
       });
     }
     // the keys act on the code: focus it (not the tree) — unless typing elsewhere
-    const focused = document.activeElement as HTMLElement | null;
-    if (!focused?.closest("input, textarea, [role=dialog]") || focused.closest(".cm-editor")) view.focus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
-  }, [reveal, loaded, key, file]);
+    const active = document.activeElement as HTMLElement | null;
+    if (!active?.closest("input, textarea, [role=dialog]") || active.closest(".cm-editor")) view.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on a jump, the tab shown or its text arriving
+  }, [reveal, loaded, skey, file]);
 
-  // peek declaration: a block under the line, filled by React
-  const peekDom = useMemo(() => (peek ? document.createElement("div") : undefined), [peek]);
+  // peek declaration: a block under the line, filled by React (in the focused group)
+  const peekHere = focused ? peek : undefined;
+  const peekDom = useMemo(() => (peekHere ? document.createElement("div") : undefined), [peekHere]);
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !shown()) return;
-    view.dispatch({ effects: setPeek.of(peek && peekDom ? { line: peek.line, dom: peekDom } : null) });
+    view.dispatch({ effects: setPeek.of(peekHere && peekDom ? { line: peekHere.line, dom: peekDom } : null) });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
-  }, [peek, peekDom, loaded, key]);
+  }, [peekHere, peekDom, loaded, skey]);
 
   const menuEntries = (pos: CodePos): MenuEntry[] => [
     { type: "item", value: "decl", label: "Go to declaration", icon: <IconRelations size={14} />, hint: `F12 · ${MOD}B`, disabled: !pos.name, onSelect: () => void goToDeclaration(pos, pos.name!) },
@@ -180,7 +197,7 @@ export function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: stri
     { type: "item", value: "copy", label: "Copy path with line", icon: <IconCopy size={14} />, onSelect: () => void navigator.clipboard?.writeText(`${file}:${pos.line}`) },
   ];
 
-  const note = !session.files.has(key)
+  const note = !session.files.has(skey) && !session.files.has(stateKey(side === "left" ? "right" : "left", key))
     ? !loaded
       ? <><Spinner size="xs" /> Reading {file}…</>
       : loaded.error
@@ -195,7 +212,7 @@ export function Editor({ snapshot, file, rev }: { snapshot: Snapshot; file: stri
       {note && <div className="rae-codev__note">{note}</div>}
       {loaded?.truncated && <div className="rae-codev__note">The file is longer than shown here (read only).</div>}
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu ? menuEntries(menu.pos) : []} />
-      {peek && peekDom && createPortal(<PeekBox peek={peek} snapshot={snapshot} rev={rev} />, peekDom)}
+      {peekHere && peekDom && createPortal(<PeekBox peek={peekHere} snapshot={snapshot} rev={rev} />, peekDom)}
     </div>
   );
 }

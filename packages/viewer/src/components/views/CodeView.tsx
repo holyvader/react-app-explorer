@@ -1,12 +1,14 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
-import { IconBack, IconClose, IconCopy, IconFolderTree, IconForward, IconOpen } from "@rae/design-system/icons";
+import { IconBack, IconClose, IconCopy, IconFolderTree, IconForward, IconOpen, IconSplit } from "@rae/design-system/icons";
 import type { Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
 import {
   applyRename,
   cancelRename,
   checkerAnswers,
   closeAllTabs,
+  closeGroup,
   closeOtherTabs,
   closeResults,
   closeTab,
@@ -14,6 +16,10 @@ import {
   type CodeResults,
   codeBack,
   codeForward,
+  focusGroup,
+  type GroupSide,
+  groupAt,
+  moveToOtherGroup,
   openCode,
   openPalette,
   openSearch,
@@ -22,6 +28,7 @@ import {
   runSearch,
   showProblems,
   showTab,
+  splitEditor,
   useCodeEditor,
 } from "../../lib/codeEditor.ts";
 import { changeOf, sourceOf } from "../../lib/diff.ts";
@@ -54,29 +61,12 @@ const typingElsewhere = (t: EventTarget | null) => {
  */
 export function CodeView() {
   const snapshot = useExplorer((s) => s.snapshot);
-  const rev = useExplorer((s) => s.snapshotName);
-  const tabs = useCodeEditor((s) => s.tabs);
   const active = useCodeEditor((s) => s.active);
+  const split = useCodeEditor((s) => !!s.other);
+  const side = useCodeEditor((s) => s.side);
   const results = useCodeEditor((s) => s.results);
-  const canBack = useCodeEditor((s) => s.past.length > 0);
-  const canForward = useCodeEditor((s) => s.future.length > 0);
-  const busy = useCodeEditor((s) => s.busy);
-  const dirty = useCodeEditor((s) => s.dirty);
-  const [tabMenu, setTabMenu] = useState<{ at: { x: number; y: number }; file: string }>();
 
-  // two tabs of the same name: their folder beside it
-  const labels = useMemo(() => {
-    const count = new Map<string, number>();
-    for (const t of tabs) count.set(baseName(t), (count.get(baseName(t)) ?? 0) + 1);
-    return new Map(tabs.map((t) => [t, count.get(baseName(t))! > 1 ? baseName(dirName(t)) : ""]));
-  }, [tabs]);
-  const fileIds = useMemo(() => {
-    const m = new Map<string, string>();
-    if (snapshot) for (const n of Object.values(snapshot.nodes)) if (n.kind === "module") m.set(n.filePath, n.id);
-    return m;
-  }, [snapshot]);
-
-  // the view's own keys (VS Code's): ⌘P a file, ⌃G a line, ⌘⇧O a symbol, ⌘⇧T the tab closed last
+  // the view's own keys (VS Code's): ⌘P a file, ⌃G a line, ⌘⇧O a symbol, ⌘⇧T the tab closed last, ⌘\ split
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || typingElsewhere(e.target) || useExplorer.getState().codeView) return;
@@ -90,6 +80,9 @@ export function CodeView() {
       else if (mod && e.shiftKey && !e.altKey && k === "f") openSearch(window.getSelection()?.toString().split("\n")[0] || caretName());
       else if (mod && !e.shiftKey && !e.altKey && k === "s") void saveCurrent();
       else if (mod && !e.shiftKey && !e.altKey && k === "f") findInCurrent();
+      else if (mod && !e.shiftKey && !e.altKey && e.key === "\\") splitEditor();
+      // ⌘1 / ⌘2: the first / second group
+      else if (mod && !e.shiftKey && !e.altKey && (e.key === "1" || e.key === "2") && useCodeEditor.getState().other) focusGroupKeys(e.key === "1" ? "left" : "right");
       else return;
       e.preventDefault();
     };
@@ -98,65 +91,14 @@ export function CodeView() {
   }, []);
 
   if (!snapshot) return null;
-  const source = sourceOf(snapshot);
-  const exact = checkerAnswers(snapshot);
   return (
     <div className="rae-view rae-codev">
-      <div className="rae-rtree__tabs">
-        <div className="rae-rtree__tablist" role="tablist" aria-label="Open files">
-          {tabs.map((file) => {
-            const id = fileIds.get(file);
-            const change = id ? changeOf(snapshot, id) : undefined;
-            return (
-              <div
-                key={file}
-                role="tab"
-                aria-selected={file === active}
-                className="rae-rtree__tab"
-                data-change={change}
-                onAuxClick={(e) => e.button === 1 && (e.preventDefault(), closeTab(file))}
-                onContextMenu={(e) => (e.preventDefault(), setTabMenu({ at: { x: e.clientX, y: e.clientY }, file }))}
-              >
-                <button type="button" className="rae-rtree__tab-open" title={`${file} — middle click closes`} onClick={() => showTab(file)}>
-                  <span className="rae-codev__tab-name">{baseName(file)}</span>
-                  {labels.get(file) && <span className="rae-codev__tab-dir">{labels.get(file)}</span>}
-                  {change && <span className="rae-codev__tab-change">{LETTER[change]}</span>}
-                </button>
-                <button
-                  type="button"
-                  className="rae-rtree__tab-close rae-codev__tab-close"
-                  data-dirty={dirty[file] || undefined}
-                  aria-label={dirty[file] ? `Close ${baseName(file)} (unsaved changes)` : `Close ${baseName(file)}`}
-                  title={dirty[file] ? `Unsaved changes: ${MOD}S saves` : "Close"}
-                  onClick={() => closeTab(file)}
-                >
-                  <span className="rae-codev__tab-x">✕</span>
-                  {dirty[file] && <span className="rae-codev__tab-dot">●</span>}
-                </button>
-              </div>
-            );
-          })}
-        </div>
-        <div className="rae-rtree__tools">
-          {busy && <Spinner size="xs" />}
-          <ActionIconButton label={`Back (${MOD}[)`} icon={<IconBack />} size="2xs" disabled={!canBack} onClick={codeBack} />
-          <ActionIconButton label={`Forward (${MOD}])`} icon={<IconForward />} size="2xs" disabled={!canForward} onClick={codeForward} />
-        </div>
-      </div>
       {active ? (
         <>
-          <div className="rae-codev__path">
-            <span className="rae-codev__crumbs">{active}</span>
-            <span className="rae-codev__source">{source.label}</span>
-            <ProblemsCount file={active} />
-            {dirty[active] && <span className="rae-codev__unsaved">unsaved · {MOD}S</span>}
-            <span className="rae-codev__hint">
-              {MOD}click or F12: declaration · ⇧F12: usages · {MOD}P file · {MOD}⇧O symbol{exact ? "" : " · read only, approximate (not the working tree)"}
-            </span>
-          </div>
           <div className="rae-codev__main">
-            <div className="rae-codev__scroll">
-              <Editor snapshot={snapshot} file={active} rev={rev} />
+            <div className="rae-codev__groups" data-split={split || undefined}>
+              <Group snapshot={snapshot} side="left" focused={side === "left"} split={split} />
+              {split && <Group snapshot={snapshot} side="right" focused={side === "right"} split={split} />}
             </div>
             <CodePalette file={active} />
             <RenameBox />
@@ -172,16 +114,115 @@ export function CodeView() {
           </p>
         </div>
       )}
-      <ContextMenu
-        at={tabMenu?.at ?? null}
-        onClose={() => setTabMenu(undefined)}
-        entries={
-          tabMenu
-            ? tabMenuEntries(snapshot, tabMenu.file, tabs)
-            : []
-        }
-      />
     </div>
+  );
+}
+
+/** ⌘1 / ⌘2: a group focused, its editor too. */
+function focusGroupKeys(side: GroupSide) {
+  focusGroup(side);
+  useCodeEditor.setState((s) => ({ reveal: s.reveal + 1 }));
+}
+
+/**
+ * An editor group: its tabs, the path of the file shown, the editor. Split (⌘\), there are two side
+ * by side; the focused one (a click or the focus in it) is where moves, pickers and ⌘S act.
+ */
+function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: GroupSide; focused: boolean; split: boolean }) {
+  const rev = useExplorer((s) => s.snapshotName);
+  const group = useCodeEditor(useShallow((s) => groupAt(s, side) ?? { tabs: [] as string[], active: undefined }));
+  const { tabs, active } = group;
+  const canBack = useCodeEditor((s) => s.past.length > 0);
+  const canForward = useCodeEditor((s) => s.future.length > 0);
+  const busy = useCodeEditor((s) => s.busy);
+  const dirty = useCodeEditor((s) => s.dirty);
+  const [tabMenu, setTabMenu] = useState<{ at: { x: number; y: number }; file: string }>();
+  // acting on a tab of the other group: it's focused first (every action works on the focused one)
+  const here = () => focusGroup(side);
+
+  // two tabs of the same name: their folder beside it
+  const labels = useMemo(() => {
+    const count = new Map<string, number>();
+    for (const t of tabs) count.set(baseName(t), (count.get(baseName(t)) ?? 0) + 1);
+    return new Map(tabs.map((t) => [t, count.get(baseName(t))! > 1 ? baseName(dirName(t)) : ""]));
+  }, [tabs]);
+  const fileIds = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const n of Object.values(snapshot.nodes)) if (n.kind === "module") m.set(n.filePath, n.id);
+    return m;
+  }, [snapshot]);
+
+  const source = sourceOf(snapshot);
+  const exact = checkerAnswers(snapshot);
+  return (
+    <section className="rae-codev__group-pane" data-focused={(split && focused) || undefined} aria-label={split ? `${side === "left" ? "Left" : "Right"} editor group` : undefined} onMouseDownCapture={here} onFocusCapture={here}>
+      <div className="rae-rtree__tabs">
+        <div className="rae-rtree__tablist" role="tablist" aria-label="Open files">
+          {tabs.map((file) => {
+            const id = fileIds.get(file);
+            const change = id ? changeOf(snapshot, id) : undefined;
+            return (
+              <div
+                key={file}
+                role="tab"
+                aria-selected={file === active}
+                className="rae-rtree__tab"
+                data-change={change}
+                onAuxClick={(e) => e.button === 1 && (e.preventDefault(), here(), closeTab(file))}
+                onContextMenu={(e) => (e.preventDefault(), here(), setTabMenu({ at: { x: e.clientX, y: e.clientY }, file }))}
+              >
+                <button type="button" className="rae-rtree__tab-open" title={`${file} — middle click closes`} onClick={() => (here(), showTab(file))}>
+                  <span className="rae-codev__tab-name">{baseName(file)}</span>
+                  {labels.get(file) && <span className="rae-codev__tab-dir">{labels.get(file)}</span>}
+                  {change && <span className="rae-codev__tab-change">{LETTER[change]}</span>}
+                </button>
+                <button
+                  type="button"
+                  className="rae-rtree__tab-close rae-codev__tab-close"
+                  data-dirty={dirty[file] || undefined}
+                  aria-label={dirty[file] ? `Close ${baseName(file)} (unsaved changes)` : `Close ${baseName(file)}`}
+                  title={dirty[file] ? `Unsaved changes: ${MOD}S saves` : "Close"}
+                  onClick={() => (here(), closeTab(file))}
+                >
+                  <span className="rae-codev__tab-x">✕</span>
+                  {dirty[file] && <span className="rae-codev__tab-dot">●</span>}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+        <div className="rae-rtree__tools">
+          {busy && focused && <Spinner size="xs" />}
+          {(!split || side === "right") && (
+            <>
+              <ActionIconButton label={`Back (${MOD}[)`} icon={<IconBack />} size="2xs" disabled={!canBack} onClick={codeBack} />
+              <ActionIconButton label={`Forward (${MOD}])`} icon={<IconForward />} size="2xs" disabled={!canForward} onClick={codeForward} />
+            </>
+          )}
+          {!split && <ActionIconButton label={`Split editor (${MOD}\\)`} icon={<IconSplit />} size="2xs" disabled={!active} onClick={() => splitEditor()} />}
+          {split && <ActionIconButton label="Close this group" icon={<IconClose />} size="2xs" onClick={() => (here(), closeGroup())} />}
+        </div>
+      </div>
+      {active && (
+        <>
+          <div className="rae-codev__path">
+            <span className="rae-codev__crumbs">{active}</span>
+            <span className="rae-codev__source">{source.label}</span>
+            <ProblemsCount file={active} />
+            {dirty[active] && <span className="rae-codev__unsaved">unsaved · {MOD}S</span>}
+            {!split && (
+              <span className="rae-codev__hint">
+                {MOD}click or F12: declaration · ⇧F12: usages · {MOD}P file · {MOD}⇧O symbol{exact ? "" : " · read only, approximate (not the working tree)"}
+              </span>
+            )}
+          </div>
+          <div className="rae-codev__scroll">
+            <Editor snapshot={snapshot} file={active} rev={rev} side={side} focused={focused} />
+          </div>
+        </>
+      )}
+      <ContextMenu at={tabMenu?.at ?? null} onClose={() => setTabMenu(undefined)} entries={tabMenu ? tabMenuEntries(snapshot, tabMenu.file, tabs, split) : []} />
+    </section>
   );
 }
 
@@ -192,7 +233,7 @@ function caretName(): string {
 }
 
 /** A tab's right-click menu: copy its path, find it in the tree, open it in your editor, close tabs. */
-function tabMenuEntries(snapshot: Snapshot, file: string, tabs: string[]): MenuEntry[] {
+function tabMenuEntries(snapshot: Snapshot, file: string, tabs: string[], split: boolean): MenuEntry[] {
   const st = useExplorer.getState();
   const abs = `${snapshot.rootDir.replace(/\/$/, "")}/${file}`;
   const fileNode = Object.values(snapshot.nodes).find((n) => n.kind === "module" && n.filePath === file);
@@ -204,6 +245,10 @@ function tabMenuEntries(snapshot: Snapshot, file: string, tabs: string[]): MenuE
     { type: "item", value: "right", label: "Close to the right", disabled: at === tabs.length - 1, onSelect: () => closeTabsToTheRight(file) },
     { type: "item", value: "all", label: "Close all", onSelect: closeAllTabs },
     { type: "item", value: "reopen", label: "Reopen closed tab", hint: `${MOD}⇧T`, disabled: !closed, onSelect: reopenClosedTab },
+    { type: "separator" },
+    { type: "item", value: "split", label: split ? "Open in the other group" : "Split right", icon: <IconSplit size={14} />, hint: split ? undefined : `${MOD}\\`, onSelect: () => splitEditor(file) },
+    { type: "item", value: "move", label: split ? "Move to the other group" : "Move into a new group", disabled: !split && tabs.length < 2, onSelect: () => moveToOtherGroup(file) },
+    ...(split ? [{ type: "item" as const, value: "close-group", label: "Close this group", onSelect: closeGroup }] : []),
     { type: "separator" },
     { type: "item", value: "copy-rel", label: "Copy relative path", icon: <IconCopy size={14} />, onSelect: () => void navigator.clipboard?.writeText(file) },
     { type: "item", value: "copy-abs", label: "Copy path", icon: <IconCopy size={14} />, onSelect: () => void navigator.clipboard?.writeText(abs) },
