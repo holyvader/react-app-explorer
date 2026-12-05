@@ -37,7 +37,7 @@ export interface ScanOutcome {
   ok: boolean;
 }
 
-export async function startScan(path: string, settings: ScanSettings, onStructure: (file: string) => void, opts: { quiet?: boolean } = {}): Promise<ScanOutcome> {
+export async function startScan(path: string, settings: ScanSettings, onStructure: (file: string) => void, opts: { quiet?: boolean; reason?: ScanState["reason"] } = {}): Promise<ScanOutcome> {
   clearTimeout(clearTimer);
   running?.abort();
   const controller = new AbortController();
@@ -48,7 +48,7 @@ export async function startScan(path: string, settings: ScanSettings, onStructur
   const quiet = !!opts.quiet;
   let file: string | undefined;
   let ok = false;
-  useExplorer.getState().setScan({ path, phase: "structure", stage: "discover", withTypes: settings.types, startedAt: Date.now(), quiet });
+  useExplorer.getState().setScan({ path, phase: "structure", stage: "discover", withTypes: settings.types, startedAt: Date.now(), quiet, reason: opts.reason });
   try {
     await runScan(
       path,

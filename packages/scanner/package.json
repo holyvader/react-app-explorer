@@ -26,6 +26,7 @@
     "./revert": "./src/revert.ts",
     "./agent-history": "./src/agentHistory.ts",
     "./snapshot-index": "./src/snapshotIndex.ts",
-    "./watch": "./src/watch.ts"
+    "./watch": "./src/watch.ts",
+    "./version": "./src/version.ts"
   }
 }

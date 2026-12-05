@@ -20,6 +20,7 @@ import { followProject } from "@rae/scanner/watch";
 import { isBranchName } from "@rae/scanner/git";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent, type AgentEvent } from "@rae/scanner/agent";
 import { refreshSnapshot } from "@rae/scanner/refresh";
+import { SCAN_VERSION } from "@rae/scanner/version";
 import { discardChanges, getBaseline } from "@rae/scanner/session-diff";
 import { projectChanges, revertProject } from "@rae/scanner/revert";
 import { parseHistory, readHistory, writeHistory } from "@rae/scanner/agent-history";
@@ -187,7 +188,7 @@ async function api(req: Request, url: URL): Promise<Response> {
     log(`deleted ${removed.length} snapshot(s): ${removed.join(", ")}`);
     return json({ removed });
   }
-  if (path === "/api/snapshots" || path === "/api/snapshots/") return json({ dir: snapshotsDir, snapshots: listIndex(), logFile, desktop: true });
+  if (path === "/api/snapshots" || path === "/api/snapshots/") return json({ dir: snapshotsDir, snapshots: listIndex(), scanVersion: SCAN_VERSION, logFile, desktop: true });
 
   // The viewer's settings and diagrams (its localStorage). The app's server listens on a new port each
   // launch, a new origin for the web view, so its own localStorage would start empty every time.

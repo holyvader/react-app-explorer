@@ -7,6 +7,8 @@ export interface SnapshotList {
   logFile?: string;
   /** Set by the desktop app's server. */
   desktop?: boolean;
+  /** How the server's scanner builds snapshots now (scanner/src/version.ts); absent from older servers. */
+  scanVersion?: string;
   snapshots: (Pick<SnapshotIndexEntry, "file" | "createdAt"> & Partial<SnapshotIndexEntry>)[];
 }
 
@@ -15,14 +17,28 @@ export let serverLogFile: string | undefined;
 /** Whether the viewer runs in the desktop app (its server says so with the snapshot list). */
 export let serverIsDesktop = false;
 
+/** How the server builds snapshots now (`scanVersion`), once the snapshot list said. */
+export let serverScanVersion: string | undefined;
+/** The snapshot list as last fetched (newer than the app's copy while that is being set). */
+export let lastSnapshotList: SnapshotList | undefined;
+
 export async function fetchSnapshotList(): Promise<SnapshotList> {
   const res = await fetch("/api/snapshots/");
   if (!res.ok) throw new Error(`Failed to list snapshots (${res.status})`);
   const list = (await res.json()) as SnapshotList;
   serverLogFile = list.logFile;
   serverIsDesktop = list.desktop === true;
+  serverScanVersion = list.scanVersion;
+  lastSnapshotList = list;
   return list;
 }
+
+/**
+ * Whether a snapshot (or its list entry) was built another way than the server builds them now: by
+ * an older version of the app, or before snapshots recorded how (no `scanVersion`). Such a project
+ * is read again when opened. Never with a server that doesn't say (nothing to compare with).
+ */
+export const isOutdated = (s: { scanVersion?: string } | undefined, current = serverScanVersion): boolean => !!s && !!current && s.scanVersion !== current;
 
 /** Upgrades older snapshots in place (schema v1 named invokes edges `calls` / `callsAction`); a diff's removed nodes become ghosts. */
 export function normalizeSnapshot(s: Snapshot): Snapshot {

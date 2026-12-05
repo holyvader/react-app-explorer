@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Snapshot } from "@rae/schema";
 import { refreshSnapshot } from "../src/refresh.ts";
 import { scan, writeSnapshot } from "../src/scan.ts";
+import { SCAN_VERSION } from "../src/version.ts";
 
 let root: string;
 let proj: string;
@@ -20,6 +21,19 @@ beforeAll(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const read = (file: string) => JSON.parse(readFileSync(join(out, file), "utf8")) as Snapshot;
+
+describe("scanVersion", () => {
+  test("snapshots and their index entries record how they were built", async () => {
+    const s = await scan(proj, { types: false, cache: false });
+    expect(s.scanVersion).toBe(SCAN_VERSION);
+    expect(SCAN_VERSION).toMatch(/^\d+\.\d+\.\d+$/);
+    const file = writeSnapshot({ ...s, createdAt: "1999-01-01T00:00:00.000Z" }, out).split("/").at(-1)!;
+    expect(read(file).scanVersion).toBe(SCAN_VERSION);
+    const index = JSON.parse(readFileSync(join(out, "index.json"), "utf8")) as { file: string; scanVersion?: string }[];
+    expect(index.find((e) => e.file === file)?.scanVersion).toBe(SCAN_VERSION);
+    rmSync(join(out, file));
+  });
+});
 
 describe("refreshSnapshot", () => {
   test("reads the project again into the same file and index entry", async () => {

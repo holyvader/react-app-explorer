@@ -13,6 +13,7 @@ import { projectChanges, revertProject } from "../scanner/src/revert.ts";
 import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
 import { followProject } from "../scanner/src/watch.ts";
+import { SCAN_VERSION } from "../scanner/src/version.ts";
 
 const SOURCE_FILE = /\.(tsx?|jsx?|mjs|cjs|mts|cts)$/;
 const SKIP_DIRS = new Set(["node_modules", ".git", ".next", "dist", "build", "out", "coverage", ".turbo", ".explorer"]);
@@ -467,7 +468,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
         }
         res.setHeader("Content-Type", "application/json");
         if (url === "/" || url === "") {
-          res.end(JSON.stringify({ dir, snapshots: listIndex() }));
+          res.end(JSON.stringify({ dir, snapshots: listIndex(), scanVersion: SCAN_VERSION }));
           return;
         }
         let file: string;
