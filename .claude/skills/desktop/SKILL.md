@@ -91,7 +91,7 @@ description: Build, run or change the desktop app (Electron, packages/desktop) a
 - The Claude panel's conversations are kept per project (`scanner/src/agentHistory.ts`, GET / PUT
   /api/agent/history): one JSON file per project (sha1 of its real path) in `agent-history/` next to the
   snapshots folder (dev: `.explorer/agent-history/`), at most 50 past ones and 16 MB, written atomically.
-- **Code view navigation** (`/api/code/definition`, `/api/code/usages`, `scanner/src/codeNav.ts`): a long-lived tsgo `API` per project folder (through `tsgoPath()`, so the packaged binary + its lib files), closed after 10 min idle and on SIGTERM (`closeCodeNav`). Same route in the Vite plugin.
+- **Code view navigation** (`/api/code/<op>`, `scanner/src/codeNav.ts`; `buffer` and `save` are POSTs with a JSON body, which both servers parse and pass to `codeRequest`): a long-lived tsgo `API` per project folder (through `tsgoPath()`, so the packaged binary + its lib files), closed after 10 min idle and on SIGTERM (`closeCodeNav`). Same route in the Vite plugin.
 - Revert all changes (branch chip → "Revert all changes…", `scanner/src/revert.ts`): GET /api/git/changes lists
   every uncommitted change in the project folder (untracked too, `.explorer/` out); POST /api/git/revert saves a
   backup commit (`worktreeCommit`, no ref) then `git reset` / `checkout` / `clean -fd` scoped to the folder

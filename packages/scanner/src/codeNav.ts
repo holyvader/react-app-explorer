@@ -44,6 +44,14 @@ interface Session {
   rev?: string;
   timer?: ReturnType<typeof setTimeout>;
   queue: Promise<unknown>;
+  /** Unsaved buffers (absolute path → text), as the Code view's editor has them. */
+  buffers: Map<string, string>;
+  /** Every path ever given a buffer: the checker keeps a layer over them, so it's always given all
+   *  of them (a buffer, else the file as on disk now) — a layer, once set, would hide later edits. */
+  layered: Set<string>;
+  /** Bumped by each buffer change; the checker's snapshot has `applied`. */
+  version: number;
+  applied: number;
 }
 
 const sessions = new Map<string, Session>();
@@ -52,7 +60,7 @@ function sessionFor(root: string): Session {
   let s = sessions.get(root);
   if (!s) {
     const exe = tsgoPath();
-    s = { api: new API({ cwd: root, ...(exe ? { tsserverPath: exe } : {}) }), queue: Promise.resolve() };
+    s = { api: new API({ cwd: root, ...(exe ? { tsserverPath: exe } : {}) }), queue: Promise.resolve(), buffers: new Map(), layered: new Set(), version: 0, applied: 0 };
     sessions.set(root, s);
   }
   clearTimeout(s.timer);
@@ -81,10 +89,12 @@ function lineStarts(text: string): number[] {
 }
 
 const texts = new Map<string, { text: string; starts: number[] }>();
+/** Unsaved buffers of every project, by absolute path: positions are in their text. */
+const allBuffers = new Map<string, string>();
 function fileText(path: string): { text: string; starts: number[] } {
   const known = texts.get(path);
   if (known) return known;
-  const text = readFileSync(path, "utf8");
+  const text = allBuffers.get(path) ?? readFileSync(path, "utf8");
   const t = { text, starts: lineStarts(text) };
   texts.set(path, t);
   return t;
@@ -156,11 +166,30 @@ const IMPORT_KINDS = new Set<number>([SyntaxKind.ImportSpecifier, SyntaxKind.Imp
 async function prepare(root: string, file: string, line: number, col: number, rev: string | undefined) {
   const s = sessionFor(root);
   const path = isAbsolute(file) ? file : join(root, file);
+  const layer = () => {
+    const files: Record<string, string> = {};
+    for (const p of s.layered) {
+      const t = s.buffers.get(p);
+      if (t !== undefined) files[p] = t;
+      else
+        try {
+          files[p] = readFileSync(p, "utf8");
+        } catch {
+          // deleted: left to the disk
+        }
+    }
+    return Object.keys(files).length ? { fileSystem: { kind: "layer" as const, files } } : {};
+  };
   if (!s.snapshot || s.rev !== rev) {
     // files changed (another snapshot): read them again
     texts.clear();
-    s.snapshot = s.snapshot ? await s.snapshot.update({ openFiles: [path], fileNotifications: { invalidateAll: true } }) : await s.api.createSnapshot({ openFiles: [path] });
+    s.snapshot = s.snapshot ? await s.snapshot.update({ openFiles: [path], fileNotifications: { invalidateAll: true }, ...layer() }) : await s.api.createSnapshot({ openFiles: [path], ...layer() });
     s.rev = rev;
+    s.applied = s.version;
+  } else if (s.applied !== s.version) {
+    // a buffer changed: the checker reads the layer again
+    s.snapshot = await s.snapshot.update({ openFiles: [path], fileNotifications: { changed: [...s.layered] }, ...layer() });
+    s.applied = s.version;
   } else if (!(await s.snapshot.getDefaultProjectForFile(path))) {
     s.snapshot = await s.snapshot.update({ openFiles: [path] });
   }
@@ -172,6 +201,94 @@ async function prepare(root: string, file: string, line: number, col: number, re
   const offset = Math.min((starts[line - 1] ?? text.length) + col, text.length);
   const node = nodeAt(sf, offset);
   return { s, project, sf, node, offset, path };
+}
+
+/**
+ * The editor's unsaved text of a file (`null`: saved or closed, the disk's again). Every question
+ * after it is answered on that text: problems while typing, completions, navigation.
+ */
+export function setBuffer(root: string, file: string, text: string | null) {
+  const s = sessionFor(root);
+  const path = isAbsolute(file) ? file : join(root, file);
+  if (text === null) {
+    if (!s.buffers.delete(path)) return;
+    allBuffers.delete(path);
+  } else {
+    if (s.buffers.get(path) === text) return;
+    s.buffers.set(path, text);
+    allBuffers.set(path, text);
+    s.layered.add(path);
+  }
+  texts.delete(path);
+  s.version++;
+}
+
+/**
+ * Saves the editor's text to disk (atomically), unless the file changed there since the editor read
+ * it (`expected`: a hash of the text it was loaded with) — the editor then says so instead.
+ */
+export function saveFile(root: string, file: string, text: string, expected?: string): { saved: boolean; conflict?: boolean; error?: string } {
+  const path = join(resolve(root), file);
+  try {
+    if (expected !== undefined) {
+      let now = "";
+      try {
+        now = readFileSync(path, "utf8");
+      } catch {
+        // a new file
+      }
+      if (textHash(now) !== expected) return { saved: false, conflict: true };
+    }
+    writeFileSync(`${path}.rae-save`, text);
+    renameSync(`${path}.rae-save`, path);
+    setBuffer(root, file, null);
+    return { saved: true };
+  } catch (e) {
+    return { saved: false, error: (e as Error).message };
+  }
+}
+
+/** The hash the editor and the server compare (FNV-1a over UTF-16 units, hex): equal texts, equal hashes. */
+export function textHash(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return `${text.length.toString(16)}-${h.toString(16)}`;
+}
+
+export interface CodeCompletion {
+  label: string;
+  kind?: string;
+  detail?: string;
+  sort?: string;
+  insert?: string;
+}
+
+const COMPLETION_KINDS: Record<number, string> = { 2: "method", 3: "function", 4: "function", 5: "property", 6: "variable", 7: "class", 8: "interface", 9: "namespace", 10: "property", 13: "enum", 14: "keyword", 20: "enum", 21: "constant", 22: "type", 25: "type" };
+const COMPLETIONS_MAX = 600;
+
+/** Completions at a position (the unsaved text's): TypeScript's entries, best first. */
+export function completionsAt(root: string, file: string, line: number, col: number, rev?: string): Promise<{ items: CodeCompletion[]; error?: string }> {
+  return serial(root, async () => {
+    try {
+      const { project, path, offset } = await prepare(root, file, line, col, rev);
+      const info = await project.languageService.getCompletionsAtPosition(path, offset);
+      const entries = [...(info?.entries ?? [])].sort((a, b) => (a.sortText ?? "").localeCompare(b.sortText ?? "") || a.name.localeCompare(b.name)).slice(0, COMPLETIONS_MAX);
+      return {
+        items: entries.map((e) => ({
+          label: e.name,
+          ...(e.kind !== undefined && COMPLETION_KINDS[e.kind as number] ? { kind: COMPLETION_KINDS[e.kind as number] } : {}),
+          ...(e.detail ? { detail: e.detail } : e.labelDetails?.description ? { detail: e.labelDetails.description } : {}),
+          ...(e.sortText ? { sort: e.sortText } : {}),
+          ...(e.insertText && e.insertText !== e.name ? { insert: e.insertText } : {}),
+        })),
+      };
+    } catch (e) {
+      return { items: [], error: (e as Error).message };
+    }
+  });
 }
 
 /** One request at a time per project: the checker's snapshot is shared. */
@@ -686,8 +803,22 @@ export function renameSymbol(root: string, file: string, line: number, col: numb
 }
 
 /** One handler for `/api/code/*` in both servers: an operation at a position, a file's problems, or a search. */
-export async function codeRequest(op: string, q: URLSearchParams, method = "GET"): Promise<{ status: number; body: unknown }> {
+export async function codeRequest(op: string, q: URLSearchParams, method = "GET", body?: unknown): Promise<{ status: number; body: unknown }> {
   const root = q.get("path");
+  if (op === "buffer" || op === "save") {
+    // the editor's text: a JSON body, POST only
+    if (method !== "POST") return { status: 405, body: { error: "POST only" } };
+    const b = (body ?? {}) as { path?: unknown; file?: unknown; text?: unknown; expected?: unknown };
+    if (typeof b.path !== "string" || typeof b.file !== "string" || !b.file || b.file.split(/[\\/]/).includes("..") || isAbsolute(b.file)) return { status: 400, body: { error: "path and a file inside it are required" } };
+    if (b.text !== null && typeof b.text !== "string") return { status: 400, body: { error: "text must be a string (or null for a buffer)" } };
+    if (op === "buffer") {
+      setBuffer(resolve(b.path), b.file, b.text as string | null);
+      return { status: 200, body: { ok: true } };
+    }
+    if (typeof b.text !== "string") return { status: 400, body: { error: "text is required" } };
+    const r = saveFile(b.path, b.file, b.text, typeof b.expected === "string" ? b.expected : undefined);
+    return { status: r.conflict ? 409 : r.error ? 500 : 200, body: r };
+  }
   if (op === "rename") {
     // a preview is a GET; writing the files only a POST
     const p = parseCodeNavQuery(q);
@@ -702,6 +833,7 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
     return { status: 200, body: await searchFiles(root, q.get("q") ?? "", { regex: flag("regex"), caseSensitive: flag("case"), word: flag("word"), include: q.get("include") || undefined }) };
   }
   if (op === "problems") {
+    // (answered on the buffer when there is one: problems while typing)
     const file = q.get("file");
     if (!root || !file) return { status: 400, body: { error: "path and file are required" } };
     if (file.split(/[\\/]/).includes("..")) return { status: 400, body: { error: "file must be inside the project" } };
@@ -714,7 +846,7 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
 }
 
 /** `/api/code/<op>`: the operations by name. */
-export const CODE_OPS = { definition: findDefinition, usages: findUsages, hover: hoverInfo, typeDefinition: findTypeDefinition, implementation: findImplementations } as const;
+export const CODE_OPS = { definition: findDefinition, usages: findUsages, hover: hoverInfo, typeDefinition: findTypeDefinition, implementation: findImplementations, completions: completionsAt } as const;
 export type CodeOp = keyof typeof CODE_OPS;
 export const isCodeOp = (op: string): op is CodeOp => Object.hasOwn(CODE_OPS, op);
 

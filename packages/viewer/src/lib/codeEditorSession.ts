@@ -1,0 +1,248 @@
+import { completionStatus } from "@codemirror/autocomplete";
+import { openSearchPanel } from "@codemirror/search";
+import type { EditorState, Text } from "@codemirror/state";
+import type { Command, EditorView, KeyBinding, ViewUpdate } from "@codemirror/view";
+import { type CodeHover, fetchCompletions, fetchHover, fetchProblems } from "./api.ts";
+import {
+  checkerAnswers,
+  closePeek,
+  closeResults,
+  codeBack,
+  codeForward,
+  type CodePos,
+  findUsages,
+  flushBuffers,
+  goToDeclaration,
+  goToImplementation,
+  goToTypeDefinition,
+  markBuffer,
+  openPalette,
+  peekDeclaration,
+  saveBuffer,
+  setCaret,
+  setProblems,
+  startRename,
+  useCodeEditor,
+} from "./codeEditor.ts";
+import { type CodeHooks, fileFacet, lineCol, linkField, nameAt, setLink, toCompletions } from "./codeMirror.ts";
+import { useExplorer } from "../store.ts";
+
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+
+/*
+ * Each open file's editor state (its text, undo history, folds, selection), kept while its tab is
+ * open: switching tabs is instant and keeps unsaved changes. `base`: the disk's text it was read
+ * with — unsaved while the text differs from it; ⌘S checks the disk still has it.
+ */
+export interface FileState {
+  root: string;
+  file: string;
+  state: EditorState;
+  base: string;
+  baseDoc: Text;
+}
+export const keyOf = (root: string, sha: string, file: string) => `${root}|${sha}|${file}`;
+
+// a tab closed (or another project): its state goes
+useCodeEditor.subscribe((s, prev) => {
+  if (s.tabs === prev.tabs && s.root === prev.root) return;
+  for (const [k, f] of files) if (f.root !== s.root || !s.tabs.includes(f.file)) files.delete(k);
+});
+
+/** The open files' states; the editor on screen (the one the keys outside it act on); its context menu. */
+export const session: {
+  files: Map<string, FileState>;
+  current?: { view: EditorView; key: string };
+  menu?: (at: { x: number; y: number }, pos: CodePos) => void;
+} = { files: new Map() };
+const files = session.files;
+
+/** A change that is the disk's text read again (not an edit: nothing unsaved). */
+export const FROM_DISK = "rae.disk";
+
+/** The name at the caret, as the store's moves take it. */
+function posOf(view: EditorView, at: { from: number; to: number; name: string }): CodePos {
+  const file = currentFile(view);
+  const { line, col } = lineCol(view.state.doc, at.from);
+  return { file, line, col, endCol: col + at.name.length, name: at.name };
+}
+const currentFile = (view: EditorView) => view.state.facet(fileFacet);
+
+/** A key's move on the name at the caret (nothing there: the key is still taken). */
+const onName =
+  (run: (pos: CodePos, name: string) => unknown): Command =>
+  (view) => {
+    const at = nameAt(view.state, view.state.selection.main.head);
+    if (at) void run(posOf(view, at), at.name);
+    return true;
+  };
+
+/** ⌘S: the file's text written (the disk changed since → said, and ⌘S again overwrites). */
+export async function saveCurrent(): Promise<void> {
+  const c = session.current;
+  const f = c && files.get(c.key);
+  if (!c || !f) return;
+  const doc = c.view.state.doc;
+  const { dirty, conflict } = useCodeEditor.getState();
+  if (!dirty[f.file] && conflict !== f.file) return;
+  const text = doc.toString();
+  if (!(await saveBuffer(f.file, text, f.base))) return;
+  f.base = text;
+  f.baseDoc = doc;
+  // typed on while saving: still unsaved
+  const now = files.get(c.key)?.state.doc ?? doc;
+  markBuffer(f.file, now.eq(doc) ? null : now.toString());
+}
+
+/** ⌘F from outside the editor: its search, in the file shown. */
+export function findInCurrent() {
+  if (!session.current) return;
+  session.current.view.focus();
+  openSearchPanel(session.current.view);
+}
+
+const KEYS: KeyBinding[] = [
+  { key: "F12", run: onName(goToDeclaration) },
+  { key: "Mod-b", run: onName(goToDeclaration) },
+  { key: "Shift-F12", run: onName(findUsages) },
+  { key: "Alt-F7", run: onName(findUsages) },
+  { key: "Mod-Shift-b", run: onName(goToTypeDefinition) },
+  { key: "Alt-F12", run: onName(peekDeclaration) },
+  { key: "Mod-F12", run: onName(goToImplementation) },
+  { key: "Mod-Alt-b", run: onName(goToImplementation) },
+  { key: "F2", run: onName(startRename) },
+  { key: "Shift-F6", run: onName(startRename) },
+  { key: "Mod-s", run: () => (void saveCurrent(), true) },
+  { key: "Ctrl-g", run: () => (openPalette("line"), true) },
+  // the app's Back / Forward (not indent: Tab and ⇧Tab do that)
+  { key: "Mod-[", run: () => (codeBack(), true) },
+  { key: "Mod-]", run: () => (codeForward(), true) },
+  {
+    key: "Escape",
+    run: (view) => {
+      if (completionStatus(view.state)) return false;
+      const s = useCodeEditor.getState();
+      if (s.peek) closePeek();
+      else if (s.results) closeResults();
+      else return false;
+      return true;
+    },
+  },
+];
+
+const hoverCache = new Map<string, CodeHover>();
+const mod = (e: MouseEvent | KeyboardEvent) => (isMac ? e.metaKey : e.ctrlKey);
+
+export const editorHooks: CodeHooks = {
+  checker: () => {
+    const s = useExplorer.getState().snapshot;
+    return !!s && checkerAnswers(s);
+  },
+  hover: async (file, line, col) => {
+    const st = useExplorer.getState();
+    const root = st.snapshot?.rootDir;
+    if (!root) return undefined;
+    const dirty = !!useCodeEditor.getState().dirty[file];
+    const key = `${root}|${st.snapshotName}|${file}:${line}:${col}`;
+    const known = dirty ? undefined : hoverCache.get(key);
+    if (known) return known;
+    await flushBuffers();
+    const info = await fetchHover(root, file, line, col, st.snapshotName).catch(() => undefined);
+    if (info && !dirty) {
+      if (hoverCache.size > 500) hoverCache.clear();
+      hoverCache.set(key, info);
+    }
+    return info;
+  },
+  completions: async (file, line, col, signal) => {
+    const st = useExplorer.getState();
+    if (!st.snapshot) return [];
+    await flushBuffers();
+    const r = await fetchCompletions(st.snapshot.rootDir, file, line, col, st.snapshotName, signal);
+    return toCompletions(r.items ?? []);
+  },
+  problems: async (file, doc) => {
+    const st = useExplorer.getState();
+    if (!st.snapshot) return undefined;
+    await flushBuffers();
+    const r = await fetchProblems(st.snapshot.rootDir, file, st.snapshotName).catch(() => undefined);
+    if (!r) return undefined;
+    // (the text moved on meanwhile: the next run answers)
+    if (session.current && files.get(session.current.key)?.state.doc === doc) setProblems(file, r.problems);
+    return r.problems;
+  },
+  keys: KEYS,
+  dom: {
+    mousedown(e, view) {
+      if (!mod(e) || e.button !== 0) return false;
+      const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+      const at = pos === null ? undefined : nameAt(view.state, pos);
+      if (!at) return false;
+      e.preventDefault();
+      view.dispatch({ selection: { anchor: at.from }, effects: setLink.of(null) });
+      void goToDeclaration(posOf(view, at), at.name);
+      return true;
+    },
+    mousemove(e, view) {
+      const linked = view.state.field(linkField).size > 0;
+      if (!mod(e)) {
+        if (linked) view.dispatch({ effects: setLink.of(null) });
+        return false;
+      }
+      const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+      const at = pos === null ? undefined : nameAt(view.state, pos);
+      let same = false;
+      view.state.field(linkField).between(0, view.state.doc.length, (from, to) => {
+        same = !!at && from === at.from && to === at.to;
+      });
+      if (!same && (at || linked)) view.dispatch({ effects: setLink.of(at ? { from: at.from, to: at.to } : null) });
+      return false;
+    },
+    mouseleave(_e, view) {
+      if (view.state.field(linkField).size) view.dispatch({ effects: setLink.of(null) });
+      return false;
+    },
+    keyup(e, view) {
+      if (!mod(e) && view.state.field(linkField).size) view.dispatch({ effects: setLink.of(null) });
+      return false;
+    },
+    contextmenu(e, view) {
+      const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+      if (pos === null) return false;
+      e.preventDefault();
+      const sel = view.state.selection.main;
+      if (pos < sel.from || pos > sel.to) view.dispatch({ selection: { anchor: pos } });
+      const at = nameAt(view.state, pos);
+      const file = currentFile(view);
+      session.menu?.({ x: e.clientX, y: e.clientY }, at ? posOf(view, at) : { file, line: view.state.doc.lineAt(pos).number });
+      return true;
+    },
+  },
+  changed: (u: ViewUpdate) => {
+    const c = session.current;
+    if (!c || c.view !== u.view) return;
+    const f = files.get(c.key);
+    if (!f) return;
+    f.state = u.state;
+    if (u.docChanged && !u.transactions.some((tr) => tr.isUserEvent(FROM_DISK))) {
+      markBuffer(f.file, u.state.doc.eq(f.baseDoc) ? null : u.state.doc.toString());
+    }
+    if (u.selectionSet || u.docChanged) {
+      const head = u.state.selection.main.head;
+      const { line, col } = lineCol(u.state.doc, head);
+      const at = nameAt(u.state, head);
+      setCaret(at ? { file: f.file, line, col: lineCol(u.state.doc, at.from).col, endCol: lineCol(u.state.doc, at.to).col, name: at.name } : { file: f.file, line, col });
+    }
+  },
+};
+
+/** The smallest change from one text to another (the caret and folds stay where they were). */
+export function minimalChange(from: string, to: string) {
+  let start = 0;
+  const max = Math.min(from.length, to.length);
+  while (start < max && from.charCodeAt(start) === to.charCodeAt(start)) start++;
+  let end = 0;
+  while (end < max - start && from.charCodeAt(from.length - 1 - end) === to.charCodeAt(to.length - 1 - end)) end++;
+  return { from: start, to: from.length - end, insert: to.slice(start, to.length - end) };
+}
+

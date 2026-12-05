@@ -220,7 +220,8 @@ async function api(req: Request, url: URL): Promise<Response> {
 
   // the Code view's go to declaration / find usages (TypeScript's checker, scanner/src/codeNav.ts)
   if (path.startsWith("/api/code/")) {
-    const r = await codeRequest(path.slice("/api/code/".length), url.searchParams, req.method);
+    const body = req.method === "POST" ? await req.json().catch(() => undefined) : undefined;
+    const r = await codeRequest(path.slice("/api/code/".length), url.searchParams, req.method, body);
     return json(r.body, r.status);
   }
 

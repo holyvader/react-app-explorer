@@ -2,11 +2,12 @@ import type { GraphNode, NodeId, Snapshot } from "@rae/schema";
 import { create } from "zustand";
 import type { GraphIndex } from "../graph/relations.ts";
 import { useExplorer } from "../store.ts";
-import { type CodeLocation, type CodeProblem, fetchCodeNav, fetchRename, type RenamePlan, type SearchOptions, searchInFiles } from "./api.ts";
+import { type CodeLocation, type CodeProblem, fetchCodeNav as askCodeNav, fetchRename, type RenamePlan, saveCode, type SearchOptions, searchInFiles, sendBuffer } from "./api.ts";
 import { codeLinks } from "./codeLinks.ts";
 import { isComparison, sourceOf } from "./diff.ts";
 import { hasCode } from "./nodeDiff.ts";
 import { readSetting, writeSetting } from "./settings.ts";
+import { textHash } from "./textHash.ts";
 
 /*
  * The Code view (View menu → Code): the project's files in editor tabs, with an IDE's moves —
@@ -73,12 +74,95 @@ interface CodeEditorState {
   rename?: { pos: CodePos; name: string; to: string; plan?: RenamePlan; busy?: boolean };
   /** Bumped after files were written here: the code shown is read again. */
   written: number;
+  /** Files with unsaved changes (● on their tab). */
+  dirty: Record<string, true>;
+  /** A save refused: the file changed on disk since it was opened (⌘S again overwrites it). */
+  conflict?: string;
+  /** A dirty tab closed once: closing it again discards its changes. */
+  closing?: string;
 }
+
+const MOD_KEY = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl+";
+const baseName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
+
+/*
+ * Unsaved text: the editor reports each file's text while it differs from the disk's (`markBuffer`);
+ * it goes to the server a moment later (or at once before a question: `flushBuffers`), so problems,
+ * completions and every move answer on what is on screen. ⌘S writes it (`saveBuffer`).
+ */
+const pending = new Map<string, string | null>();
+let syncTimer: ReturnType<typeof setTimeout> | undefined;
+let syncing: Promise<unknown> = Promise.resolve();
+
+/** A file's text now differs from the disk's (`text`), or matches it again (`null`). */
+export function markBuffer(file: string, text: string | null) {
+  const s = useCodeEditor.getState();
+  const dirty = text !== null;
+  if (!!s.dirty[file] !== dirty) {
+    const { [file]: _, ...rest } = s.dirty;
+    useCodeEditor.setState({ dirty: dirty ? { ...rest, [file]: true } : rest, ...(s.closing === file ? { closing: undefined } : {}) });
+  }
+  if (!dirty && !s.dirty[file] && !pending.has(file)) return;
+  pending.set(file, text);
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => void flushBuffers(), 150);
+}
+
+/** Sends the texts not sent yet; resolves once the server has every one. */
+export function flushBuffers(): Promise<unknown> {
+  clearTimeout(syncTimer);
+  const root = useCodeEditor.getState().root;
+  if (pending.size && root) {
+    const batch = [...pending];
+    pending.clear();
+    syncing = syncing.then(() => Promise.all(batch.map(([f, t]) => sendBuffer(root, f, t).catch(() => {}))));
+  }
+  return syncing;
+}
+
+/** A tab closed (or its changes dropped): the disk's text again. */
+function discardBuffer(file: string) {
+  if (useCodeEditor.getState().dirty[file]) markBuffer(file, null);
+}
+
+/**
+ * ⌘S: writes `text`, unless the file changed on disk since it was opened with `base` (then says so;
+ * ⌘S again overwrites). After a save the project is read again (the file watcher, else here).
+ */
+export async function saveBuffer(file: string, text: string, base: string): Promise<boolean> {
+  const st = useExplorer.getState();
+  const s = useCodeEditor.getState();
+  if (!st.snapshot || !s.root) return false;
+  const force = s.conflict === file;
+  pending.delete(file);
+  const r = await saveCode(s.root, file, text, force ? undefined : textHash(base)).catch((e: Error) => ({ saved: false, error: e.message, conflict: false }));
+  if (r.conflict) {
+    useCodeEditor.setState({ conflict: file });
+    st.notify(`${baseName(file)} changed on disk since it was opened: ${MOD_KEY}S again overwrites it`);
+    return false;
+  }
+  if (!r.saved) {
+    st.notify(`Couldn't save ${baseName(file)}: ${r.error ?? "unknown error"}`);
+    return false;
+  }
+  if (useCodeEditor.getState().conflict === file) useCodeEditor.setState({ conflict: undefined });
+  if (!st.watchFiles && !isComparison(st.snapshot)) {
+    const { read } = await import("./projects.ts");
+    void read(st.snapshot.rootDir, {}, true);
+  }
+  return true;
+}
+
+/** The checker's moves answer on the unsaved text: it's sent first. */
+const fetchCodeNav: typeof askCodeNav = async (...args) => {
+  await flushBuffers();
+  return askCodeNav(...args);
+};
 
 const tabsKey = (root: string) => `rae.codeTabs:${root}`;
 const HISTORY_MAX = 100;
 
-export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0 }));
+export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0, dirty: {} }));
 
 function persist() {
   const { root, tabs, active } = useCodeEditor.getState();
@@ -88,9 +172,10 @@ function persist() {
 /** The project's tabs, read when another project is open. */
 function loadProject(root: string | undefined) {
   if (useCodeEditor.getState().root === root) return;
+  pending.clear();
   const saved = root ? readSetting<{ tabs?: string[]; active?: string }>(tabsKey(root), {}) : {};
   const tabs = Array.isArray(saved.tabs) ? saved.tabs.filter((t) => typeof t === "string") : [];
-  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {}, rename: undefined });
+  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {}, rename: undefined, dirty: {}, conflict: undefined, closing: undefined });
 }
 
 const here = (): CodePos | undefined => {
@@ -127,6 +212,12 @@ export function closeTab(file: string) {
   const s = useCodeEditor.getState();
   const at = s.tabs.indexOf(file);
   if (at < 0) return;
+  if (s.dirty[file] && s.closing !== file) {
+    useCodeEditor.setState({ closing: file });
+    useExplorer.getState().notify(`${baseName(file)} has unsaved changes: ${MOD_KEY}S saves them, closing it again discards them`);
+    return;
+  }
+  discardBuffer(file);
   const tabs = s.tabs.filter((t) => t !== file);
   const active = s.active === file ? (tabs[at] ?? tabs[at - 1]) : s.active;
   const { [file]: _, ...caret } = s.caret;
@@ -137,7 +228,10 @@ export function closeTab(file: string) {
 /** Closes the tabs `keep` says no to; the one shown moves to `file` when it goes. */
 function closeWhere(file: string, keep: (t: string, i: number) => boolean) {
   const s = useCodeEditor.getState();
-  const tabs = s.tabs.filter(keep);
+  // tabs with unsaved changes stay open
+  const tabs = s.tabs.filter((t, i) => keep(t, i) || s.dirty[t]);
+  const kept = s.tabs.filter((t, i) => !keep(t, i) && s.dirty[t]).length;
+  if (kept) useExplorer.getState().notify(`Kept ${kept} ${kept === 1 ? "tab" : "tabs"} with unsaved changes open`);
   const gone = s.tabs.filter((t) => !tabs.includes(t));
   const caret = Object.fromEntries(Object.entries(s.caret).filter(([f]) => tabs.includes(f)));
   const active = s.active && tabs.includes(s.active) ? s.active : tabs.includes(file) ? file : tabs.at(-1);
@@ -368,6 +462,10 @@ export async function goToImplementation(pos: CodePos, name: string) {
 export function startRename(pos: CodePos, name: string) {
   const s = useExplorer.getState().snapshot;
   if (!s) return;
+  if (Object.keys(useCodeEditor.getState().dirty).length) {
+    useExplorer.getState().notify(`Rename changes files on disk: save your changes first (${MOD_KEY}S)`);
+    return;
+  }
   if (!checkerAnswers(s)) {
     useExplorer.getState().notify("Rename changes files: open the working tree (not a commit or a comparison's base) to rename");
     return;
