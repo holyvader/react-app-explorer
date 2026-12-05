@@ -26,7 +26,7 @@ function roundedPolygon(points: [x: number, y: number, r: number][]): string {
 }
 
 /** The outline of a component card: both ends pointed, like `< >`. */
-export function tagPath(width: number, height: number): string {
+function tagPath(width: number, height: number): string {
   const d = TAG_DEPTH;
   return roundedPolygon([
     [d, INSET, CORNER],

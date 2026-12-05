@@ -242,17 +242,22 @@ export async function changedFiles(root: string, base: string, head?: string): P
     }
   }
   // numstat -z: "add\tdel\tpath\0", or for renames "add\tdel\t\0from\0to\0"; binary files count "-"
+  // Some git versions (e.g. 2.43) still list whitespace-only files in --name-status despite -w;
+  // --numstat honors it (binary files and pure renames still get a row), so it decides what's kept.
   const byPath = new Map(files.map((f) => [f.path, f]));
+  const counted = new Set<string>();
   const n = nums.split("\0");
   for (let i = 0; i < n.length && n[i]; ) {
     const [add = "0", del = "0", path = ""] = n[i++]!.split("\t");
     const target = path ? path : (i++, n[i++]!);
+    counted.add(target);
     const f = byPath.get(target);
     if (f) {
       f.additions = Number(add) || 0;
       f.deletions = Number(del) || 0;
     }
   }
+  const kept = files.filter((f) => counted.has(f.path));
   for (const path of untracked.split("\0").filter(Boolean)) {
     let additions = 0;
     try {
@@ -261,9 +266,9 @@ export async function changedFiles(root: string, base: string, head?: string): P
     } catch {
       /* unreadable (or binary): no line count */
     }
-    files.push({ path, status: "added", additions, deletions: 0 });
+    kept.push({ path, status: "added", additions, deletions: 0 });
   }
-  return files;
+  return kept;
 }
 
 /**

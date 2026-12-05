@@ -1,5 +1,5 @@
 import { Box, Text, Tooltip } from "@rae/design-system";
-import type { GraphNode, Snapshot } from "@rae/schema";
+import type { GraphNode } from "@rae/schema";
 import { useMemo, useState } from "react";
 import { isPrimitiveType } from "../lib/typeText.ts";
 import { targetOf } from "../lib/typeTargets.ts";
