@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { parseFrame } from "../src/preview/frames.ts";
+import { createServer, type Server } from "node:http";
+import { createResolver, parseFrame } from "../src/preview/frames.ts";
 import { decodeMap, lookup, mapUrlOf, dataMap, type RawMap } from "../src/preview/sourceMap.ts";
 
 describe("stack frames", () => {
@@ -48,5 +49,36 @@ describe("source maps", () => {
   test("relative sources resolve against the map's URL", () => {
     const map = decodeMap({ version: 3, sources: ["App.tsx"], mappings: "AAAA" }, "http://127.0.0.1:9/src/App.tsx");
     expect(lookup(map, 0, 0)?.source).toBe("http://127.0.0.1:9/src/App.tsx");
+  });
+});
+
+describe("resolving frames: only the dev server is fetched", () => {
+  const serve = (hits: string[]) =>
+    new Promise<{ server: Server; origin: string }>((ok) => {
+      const server = createServer((q, s) => {
+        hits.push(q.url ?? "");
+        s.end("x");
+      }).listen(0, "127.0.0.1", () => ok({ server, origin: `http://127.0.0.1:${(server.address() as { port: number }).port}` }));
+    });
+
+  test("a URL that only looks like the proxy's (userinfo, a longer port) is never fetched", async () => {
+    const upHits: string[] = [];
+    const decoyHits: string[] = [];
+    const up = await serve(upHits);
+    const decoy = await serve(decoyHits);
+    const self = "http://127.0.0.1:5123";
+    const resolver = createResolver(up.origin, self, tmpdir());
+    const decoyHost = decoy.origin.slice("http://".length);
+    await resolver.resolve([
+      // as string prefixes, these passed: the first then pointed the fetch at the decoy
+      `    at A (${self}@${decoyHost}/evil.js:1:1)`,
+      `    at B (${self}4/evil.js:1:1)`,
+      // the proxy's own: fetched from the dev server
+      `    at C (${self}/src/App.tsx:1:1)`,
+    ]);
+    expect(decoyHits).toEqual([]);
+    expect(upHits).toEqual(["/src/App.tsx"]);
+    up.server.close();
+    decoy.server.close();
   });
 });

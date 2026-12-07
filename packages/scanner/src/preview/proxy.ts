@@ -68,7 +68,19 @@ function listen(upstream: string, root: string, viewers: Set<string>): Promise<R
   let resolver: ReturnType<typeof createResolver>;
   const hookFn = raePreviewHook.toString();
 
+  // only requests addressed to this proxy itself: a page on another name that resolves here (DNS
+  // rebinding) has another Host and is refused, so no site can read the dev app through it
+  const ownHost = (req: IncomingMessage) => {
+    const port = self.slice(self.lastIndexOf(":") + 1);
+    const host = (req.headers.host ?? "").toLowerCase();
+    return !!port && (host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`);
+  };
   const server = createServer((req, res) => {
+    if (!ownHost(req)) {
+      res.writeHead(403, { "content-type": "text/plain" });
+      res.end("Not this proxy's address");
+      return;
+    }
     const path = (req.url ?? "/").split("?")[0];
     if (path === HOOK_PATH) {
       res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store" });
@@ -160,6 +172,10 @@ function listen(upstream: string, root: string, viewers: Set<string>): Promise<R
 
   // websockets (HMR): the request handed over as it came, then bytes both ways
   server.on("upgrade", (req: IncomingMessage, socket, head: Buffer) => {
+    if (!ownHost(req)) {
+      socket.destroy();
+      return;
+    }
     const upstreamSocket = connect(Number(up.port || 80), up.hostname, () => {
       const headers = headersFor(req);
       const lines = [`${req.method} ${req.url} HTTP/1.1`];

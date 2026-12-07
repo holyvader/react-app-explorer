@@ -42,8 +42,25 @@ export interface Resolver {
  * `upstream`: the dev server's origin, `self`: the proxy's (the page's URLs name it), `root`: the
  * project folder (files read from disk must be inside it).
  */
+const parsed = (url: string): URL | undefined => {
+  try {
+    return new URL(url);
+  } catch {
+    return undefined;
+  }
+};
+const safeDecode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
 export function createResolver(upstream: string, self: string, root: string): Resolver {
   const maps = new Map<string, Promise<SourceMap | null>>();
+  const selfOrigin = parsed(self)?.origin;
+  const upstreamOrigin = parsed(upstream)?.origin;
   const realRoot = (() => {
     try {
       return realpathSync(root);
@@ -87,9 +104,13 @@ export function createResolver(upstream: string, self: string, root: string): Re
   };
 
   /** The page's URL on the dev server: the proxy's origin swapped for the dev server's; other hosts refused. */
+  // origins compared parsed, never as string prefixes: `http://127.0.0.1:5123@evil.com/` or `:51234`
+  // would pass for a proxy on `:5123`
   const toUpstream = (url: string): string | undefined => {
-    if (url.startsWith(self)) return upstream + url.slice(self.length);
-    if (url.startsWith(upstream)) return url;
+    const u = parsed(url);
+    if (!u || u.username || u.password) return undefined;
+    if (u.origin === selfOrigin) return upstreamOrigin + u.pathname + u.search;
+    if (u.origin === upstreamOrigin) return u.href;
     return undefined;
   };
 
@@ -119,8 +140,10 @@ export function createResolver(upstream: string, self: string, root: string): Re
       .replace(/^webpack:\/\/[^/]*\//, "")
       .replace(/[?#].*$/, "");
     if (s.startsWith("file://")) s = fileURLToPath(s);
-    else if (s.startsWith(self)) s = s.slice(self.length);
-    else if (s.startsWith(upstream)) s = s.slice(upstream.length);
+    else if (/^https?:\/\//.test(s)) {
+      const u = parsed(s);
+      if (u && (u.origin === selfOrigin || u.origin === upstreamOrigin)) s = safeDecode(u.pathname);
+    }
     if (s.startsWith("/@fs/")) s = s.slice(4);
     if (isAbsolute(s) && (s.startsWith(realRoot + sep) || s.startsWith(root + sep))) s = relative(s.startsWith(realRoot) ? realRoot : root, s);
     return s.replace(/^\.\//, "");
