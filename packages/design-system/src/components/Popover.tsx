@@ -8,7 +8,7 @@ export interface PopoverProps {
   trigger?: ReactElement;
   /** …or a point in client coordinates (e.g. where the canvas was right-clicked). */
   at?: { x: number; y: number } | null;
-  placement?: "top" | "bottom" | "bottom-start" | "top-start" | "right-start";
+  placement?: "top" | "bottom" | "bottom-start" | "top-start" | "top-end" | "right-start";
   /** Accessible name of the panel. */
   label: string;
   initialFocusEl?: RefObject<HTMLElement | null>;

@@ -21,6 +21,8 @@ import { followProject } from "@rae/scanner/watch";
 import { isBranchName } from "@rae/scanner/git";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent, type AgentEvent } from "@rae/scanner/agent";
 import { refreshSnapshot } from "@rae/scanner/refresh";
+import { startPreview } from "@rae/scanner/preview";
+import { freePort, portListeners } from "@rae/scanner/ports";
 import { SCAN_VERSION } from "@rae/scanner/version";
 import { discardChanges, getBaseline } from "@rae/scanner/session-diff";
 import { projectChanges, revertProject } from "@rae/scanner/revert";
@@ -323,6 +325,40 @@ async function api(req: Request, url: URL): Promise<Response> {
       return json(await gitTools(resolve(q)));
     }
     return json(await gitRequests(resolve(q), (url.searchParams.get("source") ?? "auto") as Parameters<typeof gitRequests>[1]));
+  }
+
+  // what listens on a port, and ending it (the Scripts console's "free the port"). Same as the Vite plugin.
+  if (path === "/api/ports") {
+    const r = await portListeners(Number(url.searchParams.get("port")));
+    return json("error" in r ? r : { listeners: r }, "error" in r ? 400 : 200);
+  }
+  if (path === "/api/ports/free") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    let body: { port?: unknown; pids?: unknown };
+    try {
+      body = await req.json();
+    } catch {
+      return json({ error: "Invalid JSON body" }, 400);
+    }
+    const pids = Array.isArray(body.pids) ? body.pids.filter((p): p is number => Number.isInteger(p)) : [];
+    const r = await freePort(Number(body.port), pids);
+    return json(r, "error" in r ? 400 : 200);
+  }
+
+  // live preview: a proxy for the app's dev server that adds the preview script to its pages. Same as the Vite plugin.
+  if (path === "/api/preview") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    let body: { target?: unknown; path?: unknown };
+    try {
+      body = await req.json();
+    } catch {
+      return json({ error: "Invalid JSON body" }, 400);
+    }
+    if (typeof body.target !== "string" || typeof body.path !== "string") return json({ error: "target and path are required" }, 400);
+    const r = await startPreview(body.target, resolve(body.path), req.headers.get("origin") ?? url.origin);
+    return json(r, "error" in r ? 400 : 200);
   }
 
   // package.json scripts: list, run by name, stop, follow the output (NDJSON). Same as the Vite plugin.

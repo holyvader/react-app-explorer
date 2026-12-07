@@ -1,0 +1,135 @@
+/*
+ * Source maps, read just enough to answer "which source line made this generated line:col": plain
+ * maps (v3 `mappings`) and index maps (`sections`, Turbopack's chunks). No dependency: the live
+ * preview resolves a few frames per page, each map decoded once and kept.
+ */
+
+/** A decoded map: per generated line (0-based), its segments sorted by column. */
+export interface DecodedMap {
+  sources: string[];
+  lines: Segment[][];
+}
+/** [generated column, source index, source line, source column], all 0-based. */
+type Segment = [number, number, number, number];
+
+export interface IndexMap {
+  sections: { offset: { line: number; column: number }; map: SourceMap }[];
+}
+export type SourceMap = DecodedMap | IndexMap;
+
+export interface RawMap {
+  version?: number;
+  sources?: (string | null)[];
+  sourceRoot?: string;
+  mappings?: string;
+  sections?: { offset: { line: number; column: number }; map?: RawMap }[];
+}
+
+const B64 = new Int8Array(128).fill(-1);
+"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".split("").forEach((c, i) => (B64[c.charCodeAt(0)] = i));
+
+/** Decodes a raw map; `base` resolves relative sources (the map's own URL or path). */
+export function decodeMap(raw: RawMap, base: string): SourceMap {
+  if (raw.sections) return { sections: raw.sections.filter((s) => s.map).map((s) => ({ offset: s.offset, map: decodeMap(s.map!, base) })) };
+  const root = raw.sourceRoot ?? "";
+  const sources = (raw.sources ?? []).map((s) => joinSource(base, root, s ?? ""));
+  const lines: Segment[][] = [];
+  const m = raw.mappings ?? "";
+  let line: Segment[] = [];
+  let col = 0;
+  let src = 0;
+  let sLine = 0;
+  let sCol = 0;
+  let i = 0;
+  const vlq = () => {
+    let value = 0;
+    let shift = 0;
+    for (;;) {
+      const d = B64[m.charCodeAt(i++)]!;
+      value += (d & 31) << shift;
+      if (!(d & 32)) break;
+      shift += 5;
+    }
+    return value & 1 ? -(value >>> 1) : value >>> 1;
+  };
+  while (i <= m.length) {
+    const c = m[i];
+    if (c === undefined || c === ";") {
+      line.sort((a, b) => a[0] - b[0]);
+      lines.push(line);
+      line = [];
+      col = 0;
+      i++;
+      if (c === undefined) break;
+      continue;
+    }
+    if (c === ",") {
+      i++;
+      continue;
+    }
+    col += vlq();
+    const next = m[i];
+    if (next !== undefined && next !== "," && next !== ";") {
+      src += vlq();
+      sLine += vlq();
+      sCol += vlq();
+      if (m[i] !== undefined && m[i] !== "," && m[i] !== ";") vlq(); // a name index
+      line.push([col, src, sLine, sCol]);
+    }
+  }
+  return { sources, lines };
+}
+
+/** The source position of a generated one (0-based line and column), or undefined. */
+export function lookup(map: SourceMap, line: number, column: number): { source: string; line: number; column: number } | undefined {
+  if ("sections" in map) {
+    let found: IndexMap["sections"][number] | undefined;
+    for (const s of map.sections) {
+      if (s.offset.line < line || (s.offset.line === line && s.offset.column <= column)) found = s;
+      else break;
+    }
+    if (!found) return undefined;
+    return lookup(found.map, line - found.offset.line, line === found.offset.line ? column - found.offset.column : column);
+  }
+  const segs = map.lines[line];
+  if (!segs?.length) return undefined;
+  let best: Segment | undefined;
+  for (const s of segs) {
+    if (s[0] <= column) best = s;
+    else break;
+  }
+  best ??= segs[0]!;
+  const source = map.sources[best[1]];
+  return source === undefined ? undefined : { source, line: best[2], column: best[3] };
+}
+
+/** A map's source, made absolute against the map's location when it's relative (no scheme, no leading `/`). */
+function joinSource(base: string, root: string, source: string): string {
+  const s = root && !/^[a-z][\w+.-]*:/i.test(source) && !source.startsWith("/") ? `${root.replace(/\/$/, "")}/${source}` : source;
+  if (/^[a-z][\w+.-]*:/i.test(s) || s.startsWith("/")) return s;
+  try {
+    return new URL(s, base.includes("://") ? base : `file://${base}`).href;
+  } catch {
+    return s;
+  }
+}
+
+/** The `sourceMappingURL` comment of a script (the last one), or undefined. */
+export function mapUrlOf(code: string): string | undefined {
+  const re = /\/\/[#@] sourceMappingURL=([^\s'"]+)\s*$/gm;
+  let last: string | undefined;
+  for (let m = re.exec(code); m; m = re.exec(code)) last = m[1];
+  return last;
+}
+
+/** A `data:` map's JSON, or undefined. */
+export function dataMap(url: string): RawMap | undefined {
+  const m = /^data:application\/json[^,]*?(;base64)?,(.*)$/s.exec(url);
+  if (!m) return undefined;
+  try {
+    const text = m[1] ? Buffer.from(m[2]!, "base64").toString("utf8") : decodeURIComponent(m[2]!);
+    return JSON.parse(text) as RawMap;
+  } catch {
+    return undefined;
+  }
+}

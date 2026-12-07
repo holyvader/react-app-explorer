@@ -6,8 +6,8 @@ export interface ReadOnlyWhy {
   fix: string;
 }
 
-/** A "read only" warning; its tooltip says why and how to edit. */
-export function ReadOnlyBadge({ why }: { why: ReadOnlyWhy }) {
+/** A "read only" warning (or another one: `text`); its tooltip says why and what to do. */
+export function ReadOnlyBadge({ why, text = "read only" }: { why: ReadOnlyWhy; text?: string }) {
   return (
     <Tooltip
       placement="bottom"
@@ -18,8 +18,8 @@ export function ReadOnlyBadge({ why }: { why: ReadOnlyWhy }) {
         </>
       }
     >
-      <span className="rae-codev__readonly" tabIndex={0} aria-label={`Read only. ${why.why} ${why.fix}`}>
-        ⚠ read only
+      <span className="rae-codev__readonly" tabIndex={0} aria-label={`${text}. ${why.why} ${why.fix}`}>
+        ⚠ {text}
       </span>
     </Tooltip>
   );

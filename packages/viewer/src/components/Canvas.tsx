@@ -27,7 +27,6 @@ import { diagramKey, relationFilterOf, useExplorer, useRelationFilter } from "..
 import { withContents } from "../graph/folder.ts";
 import "./canvas.css";
 import { CanvasStatusBar } from "./canvas/CanvasChrome.tsx";
-import { ScriptsConsole } from "./scripts/ScriptsConsole.tsx";
 import { useScripts } from "../lib/scripts.ts";
 import { useCanvasEdges } from "./canvas/edges.ts";
 import { EdgeLabelLayer } from "./canvas/edgeLabelLayer.ts";
@@ -456,8 +455,7 @@ export function Canvas() {
           }
         />
       </div>
-      <ScriptsConsole />
-      <CanvasStatusBar shortcuts={SHORTCUTS} minimap={minimap} onMinimap={setMinimap} fitPadding={FIT_PADDING} />
+      {viewMode === "diagram" && <CanvasStatusBar shortcuts={SHORTCUTS} minimap={minimap} onMinimap={setMinimap} fitPadding={FIT_PADDING} />}
     </div>
   );
 }

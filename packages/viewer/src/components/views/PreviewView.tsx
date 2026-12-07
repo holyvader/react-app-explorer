@@ -1,0 +1,274 @@
+import { ActionIconButton, Button, SegmentedControl, Spinner } from "@rae/design-system";
+import { IconInspect, IconPlay, IconRestart, IconViewPreview } from "@rae/design-system/icons";
+import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae/schema";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { checkerAnswers } from "../../lib/codeEditor.ts";
+import { CHANGE_LETTER, CHANGE_WORD, changeOf, sourceOf } from "../../lib/diff.ts";
+import { marksOf, matchItems } from "../../lib/preview.ts";
+import { useScripts } from "../../lib/scripts.ts";
+import { readSetting, usePersistentState, writeSetting } from "../../lib/settings.ts";
+import { useExplorer } from "../../store.ts";
+import { StatusSlot, StatusText } from "../StatusBar.tsx";
+import { ReadOnlyBadge } from "./ReadOnlyBadge.tsx";
+import "./preview.css";
+
+/*
+ * Live preview (View menu, `viewMode` "preview"): the app itself, from its dev server, through the
+ * preview proxy (POST /api/preview → scanner/src/preview). The page script reports the components on
+ * screen; they're matched to the snapshot here (lib/preview.ts) and the page marks them: changed ones
+ * with a border and their name + A / M, every one by name with "All names", the one under the pointer
+ * in inspect mode, where a click opens its code. A selection elsewhere (the file tree, Find) flashes
+ * its instances. Any dev server and bundler: nothing in the app is changed.
+ */
+
+const originOf = (u: string) => {
+  try {
+    return new URL(u).origin;
+  } catch {
+    return u;
+  }
+};
+
+/** Scripts that start a dev server, best first. */
+const DEV_SCRIPTS = ["dev", "start", "serve", "develop"];
+
+export function PreviewView() {
+  const snapshot = useExplorer((s) => s.snapshot);
+  if (!snapshot) return null;
+  return <Preview key={snapshot.rootDir} snapshot={snapshot} />;
+}
+
+function Preview({ snapshot }: { snapshot: Snapshot }) {
+  const root = snapshot.rootDir;
+  const runs = useScripts((s) => s.runs);
+  const info = useScripts((s) => s.info);
+  // every address the running scripts printed (a script may start a backend and its UI's dev server)
+  const candidates = useMemo(() => {
+    const out: string[] = [];
+    for (const r of Object.values(runs)) {
+      if (r.summary.status !== "running") continue;
+      for (const u of r.summary.urls ?? (r.summary.url ? [r.summary.url] : [])) if (!out.some((x) => originOf(x) === originOf(u))) out.push(u);
+    }
+    return out;
+  }, [runs]);
+  const targetKey = `rae.previewTarget:${root}`;
+  const [typed, setTyped] = useState(() => readSetting<string>(targetKey, ""));
+  // React's build each address's page reported: one with no development React (a backend serving a
+  // built UI) is passed over for the next address the scripts printed
+  const [builds, setBuilds] = useState<Record<string, "dev" | "prod" | "none">>({});
+  const target = typed || candidates.find((u) => (builds[originOf(u)] ?? "dev") === "dev") || candidates[0] || "";
+  const [proxy, setProxy] = useState<{ target: string; url?: string; error?: string }>();
+  // one pick at a time (the app takes clicks otherwise): not kept
+  const [inspect, setInspect] = useState(false);
+  const afterPick = useRef(() => {});
+  const [labels, setLabels] = usePersistentState<"changed" | "all">("rae.previewLabels", "changed");
+  const [page, setPage] = useState<{ href: string; items: PreviewItem[] }>({ href: "", items: [] });
+  // where the frame starts (a reload starts where the page is); the page's own navigation doesn't touch it
+  const [start, setStart] = useState({ path: "/", n: 0 });
+  const frame = useRef<HTMLIFrameElement>(null);
+  const marksMsg = useRef<PreviewToPage>(undefined);
+  /** The matches as last rendered (for a pick, which comes in a message handler). */
+  const matchedRef = useRef(new Map<number, string>());
+  const send = (msg: PreviewToPage) => proxyOrigin.current && frame.current?.contentWindow?.postMessage(msg, proxyOrigin.current);
+
+  // the proxy for the dev server shown
+  useEffect(() => {
+    if (!target) return;
+    let live = true;
+    const origin = (() => {
+      try {
+        return new URL(target).origin;
+      } catch {
+        return target;
+      }
+    })();
+    void fetch("/api/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: origin, path: root }) })
+      .then((r) => r.json() as Promise<{ url?: string; error?: string }>)
+      .catch((e: Error) => ({ error: e.message }))
+      .then((r) => live && setProxy({ target, ...r }));
+    return () => {
+      live = false;
+    };
+  }, [target, root]);
+  const proxyUrl = proxy?.target === target ? proxy.url : undefined;
+  useEffect(() => {
+    afterPick.current = () => setInspect(false);
+  });
+  const proxyOrigin = useRef<string>(undefined);
+  const targetRef = useRef(target);
+  useEffect(() => {
+    targetRef.current = target;
+  }, [target]);
+  const build = builds[originOf(target)];
+  useEffect(() => {
+    proxyOrigin.current = proxyUrl ? new URL(proxyUrl).origin : undefined;
+  }, [proxyUrl]);
+
+  // the page's reports
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (!frame.current || e.source !== frame.current.contentWindow || e.origin !== proxyOrigin.current) return;
+      const m = e.data as PreviewFromPage;
+      if (!m || m.rae !== "preview") return;
+      if (m.type === "tree") {
+        setPage({ href: m.href, items: m.items });
+        const at = originOf(targetRef.current);
+        setBuilds((b) => (b[at] === m.react ? b : { ...b, [at]: m.react }));
+      }
+      else if (m.type === "ready") {
+        setPage((p) => ({ href: m.href, items: p.href === m.href ? p.items : [] }));
+        if (marksMsg.current) send(marksMsg.current);
+      }
+      else if (m.type === "pick") {
+        const nodeId = matchedRef.current.get(m.id);
+        if (nodeId) useExplorer.getState().showCode(nodeId);
+        // one pick, as a browser's element picker: then the app takes clicks again (⌥-click picks any time)
+        afterPick.current();
+      }
+    };
+    addEventListener("message", onMessage);
+    return () => removeEventListener("message", onMessage);
+  }, []);
+
+  const matched = useMemo(() => matchItems(snapshot, page.items, page.href), [snapshot, page]);
+  useEffect(() => {
+    matchedRef.current = matched;
+  }, [matched]);
+  const marks = useMemo(() => marksOf(snapshot, matched), [snapshot, matched]);
+
+  useEffect(() => {
+    marksMsg.current = { rae: "preview", type: "marks", marks, inspect, labels };
+    send(marksMsg.current);
+  }, [marks, inspect, labels]);
+
+  // a selection elsewhere (the file tree, Find): its instances flash
+  const shown = useExplorer((s) => s.inspectedId ?? s.selectedId);
+  useEffect(() => {
+    if (!shown) return;
+    const ids = [...matchedRef.current].filter(([, n]) => n === shown || snapshot.nodes[n]?.moduleId === shown).map(([id]) => id);
+    if (ids.length) send({ rae: "preview", type: "highlight", ids });
+  }, [shown, snapshot]);
+
+  // changed components on screen (each once, however many instances), removed ones in the diff
+  const removed = useMemo(() => Object.values(snapshot.nodes).filter((n) => n.kind === "component" && changeOf(snapshot, n.id) === "removed").length, [snapshot]);
+  const counts = useMemo(() => {
+    const on = new Set(matched.values());
+    const of = (c: "added" | "changed") => [...on].filter((id) => changeOf(snapshot, id) === c).length;
+    return { added: of("added"), changed: of("changed"), removed };
+  }, [snapshot, matched, removed]);
+  const onScreen = new Set(matched.values()).size;
+  const path = (() => {
+    try {
+      const u = new URL(page.href);
+      return u.pathname + u.search;
+    } catch {
+      return "/";
+    }
+  })();
+  const go = (p: string) => setStart((s) => ({ path: p.startsWith("/") ? p : `/${p}`, n: s.n + 1 }));
+  const devScript = info ? DEV_SCRIPTS.find((s) => info.scripts[s]) : undefined;
+
+  return (
+    <div className="rae-view rae-preview">
+      {/* the view's part of the status bar: what's on screen, and its changes */}
+      <StatusSlot side="left">
+        <StatusText icon={<IconViewPreview size={13} aria-hidden />}>
+          {proxyUrl ? `${onScreen} project component${onScreen === 1 ? "" : "s"} on screen` : "Not connected to a dev server"}
+          {proxyUrl ? (inspect ? " · click a component to open its code" : " · ⌥-click a component to open its code") : ""}
+        </StatusText>
+        {(["added", "changed", "removed"] as const).map((c) =>
+          counts[c] ? (
+            <span key={c} className="rae-status__text rae-status__count" data-change={c} title={c === "removed" ? "Removed components can't be on screen: the Changes panel lists them" : `${CHANGE_WORD[c]} components on screen`}>
+              {CHANGE_LETTER[c]} {counts[c]}
+            </span>
+          ) : null,
+        )}
+      </StatusSlot>
+      <div className="rae-preview__bar">
+        <input
+          className="rae-preview__target"
+          aria-label="Dev server address"
+          placeholder="http://localhost:3000"
+          defaultValue={target}
+          key={target}
+          list="rae-preview-targets"
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") return;
+            const v = e.currentTarget.value.trim();
+            setTyped(v);
+            writeSetting(targetKey, v || undefined);
+          }}
+        />
+        <datalist id="rae-preview-targets">
+          {candidates.map((u) => (
+            <option key={u} value={originOf(u)} />
+          ))}
+        </datalist>
+        <input className="rae-preview__path" aria-label="Path" key={path} defaultValue={path} disabled={!proxyUrl} onKeyDown={(e) => e.key === "Enter" && go(e.currentTarget.value.trim() || "/")} />
+        <ActionIconButton label="Reload" icon={<IconRestart />} size="2xs" disabled={!proxyUrl} onClick={() => go(path)} />
+        <span className="rae-preview__sep" />
+        <ActionIconButton
+          label={inspect ? "Inspect: on — click a component to open its code (then it turns off; ⌥-click picks any time)" : "Inspect: pick a component to open its code (or ⌥-click one any time)"}
+          icon={<IconInspect />}
+          size="2xs"
+          variant={inspect ? "subtle" : "ghost"}
+          aria-pressed={inspect}
+          onClick={() => setInspect(!inspect)}
+        />
+        <SegmentedControl
+          label="Component names"
+          value={labels}
+          onValueChange={(v) => setLabels(v as "changed" | "all")}
+          options={[
+            { value: "changed", label: "Changed", title: "Names on changed components only (others on hover)" },
+            { value: "all", label: "All names", title: "Every project component on screen by name" },
+          ]}
+        />
+        {build && build !== "dev" && (
+          <ReadOnlyBadge
+            text={build === "prod" ? "production build" : "no React"}
+            why={{
+              why: build === "prod" ? "This page runs React's production build: it has no component names or source locations, so nothing on it can be matched to the code." : "No React reported in on this page: it may not be a React app, or not the one this project serves.",
+              fix: `Point the address at the app's dev server (vite, next dev…)${candidates.length > 1 ? `; the running scripts printed ${candidates.map((u) => originOf(u).replace(/^https?:\/\//, "")).join(", ")}` : ""}.`,
+            }}
+          />
+        )}
+        {!checkerAnswers(snapshot) && (
+          <ReadOnlyBadge
+            text="not the files on disk"
+            why={{
+              why: `The app runs the files on disk, but this snapshot is of ${sourceOf(snapshot).label}: names and changes may not match what's on screen.`,
+              fix: "Pick Working tree in the branch menu (toolbar), or compare against the working tree.",
+            }}
+          />
+        )}
+      </div>
+      {!target ? (
+        <div className="rae-preview__empty">
+          <p>Start the app's dev server to see it here, or type its address above.</p>
+          {devScript && (
+            <Button size="xs" variant="outline" onClick={() => void useScripts.getState().run(devScript)}>
+              <IconPlay size={13} /> Run {devScript}
+            </Button>
+          )}
+        </div>
+      ) : proxy?.target === target && proxy.error ? (
+        <div className="rae-preview__empty">
+          <p>Couldn't preview {target}: {proxy.error}</p>
+        </div>
+      ) : !proxyUrl ? (
+        <div className="rae-preview__empty">
+          <Spinner size="sm" />
+        </div>
+      ) : (
+        <iframe
+          key={`${proxyUrl}|${start.n}`}
+          ref={frame}
+          className="rae-preview__frame"
+          title="Live preview"
+          src={proxyUrl + start.path}
+        />
+      )}
+    </div>
+  );
+}

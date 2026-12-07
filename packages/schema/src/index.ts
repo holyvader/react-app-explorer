@@ -696,7 +696,64 @@ export interface RunSummary {
   endedAt: number | null;
   /** A local address it printed (a dev server): the first http://localhost:… / 127.0.0.1 one. */
   url: string | null;
+  /** Every local server address it printed, in order, one per origin (a script may start several: a backend and its UI's dev server). */
+  urls?: string[];
+  /**
+   * The signal that ended it (`SIGTERM`…): its own, or the one a wrapper reported (`bun run` / npm /
+   * pnpm print "terminated by signal" and may still exit 0). Such a run failed unless Stop sent it.
+   */
+  signal?: string;
+}
+
+/** A process listening on a TCP port (the Scripts console's "free the port"). */
+export interface PortListener {
+  pid: number;
+  command: string;
 }
 
 /** A piece of output; `seq` counts pieces from the run's start (old ones are dropped past `LOG_LIMIT`). */
 export type RunEvent = { type: "out"; seq: number; text: string; stream: "stdout" | "stderr" } | { type: "exit"; run: RunSummary };
+
+/*
+ * Live preview (scanner/src/preview): the app's own dev server, through a proxy that adds a script to
+ * its pages. The script reports the components on screen (`PreviewFromPage`) to the viewer, which
+ * matches them to the snapshot and answers with what to mark (`PreviewToPage`). postMessage both ways.
+ */
+
+/** Where a component's JSX was written (its caller's file and line), as the page's source maps say. */
+export interface PreviewSite {
+  /** Project-relative when the frame resolved inside the project; else a path or URL path as found. */
+  file: string;
+  /** 1-based; none when only the file is known (webpack's eval'd modules). */
+  line?: number;
+  col?: number;
+  /** The function the frame is in (the component that wrote the JSX). */
+  owner?: string;
+}
+
+/** A component instance on screen. */
+export interface PreviewItem {
+  id: number;
+  name: string;
+  /** A server component (React's `_debugInfo`): no fiber of its own, drawn over what it returned. */
+  server?: boolean;
+  at?: PreviewSite;
+  /** The nearest enclosing instance. */
+  parent?: number;
+}
+
+export interface PreviewMark {
+  id: number;
+  label: string;
+  change?: "added" | "changed";
+}
+
+export type PreviewFromPage =
+  | { rae: "preview"; type: "ready"; href: string }
+  /** `react`: React's build in the page (`prod` has no names or call sites to match), `none` when no React reported in. */
+  | { rae: "preview"; type: "tree"; href: string; items: PreviewItem[]; react: "dev" | "prod" | "none" }
+  | { rae: "preview"; type: "pick"; id: number };
+
+export type PreviewToPage =
+  | { rae: "preview"; type: "marks"; marks: PreviewMark[]; inspect: boolean; labels: "changed" | "all" }
+  | { rae: "preview"; type: "highlight"; ids: number[] };

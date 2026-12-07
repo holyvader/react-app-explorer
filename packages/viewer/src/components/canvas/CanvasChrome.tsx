@@ -6,9 +6,9 @@ import { useState } from "react";
 import { EDGE_GROUPS, type EdgeGroup } from "../../graph/relations.ts";
 import { goBack, goForward, useSelectionHistory } from "../../lib/selectionHistory.ts";
 import { useExplorer } from "../../store.ts";
-import { ScriptsChips } from "../scripts/ScriptsChips.tsx";
+import { StatusSlot, StatusText } from "../StatusBar.tsx";
 
-/* The canvas's own controls, in the status bar docked under it: relation filters, package.json scripts, Back / Forward, zoom, minimap, shortcuts. */
+/* The diagram's own controls, in the window's status bar (StatusBar.tsx) while it's the view: how to add, Back / Forward, zoom, minimap, shortcuts, relation filters. */
 
 /** Each relation filter's swatch: the same colour as its edges, a shape as the second cue. */
 const GROUP_LOOK: Record<EdgeGroup, Pick<ToggleItem, "color" | "shape">> = {
@@ -63,63 +63,62 @@ function ZoomPercent() {
 }
 
 /**
- * The canvas's status bar, docked flush under it as the toolbar is above: the relation filters (a
- * dropdown) on the left; Back / Forward, zoom (− 62% +, fit), the minimap switch and the keyboard
- * shortcuts on the right. Only the minimap floats over the diagram.
+ * The diagram's part of the status bar (rendered only while the diagram is the view). Only the
+ * minimap floats over the diagram.
  */
 export function CanvasStatusBar({ shortcuts, minimap, onMinimap, fitPadding }: StatusBarProps) {
   const { canBack, canForward } = useSelectionHistory();
   const hasElements = useExplorer((s) => s.visible.length > 0);
   const flow = useReactFlow();
   const [keysOpen, setKeysOpen] = useState(false);
+  // the diagram's parts of the window's status bar: how to add on the left; Back / Forward, zoom,
+  // fit, re-layout, the minimap, the shortcuts, then the relation filters on the right
   return (
-    <Flex role="toolbar" aria-label="Canvas" align="center" gap="1" h="36px" px="2" flexShrink={0} bg="panel.bg" borderTopWidth="1px" borderColor="border">
-      <RelationFilters />
-      <Divider />
-      <ScriptsChips />
-      {/* how to add, always at hand (the empty diagram says it too); no button over the canvas */}
-      <Flex flex="1" minW="0" justify="center" align="center" gap="1.5" px="3" color="fg.subtle" fontSize={textPx(11.5)}>
-        <IconSelect size={13} style={{ flexShrink: 0 }} />
-        <Text as="span" truncate>
+    <>
+      <StatusSlot side="left">
+        <StatusText icon={<IconSelect size={13} />}>
           {CANVAS_ADD ? "Right-click empty space to add · Space to search" : "Drag from the Project tree to add: files and folders with everything inside"}
-        </Text>
-      </Flex>
-      <BarIcon label="Back: the previously selected element (⌘ [)" icon={<IconBack />} onClick={goBack} disabled={!canBack} />
-      <BarIcon label="Forward: the next selected element (⌘ ])" icon={<IconForward />} onClick={goForward} disabled={!canForward} />
-      <Divider />
-      <BarIcon label="Zoom out" icon={<IconMinus />} onClick={() => void flow.zoomOut({ duration: GLIDE })} />
-      <ZoomPercent />
-      <BarIcon label="Zoom in" icon={<IconPlus />} onClick={() => void flow.zoomIn({ duration: GLIDE })} />
-      <BarIcon label="Fit everything" icon={<IconFit />} onClick={() => void flow.fitView({ padding: fitPadding, maxZoom: 1, duration: GLIDE })} />
-      {/* the diagram's own: laying it out anew (moved here from the toolbar, where it applied to no other view) */}
-      <BarIcon label="Re-layout everything" icon={<IconLayout />} onClick={() => useExplorer.getState().relayout()} disabled={!hasElements} />
-      <BarIcon label={minimap ? "Hide the minimap" : "Show the minimap"} icon={<IconMinimap />} onClick={() => onMinimap(!minimap)} pressed={minimap} />
-      <Divider />
-      <Popover
-        open={keysOpen}
-        onOpenChange={setKeysOpen}
-        label="Keyboard shortcuts"
-        placement="top"
-        width="440px"
-        trigger={
-          <Box display="inline-flex">
-            <BarIcon label="Keyboard shortcuts" icon={<IconKeyboard />} pressed={keysOpen} />
+        </StatusText>
+      </StatusSlot>
+      <StatusSlot side="right">
+        <BarIcon label="Back: the previously selected element (⌘ [)" icon={<IconBack />} onClick={goBack} disabled={!canBack} />
+        <BarIcon label="Forward: the next selected element (⌘ ])" icon={<IconForward />} onClick={goForward} disabled={!canForward} />
+        <Divider />
+        <BarIcon label="Zoom out" icon={<IconMinus />} onClick={() => void flow.zoomOut({ duration: GLIDE })} />
+        <ZoomPercent />
+        <BarIcon label="Zoom in" icon={<IconPlus />} onClick={() => void flow.zoomIn({ duration: GLIDE })} />
+        <BarIcon label="Fit everything" icon={<IconFit />} onClick={() => void flow.fitView({ padding: fitPadding, maxZoom: 1, duration: GLIDE })} />
+        {/* the diagram's own: laying it out anew (moved here from the toolbar, where it applied to no other view) */}
+        <BarIcon label="Re-layout everything" icon={<IconLayout />} onClick={() => useExplorer.getState().relayout()} disabled={!hasElements} />
+        <BarIcon label={minimap ? "Hide the minimap" : "Show the minimap"} icon={<IconMinimap />} onClick={() => onMinimap(!minimap)} pressed={minimap} />
+        <Popover
+          open={keysOpen}
+          onOpenChange={setKeysOpen}
+          label="Keyboard shortcuts"
+          placement="top"
+          width="440px"
+          trigger={
+            <Box display="inline-flex">
+              <BarIcon label="Keyboard shortcuts" icon={<IconKeyboard />} pressed={keysOpen} />
+            </Box>
+          }
+        >
+          <Box p="3.5" overflowY="auto" maxH="70vh">
+            <Text textStyle="panelLabel" color="fg.subtle" mb="2.5">
+              Keyboard shortcuts
+            </Text>
+            <ShortcutList shortcuts={shortcuts} />
           </Box>
-        }
-      >
-        <Box p="3.5" overflowY="auto" maxH="70vh">
-          <Text textStyle="panelLabel" color="fg.subtle" mb="2.5">
-            Keyboard shortcuts
-          </Text>
-          <ShortcutList shortcuts={shortcuts} />
-        </Box>
-      </Popover>
-    </Flex>
+        </Popover>
+        <Divider />
+        <RelationFilters />
+      </StatusSlot>
+    </>
   );
 }
 
 /**
- * Which relations the diagram draws, at the status bar's left: one compact button (the swatches of
+ * Which relations the diagram draws, at the status bar's right end: one compact button (the swatches of
  * the shown ones, "5 of 8") that opens the list of toggles above it.
  */
 export function RelationFilters() {
@@ -131,7 +130,7 @@ export function RelationFilters() {
       open={open}
       onOpenChange={setOpen}
       label="Relations"
-      placement="top-start"
+      placement="top-end"
       width="190px"
       trigger={
         <Flex

@@ -1,0 +1,14 @@
+/* The status bar (StatusBar.tsx): the window's foot. Views put their parts in its slots. */
+.rae-status { min-width: 0; font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-subtle); }
+.rae-status__left { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; overflow: hidden; }
+.rae-status__right { flex-shrink: 0; display: flex; align-items: center; gap: 2px; }
+.rae-status__divider { width: 1px; height: 16px; margin: 0 4px; background: var(--chakra-colors-border); flex-shrink: 0; }
+.rae-status__text { display: inline-flex; align-items: center; gap: 6px; min-width: 0; padding: 0 6px; white-space: nowrap; }
+.rae-status__text svg { flex-shrink: 0; }
+.rae-status__clip { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rae-status__mono { font-family: var(--chakra-fonts-mono); color: var(--chakra-colors-fg-muted); }
+.rae-status__count { font-family: var(--chakra-fonts-mono); font-weight: 600; }
+.rae-status__count[data-change="added"] { color: var(--chakra-colors-diff-added-fg); }
+.rae-status__count[data-change="changed"] { color: var(--chakra-colors-diff-changed-fg); }
+.rae-status__count[data-change="removed"] { color: var(--chakra-colors-diff-removed-fg); }
+.rae-status__count[data-tone="error"] { color: var(--chakra-colors-diff-removed-fg); }

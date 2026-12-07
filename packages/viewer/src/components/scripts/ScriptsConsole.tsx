@@ -1,7 +1,8 @@
 import { ActionIconButton, Box, chakra, Flex, Link, Text, textPx } from "@rae/design-system";
 import { IconChevronDown, IconClose, IconOpen, IconPlay, IconRestart, IconStop } from "@rae/design-system/icons";
 import { useEffect, useLayoutEffect, useRef } from "react";
-import { firstScript, isInstall, portOf, type RunView, runWords, scriptLabel, useScripts } from "../../lib/scripts.ts";
+import { firstScript, isInstall, portOf, type RunView, runWords, scriptLabel, scriptPort, useScripts } from "../../lib/scripts.ts";
+import { FreePortButton } from "./FreePort.tsx";
 import "./scripts.css";
 
 /*
@@ -23,7 +24,7 @@ export function RunMark({ run }: { run?: RunView }) {
       </Text>
     );
   return (
-    <Text as="span" fontFamily="mono" fontSize="11px" flexShrink={0} color={s === "exited" ? "diff.added.fg" : "diff.removed.fg"} title={s === "exited" ? "done" : "failed"}>
+    <Text as="span" fontFamily="mono" fontSize="11px" flexShrink={0} color={s === "exited" ? "diff.added.fg" : "diff.removed.fg"} title={s === "exited" ? "done" : run.summary.signal ? `failed: ended by ${run.summary.signal}` : "failed"}>
       {s === "exited" ? "✓" : "✕"}
     </Text>
   );
@@ -44,6 +45,7 @@ export function ScriptsConsole() {
   const current = selected && info?.scripts[selected] !== undefined ? selected : firstScript(info?.scripts);
   const view = current ? runs[current] : undefined;
   const running = view?.summary.status === "running";
+  const port = current ? scriptPort(info?.scripts[current], view) : undefined;
 
   return (
     <chakra.section
@@ -145,6 +147,7 @@ export function ScriptsConsole() {
                 {view && <ActionIconButton size="xs" label={`Dismiss this run (its output and status go)`} icon={<IconClose />} onClick={() => void dismiss(current)} />}
               </>
             ))}
+          {current && !isInstall(current) && port !== undefined && <FreePortButton port={port} />}
           <ActionIconButton size="xs" label="Close the console (Esc)" icon={<IconChevronDown />} onClick={close} />
         </Flex>
         <RunLog view={view} script={current} />

@@ -208,7 +208,27 @@ export function runWords(s: RunSummary): string {
   if (s.status === "running") return `running ${took(Date.now() - s.startedAt)}`;
   const end = s.endedAt ?? Date.now();
   if (s.status === "stopped") return `stopped · ${took(end - s.startedAt)}`;
-  return s.status === "exited" ? `done · ${took(end - s.startedAt)}` : `failed${s.exitCode !== null ? ` · exit ${s.exitCode}` : ""} · ${took(end - s.startedAt)}`;
+  if (s.status === "exited") return `done · ${took(end - s.startedAt)}`;
+  const why = s.signal ? ` · ${s.signal}` : s.exitCode !== null ? ` · exit ${s.exitCode}` : "";
+  return `failed${why} · ${took(end - s.startedAt)}`;
+}
+
+/**
+ * The port a script serves on, best guess first: the address its run printed, a "port in use" error
+ * in its output (Vite's `Port 5173 is in use`, Node's `EADDRINUSE … :3000`, Next's `Port 3000 is
+ * already in use`), then its command (`--port 5173`, `-p 3000`, `PORT=3000`). Undefined if none.
+ */
+export function scriptPort(command: string | undefined, view?: RunView): number | undefined {
+  const ok = (n: number) => (Number.isInteger(n) && n > 0 && n < 65536 ? n : undefined);
+  if (view?.summary.url) {
+    const p = ok(Number(portOf(view.summary.url).slice(1)));
+    if (p) return p;
+  }
+  const log = view?.log ?? "";
+  const inUse = /\bport (\d{2,5}) is (?:already )?in use/i.exec(log) ?? /EADDRINUSE[^\n]*?:(\d{2,5})\b/.exec(log) ?? /address already in use[^\n]*?:(\d{2,5})\b/i.exec(log);
+  if (inUse) return ok(Number(inUse[1]));
+  const flag = /(?:--port[= ]|(?:^|\s)-p\s+|\bPORT=)(\d{2,5})\b/.exec(command ?? "");
+  return flag ? ok(Number(flag[1])) : undefined;
 }
 
 /** The package.json scripts whose name (or command) holds `term`, names first. */

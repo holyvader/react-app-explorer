@@ -1,9 +1,9 @@
-/* The Scripts console (ScriptsConsole.tsx): a sheet over the canvas, just above its status bar. */
+/* The Scripts console (ScriptsConsole.tsx): a sheet over the view, just above the window's status bar. */
 .rae-scripts {
   position: absolute;
   left: 12px;
   right: 12px;
-  bottom: 44px;
+  bottom: 10px;
   height: min(340px, calc(100% - 120px));
   z-index: 20;
   display: flex;

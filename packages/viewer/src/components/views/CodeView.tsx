@@ -1,5 +1,5 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
-import { IconBack, IconClose, IconCopy, IconFolderTree, IconForward, IconOpen, IconSplit } from "@rae/design-system/icons";
+import { IconBack, IconClose, IconCopy, IconFolderTree, IconForward, IconOpen, IconSelect, IconSplit } from "@rae/design-system/icons";
 import type { Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -35,6 +35,7 @@ import { changeOf, sourceOf } from "../../lib/diff.ts";
 import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
 import { useExplorer } from "../../store.ts";
 import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
+import { StatusSlot, StatusText } from "../StatusBar.tsx";
 import { Editor } from "./CodeEditor.tsx";
 import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 import { CodePalette } from "./CodePalette.tsx";
@@ -94,6 +95,7 @@ export function CodeView() {
   if (!snapshot) return null;
   return (
     <div className="rae-view rae-codev">
+      <CodeStatus snapshot={snapshot} />
       {active ? (
         <>
           <div className="rae-codev__main">
@@ -212,11 +214,6 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
             {!exact && <ReadOnlyBadge why={readOnlyWhy(snapshot, source.label)} />}
             <ProblemsCount file={active} />
             {dirty[active] && <span className="rae-codev__unsaved">unsaved · {MOD}S</span>}
-            {!split && (
-              <span className="rae-codev__hint">
-                {MOD}click or F12: declaration · ⇧F12: usages · {MOD}P file · {MOD}⇧O symbol{exact ? "" : " · approximate (not the working tree)"}
-              </span>
-            )}
           </div>
           <div className="rae-codev__scroll">
             <Editor snapshot={snapshot} file={active} rev={rev} side={side} focused={focused} />
@@ -298,6 +295,44 @@ function tabMenuEntries(snapshot: Snapshot, file: string, tabs: string[], split:
 }
 
 /** The path bar's problem count: a click lists them under the code. */
+/** A file's language, by its extension (the status bar). */
+const LANGUAGES: Record<string, string> = { ts: "TypeScript", tsx: "TypeScript JSX", mts: "TypeScript", cts: "TypeScript", js: "JavaScript", jsx: "JavaScript JSX", mjs: "JavaScript", cjs: "JavaScript", json: "JSON", css: "CSS", scss: "SCSS", md: "Markdown", mdx: "MDX", html: "HTML" };
+
+/**
+ * The Code view's part of the status bar: its keys on the left (approximate off the working tree);
+ * the caret's line and column, the language and the unsaved files on the right.
+ */
+function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
+  const active = useCodeEditor((s) => s.active);
+  const line = useCodeEditor((s) => (s.active ? s.caret[s.active]?.line : undefined));
+  const col = useCodeEditor((s) => (s.active ? s.caret[s.active]?.col : undefined));
+  const unsaved = useCodeEditor((s) => Object.keys(s.dirty).length);
+  const exact = checkerAnswers(snapshot);
+  const ext = active?.split(".").pop()?.toLowerCase() ?? "";
+  return (
+    <>
+      <StatusSlot side="left">
+        <StatusText icon={<IconSelect size={13} aria-hidden />}>
+          {MOD}click or F12: declaration · ⇧F12: usages · {MOD}P file · {MOD}⇧O symbol · {MOD}⇧F find in files{exact ? "" : " · approximate (not the working tree)"}
+        </StatusText>
+      </StatusSlot>
+      {active && (
+        <StatusSlot side="right">
+          {unsaved > 0 && (
+            <span className="rae-status__text rae-status__count" data-change="changed" title={`Unsaved files: ${MOD}S saves the one shown`}>
+              {unsaved} unsaved
+            </span>
+          )}
+          <span className="rae-status__text rae-status__mono">
+            Ln {line ?? 1}, Col {(col ?? 0) + 1}
+          </span>
+          <span className="rae-status__text">{LANGUAGES[ext] ?? (ext.toUpperCase() || "Text")}</span>
+        </StatusSlot>
+      )}
+    </>
+  );
+}
+
 function ProblemsCount({ file }: { file: string }) {
   const problems = useCodeEditor((s) => s.problems[file]);
   if (!problems?.length) return null;

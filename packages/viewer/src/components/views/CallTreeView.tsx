@@ -10,6 +10,7 @@ import { useExplorer } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
 import { viewMenuEntries } from "./viewMenu.tsx";
 import "./views.css";
+import { StatusSlot, StatusText } from "../StatusBar.tsx";
 
 /** What a call tree starts from: something that calls (not a type, a file, a library). */
 const STARTS = new Set(["component", "hook", "function", "serverAction"]);
@@ -113,6 +114,9 @@ export function CallTreeView() {
     return (
       <div className="rae-view rae-view--empty">
         <p>Select a component, hook or function — in the file tree, with Find (⌘F), or in another view — to see what it calls, down to its API calls.</p>
+        <StatusSlot side="left">
+          <StatusText icon={<IconSelect size={13} aria-hidden />}>Select a component, hook or function to see what it calls</StatusText>
+        </StatusSlot>
       </div>
     );
 
@@ -124,6 +128,9 @@ export function CallTreeView() {
         <p>
           <b>{displayName(rootNode)}</b> is {rootNode.kind === "external" ? "a library" : `a ${KIND_META[rootNode.kind].label.toLowerCase()}`}: it calls nothing, so there's no call tree to show. Select a component, hook, function or file.
         </p>
+        <StatusSlot side="left">
+          <StatusText icon={<IconSelect size={13} aria-hidden />}>Nothing to show for {displayName(rootNode)}: select a component, hook, function or file</StatusText>
+        </StatusSlot>
       </div>
     );
 
@@ -366,13 +373,12 @@ export function CallTreeView() {
         )}
       </div>
 
-      <div className="rae-stack__foot" role="toolbar" aria-label="Call tree">
-        <span className="rae-stack__hint">
-          <IconSelect size={13} aria-hidden />
+      <StatusSlot side="left">
+        <StatusText icon={<IconSelect size={13} aria-hidden />}>
           Click: details · :line opens the call in the code · double-click: start here · API calls end the tree (the API may be another repo or language)
           {tree?.truncated ? " · cut at 3000 rows" : ""}
-        </span>
-      </div>
+        </StatusText>
+      </StatusSlot>
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu?.entries ?? []} />
     </div>
   );

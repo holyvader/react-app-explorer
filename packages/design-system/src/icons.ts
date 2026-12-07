@@ -87,6 +87,9 @@ export {
   Check as IconCheck,
   Workflow as IconViewDiagram,
   ChartNoAxesGantt as IconViewStack,
+  AppWindow as IconViewPreview,
+  SquareMousePointer as IconInspect,
+  Tags as IconLabels,
 } from "lucide-react";
 export type { LucideIcon as Icon } from "lucide-react";
 export { IconRenderedBy, IconRenders, IconRenderTree } from "./customIcons.ts";

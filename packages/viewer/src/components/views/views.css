@@ -90,10 +90,6 @@ html.rae-stack-vt .rae-view__scroll { view-transition-name: rae-stack-box; }
 .rae-view__act:focus-visible { outline: 1.5px solid var(--sel); }
 
 /* the bottom bar, as the diagram's status bar: the hint, then zoom */
-.rae-stack__foot { height: 36px; flex-shrink: 0; display: flex; align-items: center; gap: 4px; padding: 0 8px; border-top: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg); font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--fg-subtle); }
-.rae-stack__hint { flex: 1; min-width: 0; display: inline-flex; align-items: center; gap: 6px; padding: 0 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.rae-stack__zoom { width: 46px; text-align: center; font: calc(12px * var(--rae-text-scale, 1)) var(--chakra-fonts-mono); color: var(--fg); font-variant-numeric: tabular-nums; }
-.rae-stack__divider { width: 1px; height: 18px; margin: 0 4px; background: var(--chakra-colors-border); flex-shrink: 0; }
 .rae-stack__change { flex-shrink: 0; width: 16px; height: 16px; border-radius: 4px; display: inline-grid; place-items: center; font: 700 10px/1 var(--chakra-fonts-mono); color: #fff; background: var(--chakra-colors-diff-changed-solid); }
 .rae-stack__change[data-change="added"] { background: var(--chakra-colors-diff-added-solid); }
 .rae-stack__change[data-change="removed"] { background: var(--chakra-colors-diff-removed-solid); }

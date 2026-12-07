@@ -11,6 +11,7 @@ import {
   IconCode,
   IconInvokes,
   IconRenderTree,
+  IconViewPreview,
 } from "@rae/design-system/icons";
 import { useState } from "react";
 import type { SnapshotList } from "../lib/api.ts";
@@ -123,6 +124,7 @@ const VIEWS: { value: ViewMode; label: string; hint: string; icon: React.ReactNo
   { value: "tree", label: "Render tree", hint: "What the app renders, from its entry points", icon: <IconRenderTree size={15} /> },
   { value: "calls", label: "Call tree", hint: "What an element calls — hooks, functions, data — down to its API calls", icon: <IconInvokes size={15} /> },
   { value: "code", label: "Code", hint: "Files in tabs: go to declaration, find usages", icon: <IconCode size={15} /> },
+  { value: "preview", label: "Live preview", hint: "The running app, its components named and changed ones marked", icon: <IconViewPreview size={15} /> },
 ];
 
 /**

@@ -11,6 +11,9 @@ import { SettingsModal } from "./components/settings/SettingsModal.tsx";
 import { CallTreeView } from "./components/views/CallTreeView.tsx";
 import { RenderTreeView } from "./components/views/RenderTreeView.tsx";
 import { CodeView } from "./components/views/CodeView.tsx";
+import { PreviewView } from "./components/views/PreviewView.tsx";
+import { ScriptsConsole } from "./components/scripts/ScriptsConsole.tsx";
+import { StatusBar } from "./components/StatusBar.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
 import { startOutdatedCheck } from "./lib/outdated.ts";
@@ -212,8 +215,11 @@ export function App() {
                 {viewMode === "calls" && <CallTreeView />}
                 {viewMode === "tree" && <RenderTreeView />}
                 {viewMode === "code" && <CodeView />}
+                {viewMode === "preview" && <PreviewView />}
                 {/* ⌘F: find an element in the view shown */}
                 <ViewFind />
+                {/* the Scripts console, over every view: inside the canvas it would be inert outside the diagram */}
+                <ScriptsConsole />
                 {viewMode === "diagram" && visible.length === 0 && (
                   <Flex position="absolute" inset="0" align="center" justify="center" pointerEvents="none">
                     <Box pointerEvents="all">
@@ -248,6 +254,8 @@ export function App() {
           <AgentPanel />
           <DetailsPanel />
         </Flex>
+        {/* the window's foot, whatever the view: scripts, then the view's information and tools */}
+        <StatusBar />
       </Flex>
       <SettingsModal onLibraries={() => setLibrariesOpen(true)} />
       <LibrariesModal open={librariesOpen} onOpenChange={setLibrariesOpen} />

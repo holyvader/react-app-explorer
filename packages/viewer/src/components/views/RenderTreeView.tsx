@@ -14,6 +14,7 @@ import { showDetails } from "./showDetails.ts";
 import { CodeActions } from "./ViewParts.tsx";
 import { pinEntry, usesMenuEntries, viewMenuEntries } from "./viewMenu.tsx";
 import "./views.css";
+import { StatusSlot, StatusText } from "../StatusBar.tsx";
 
 /** Levels open at first in a big tree (the entry point, its layouts and page, and a level under them); a tree of up to `OPEN_ALL` elements opens whole. */
 const OPEN_DEPTH = 4;
@@ -611,14 +612,15 @@ export function RenderTreeView() {
         </div>
       </div>
 
-      <div className="rae-stack__foot" role="toolbar" aria-label="Render tree">
-        <span className="rae-stack__hint">
-          <IconSelect size={13} aria-hidden />
+      <StatusSlot side="left">
+        <StatusText icon={<IconSelect size={13} aria-hidden />}>
           Click an item to open it · double-click (or the chevron, → / ←) opens a branch · a "when" pill folds what renders when it holds · "renders itself" shows a component's own render around what it was handed
-        </span>
-        <ActionIconButton label="Back: the previous place (⌘ [)" icon={<IconBack />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" disabled={!canBack} onClick={goBack} />
-        <ActionIconButton label="Forward: the next place (⌘ ])" icon={<IconForward />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" disabled={!canForward} onClick={goForward} />
-      </div>
+        </StatusText>
+      </StatusSlot>
+      <StatusSlot side="right">
+        <ActionIconButton label="Back: the previous place (⌘ [)" icon={<IconBack />} size="xs" w="26px" h="26px" minW="26px" color="fg.muted" disabled={!canBack} onClick={goBack} />
+        <ActionIconButton label="Forward: the next place (⌘ ])" icon={<IconForward />} size="xs" w="26px" h="26px" minW="26px" color="fg.muted" disabled={!canForward} onClick={goForward} />
+      </StatusSlot>
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu?.entries ?? []} title={menu?.title} />
     </div>
   );

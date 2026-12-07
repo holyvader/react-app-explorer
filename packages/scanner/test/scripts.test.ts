@@ -10,7 +10,13 @@ writeFileSync(
   join(dir, "package.json"),
   JSON.stringify({
     name: "demo",
-    scripts: { hello: "echo hello && echo oops 1>&2", fail: "exit 3", serve: "echo 'Local: http://localhost:4321/' && sleep 30", dot: "echo 'listening on http://localhost:3000.' && sleep 30", odd: 42 },
+    scripts: { hello: "echo hello && echo oops 1>&2", fail: "exit 3", serve: "echo 'Local: http://localhost:4321/' && sleep 30", two: "echo 'api on http://localhost:4322/' && echo 'ui at http://127.0.0.1:4323/ and http://localhost:4322/x' && sleep 30", dot: "echo 'listening on http://localhost:3000.' && sleep 30", odd: 42,
+      // a wrapper reporting its script was killed, yet exiting 0 (`bun --filter`, some npm setups)
+      wrapped: `echo 'error: script "dev" was terminated by signal SIGTERM (Polite quit request)' 1>&2; exit 0`,
+      killed: "kill -TERM $$",
+      // ends on end of stdin (an MCP server on stdio): must keep running as in a terminal
+      tty: `bun -e "console.log('stdin tty', !!process.stdin.isTTY, 'stdout tty', !!process.stdout.isTTY, 'cols', process.stdout.columns)"`,
+      stdin: `bun -e "process.stdin.once('end', () => { console.log('stdin ended'); process.exit(5) }); process.stdin.resume(); setTimeout(() => { console.log('still here'); process.exit(0) }, 800)"` },
   }),
 );
 writeFileSync(join(dir, "bun.lock"), "");
@@ -48,6 +54,33 @@ describe("package.json scripts", () => {
     const bad = await runScript(dir, "fail");
     if ("error" in bad) throw new Error(bad.error);
     expect((await finished(bad.id)).run).toMatchObject({ status: "failed", exitCode: 3 });
+  }, 20000);
+
+  test("a run killed by a signal fails with it, even when its wrapper exits 0", async () => {
+    const wrapped = await runScript(dir, "wrapped");
+    if ("error" in wrapped) throw new Error(wrapped.error);
+    expect((await finished(wrapped.id)).run).toMatchObject({ status: "failed", exitCode: 0, signal: "SIGTERM" });
+    const killed = await runScript(dir, "killed");
+    if ("error" in killed) throw new Error(killed.error);
+    expect((await finished(killed.id)).run).toMatchObject({ status: "failed", signal: "SIGTERM" });
+  }, 20000);
+
+  test("stdin stays open, as in a terminal (stdio servers don't quit at once)", async () => {
+    const run = await runScript(dir, "stdin");
+    if ("error" in run) throw new Error(run.error);
+    const { out, run: end } = await finished(run.id);
+    expect(out).toContain("still here");
+    expect(end).toMatchObject({ status: "exited", exitCode: 0 });
+  }, 20000);
+
+  test("a script runs in a terminal, as from the user's shell (macOS / Linux)", async () => {
+    if (process.platform === "win32") return;
+    const run = await runScript(dir, "tty");
+    if ("error" in run) throw new Error(run.error);
+    const { out, run: end } = await finished(run.id);
+    expect(out).toContain("stdin tty true stdout tty true cols 120");
+    expect(out).not.toContain("\r");
+    expect(end).toMatchObject({ status: "exited", exitCode: 0 });
   }, 20000);
 
   test("install: the dependencies, with the folder's package manager", async () => {
@@ -110,6 +143,26 @@ describe("package.json scripts", () => {
     const ended = finished(a.id);
     stopRun(a.id);
     await ended;
+  }, 20000);
+
+  test("a run keeps every local address it printed, one per origin, the first as its url", async () => {
+    const run = await runScript(dir, "two");
+    if ("error" in run) throw new Error(run.error);
+    for (let i = 0; i < 50 && (listRuns(dir).find((r) => r.id === run.id)?.urls?.length ?? 0) < 2; i++) await Bun.sleep(50);
+    expect(listRuns(dir).find((r) => r.id === run.id)).toMatchObject({ url: "http://localhost:4322/", urls: ["http://localhost:4322/", "http://127.0.0.1:4323/"] });
+    const ended = finished(run.id);
+    stopRun(run.id);
+    await ended;
+  }, 20000);
+
+  test("the module loaded again (a dev server restarting) still knows the runs started before", async () => {
+    const run = await runScript(dir, "serve");
+    if ("error" in run) throw new Error(run.error);
+    const again = (await import(`../src/scripts.ts?reload=${Date.now()}`)) as typeof import("../src/scripts.ts");
+    expect(again.listRuns(dir).find((r) => r.id === run.id)).toMatchObject({ status: "running" });
+    const ended = finished(run.id);
+    expect(again.stopRun(run.id)).toBeTruthy();
+    expect((await ended).run.status).toBe("stopped");
   }, 20000);
 
   test("local addresses: trailing punctuation left out, paths kept", () => {

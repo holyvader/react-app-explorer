@@ -7,6 +7,8 @@ import { installedEditors } from "../scanner/src/editors.ts";
 import { codeRequest } from "../scanner/src/codeNav.ts";
 import { gitFetch, gitOverview, gitPull, isBranchName, gitRequests, gitReviewThreads, gitSource, gitTools, parseDiffRequest, refreshTools } from "../scanner/src/gitApi.ts";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopRun } from "../scanner/src/scripts.ts";
+import { startPreview } from "../scanner/src/preview/proxy.ts";
+import { freePort, portListeners } from "../scanner/src/ports.ts";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent } from "../scanner/src/agent.ts";
 import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { discardChanges, getBaseline } from "../scanner/src/sessionDiff.ts";
@@ -65,6 +67,8 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   GET /api/editors          → { editors: ["idea", "vscode"…] | null } (null: the OS couldn't be asked)
  *   GET /api/git?path=…, /api/git/requests?path=… → repo, branches; open pull / merge requests
  *   GET /api/git/changes?path=… → uncommitted changes; POST /api/git/revert {path} → back to the last commit (backup first)
+ *   GET /api/ports?port=… → {listeners: [{pid, command}]}; POST /api/ports/free {port, pids} → {killed} (scanner/src/ports.ts)
+ *   POST /api/preview {target, path} → {url}: a proxy for the dev server at target (scanner/src/preview)
  *   GET /api/scripts?path=…   → the folder's package.json scripts, its package manager, its runs
  *   POST /api/scripts/run {path, script} / stop {id} / dismiss {id} (a finished run forgotten); GET /api/scripts/log?id=…&from=… → output (NDJSON)
  *   GET /api/agent → AgentStatus; POST /api/agent {path, prompt, resume?, model?, snapshot?} → Claude Code (NDJSON
@@ -275,6 +279,41 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           clearInterval(ping);
           stop?.();
         });
+      });
+      // what listens on a port, and ending it (scanner/src/ports.ts); the same routes as the desktop app's server
+      server.middlewares.use("/api/ports", async (req, res) => {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        if (url.pathname === "/" || url.pathname === "") {
+          const r = await portListeners(Number(url.searchParams.get("port")));
+          return json(res, "error" in r ? 400 : 200, "error" in r ? r : { listeners: r });
+        }
+        if (url.pathname !== "/free") return json(res, 404, { error: "Not found" });
+        if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+        if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+        let body: { port?: unknown; pids?: unknown };
+        try {
+          body = JSON.parse(await readBody(req));
+        } catch {
+          return json(res, 400, { error: "Invalid JSON body" });
+        }
+        const pids = Array.isArray(body.pids) ? body.pids.filter((p): p is number => Number.isInteger(p)) : [];
+        const r = await freePort(Number(body.port), pids);
+        return json(res, "error" in r ? 400 : 200, r);
+      });
+      // live preview (scanner/src/preview): a proxy for the app's dev server; the same route as the desktop app's server
+      server.middlewares.use("/api/preview", async (req, res) => {
+        if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+        if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+        let body: { target?: unknown; path?: unknown };
+        try {
+          body = JSON.parse(await readBody(req));
+        } catch {
+          return json(res, 400, { error: "Invalid JSON body" });
+        }
+        if (typeof body.target !== "string" || typeof body.path !== "string") return json(res, 400, { error: "target and path are required" });
+        const viewer = typeof req.headers.origin === "string" ? req.headers.origin : `http://${req.headers.host ?? "localhost"}`;
+        const r = await startPreview(body.target, resolve(body.path), viewer);
+        return json(res, "error" in r ? 400 : 200, r);
       });
       server.middlewares.use("/api/scripts", async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");

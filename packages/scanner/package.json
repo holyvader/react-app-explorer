@@ -28,6 +28,8 @@
     "./snapshot-index": "./src/snapshotIndex.ts",
     "./watch": "./src/watch.ts",
     "./version": "./src/version.ts",
-    "./code-nav": "./src/codeNav.ts"
+    "./code-nav": "./src/codeNav.ts",
+    "./preview": "./src/preview/proxy.ts",
+    "./ports": "./src/ports.ts"
   }
 }

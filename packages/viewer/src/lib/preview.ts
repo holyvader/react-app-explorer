@@ -1,0 +1,175 @@
+import type { GraphNode, JsxNode, PreviewItem, PreviewMark, PreviewSite, Snapshot } from "@rae/schema";
+import { changeOf } from "./diff.ts";
+
+/*
+ * The live preview's matching: the components the page reports (name + where their JSX was written)
+ * → the snapshot's components. Best first:
+ * 1. the JSX site: the file and line the page's source maps gave → the snapshot's JSX element at that
+ *    line in that file (its `renderTree`), whose target has that name — exact even for two components
+ *    of the same name;
+ * 2. the site's file without a line (webpack's eval'd modules), or only its owner (the component
+ *    that wrote it): a JSX element there whose target has that name;
+ * 3. the name alone, when one component has it; several → the one in the site's file or one it
+ *    imports, else the one belonging to the route on screen (a Next page / layout).
+ * Library components (and anything else not in the snapshot) match nothing and aren't marked.
+ */
+
+interface Index {
+  modules: GraphNode[];
+  byName: Map<string, GraphNode[]>;
+  /** File path → the declarations in it that render JSX. */
+  renderersIn: Map<string, GraphNode[]>;
+  fileCache: Map<string, GraphNode | null>;
+}
+const indexes = new WeakMap<Snapshot, Index>();
+
+function indexOf(s: Snapshot): Index {
+  let ix = indexes.get(s);
+  if (ix) return ix;
+  ix = { modules: [], byName: new Map(), renderersIn: new Map(), fileCache: new Map() };
+  for (const n of Object.values(s.nodes)) {
+    if (s.diff?.nodes[n.id] === "removed") continue; // a diff's ghosts aren't on screen
+    if (n.kind === "module" && !n.asset && !n.missing) ix.modules.push(n);
+    if (n.kind === "component") {
+      const list = ix.byName.get(n.name);
+      if (list) list.push(n);
+      else ix.byName.set(n.name, [n]);
+    }
+    if (n.renderTree?.length && n.kind !== "external") {
+      const list = ix.renderersIn.get(n.filePath);
+      if (list) list.push(n);
+      else ix.renderersIn.set(n.filePath, [n]);
+    }
+  }
+  indexes.set(s, ix);
+  return ix;
+}
+
+/** A path from the page (`/src/App.tsx`, `app/page.tsx`, an absolute one) → the project's file path, or undefined. */
+export function projectFile(s: Snapshot, path: string): string | undefined {
+  const ix = indexOf(s);
+  const hit = ix.fileCache.get(path);
+  if (hit !== undefined) return hit?.filePath;
+  const p = path.replace(/^\/+/, "");
+  let best: GraphNode | null = null;
+  for (const m of ix.modules) {
+    const f = m.filePath;
+    const ok = f === p || p.endsWith(`/${f}`) || f.endsWith(`/${p}`);
+    // the longest file path wins (`src/App.tsx` over `App.tsx`), then the shortest overhang
+    if (ok && (!best || f.length > best.filePath.length)) best = m;
+  }
+  ix.fileCache.set(path, best);
+  return best?.filePath;
+}
+
+const isComponent = (n: GraphNode | undefined): n is GraphNode => !!n && n.kind === "component";
+
+/** The JSX elements written in a file (optionally by one owner) whose target is a component named `name`. */
+function sitesIn(s: Snapshot, file: string | undefined, owner: string | undefined, name: string): { line: number; target: GraphNode }[] {
+  const ix = indexOf(s);
+  let renderers: GraphNode[] = [];
+  if (file) renderers = ix.renderersIn.get(file) ?? [];
+  if (owner) {
+    const own = renderers.filter((r) => r.name === owner);
+    if (own.length) renderers = own;
+    else if (!file) renderers = ix.byName.get(owner) ?? [];
+  }
+  const out: { line: number; target: GraphNode }[] = [];
+  const walk = (nodes: JsxNode[]) => {
+    for (const j of nodes) {
+      const t = j.targetId ? s.nodes[j.targetId] : undefined;
+      if (isComponent(t) && t.name === name) out.push({ line: j.loc.line, target: t });
+      walk(j.children);
+    }
+  };
+  for (const r of renderers) walk(r.renderTree ?? []);
+  return out;
+}
+
+/** A route pattern (`/blog/[slug]`, `/docs/[...all]`, `/[[...opt]]`) holding a pathname. */
+export function routeMatches(pattern: string, pathname: string): boolean {
+  const want = pattern.split("/").filter(Boolean);
+  const have = pathname.split("/").filter(Boolean);
+  for (let i = 0; i < want.length; i++) {
+    const w = want[i]!;
+    if (/^\[\[\.\.\..+\]\]$/.test(w)) return true;
+    if (/^\[\.\.\..+\]$/.test(w)) return have.length > i;
+    if (i >= have.length) return false;
+    if (/^\[.+\]$/.test(w) || /^\$/.test(w)) continue;
+    if (decodeURIComponent(have[i]!) !== w) return false;
+  }
+  return want.length === have.length;
+}
+
+/** The files of the route on screen and of the routes around it (layouts, templates…). */
+function routeFiles(s: Snapshot, href: string): Set<string> {
+  let pathname = "/";
+  try {
+    pathname = new URL(href).pathname;
+  } catch {
+    /* "/" */
+  }
+  const out = new Set<string>();
+  for (const n of Object.values(s.nodes)) {
+    if (n.kind !== "route" || !n.route || n.route.kind !== "page" || !routeMatches(n.route.url, pathname)) continue;
+    for (let r: GraphNode | undefined = n; r?.route; r = r.route.parent ? s.nodes[r.route.parent] : undefined)
+      for (const id of Object.values(r.route.files)) if (id && s.nodes[id]) out.add(s.nodes[id]!.filePath);
+  }
+  return out;
+}
+
+function closest(sites: { line: number; target: GraphNode }[], line: number | undefined): GraphNode | undefined {
+  if (!sites.length) return undefined;
+  if (line === undefined) return new Set(sites.map((x) => x.target.id)).size === 1 ? sites[0]!.target : undefined;
+  let best = sites[0]!;
+  for (const x of sites) if (Math.abs(x.line - line) < Math.abs(best.line - line)) best = x;
+  return best.target;
+}
+
+/** One instance → a snapshot component, or undefined. */
+export function matchItem(s: Snapshot, item: Pick<PreviewItem, "name" | "at">, href: string, routes?: () => Set<string>): GraphNode | undefined {
+  const at: PreviewSite | undefined = item.at;
+  const file = at ? projectFile(s, at.file) : undefined;
+  // 1 + 2: the JSX that rendered it
+  if (file || at?.owner) {
+    const hit = closest(sitesIn(s, file, at?.owner, item.name), at?.line);
+    if (hit) return hit;
+  }
+  // 3: by name
+  const named = indexOf(s).byName.get(item.name) ?? [];
+  if (named.length <= 1) return named[0];
+  if (file) {
+    const here = named.filter((n) => n.filePath === file);
+    if (here.length === 1) return here[0];
+    const imported = new Set(s.edges.filter((e) => e.kind === "imports" && s.nodes[e.from]?.filePath === file).map((e) => s.nodes[e.to]?.filePath));
+    const near = named.filter((n) => imported.has(n.filePath));
+    if (near.length === 1) return near[0];
+  }
+  const files = (routes ?? (() => routeFiles(s, href)))();
+  const onRoute = named.filter((n) => files.has(n.filePath));
+  return onRoute.length === 1 ? onRoute[0] : undefined;
+}
+
+/** Every instance matched: instance id → node id. */
+export function matchItems(s: Snapshot, items: PreviewItem[], href: string): Map<number, string> {
+  let routes: Set<string> | undefined;
+  const lazyRoutes = () => (routes ??= routeFiles(s, href));
+  const out = new Map<number, string>();
+  for (const it of items) {
+    const n = matchItem(s, it, href, lazyRoutes);
+    if (n) out.set(it.id, n.id);
+  }
+  return out;
+}
+
+/** What the page marks: every matched instance (hover / pick), changed ones with their change. */
+export function marksOf(s: Snapshot, matched: Map<number, string>): PreviewMark[] {
+  const out: PreviewMark[] = [];
+  for (const [id, nodeId] of matched) {
+    const n = s.nodes[nodeId];
+    if (!n) continue;
+    const c = changeOf(s, nodeId);
+    out.push({ id, label: n.name, change: c === "added" || c === "changed" ? c : undefined });
+  }
+  return out;
+}
