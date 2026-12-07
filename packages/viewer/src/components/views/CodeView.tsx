@@ -36,6 +36,7 @@ import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
 import { useExplorer } from "../../store.ts";
 import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
 import { Editor } from "./CodeEditor.tsx";
+import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 import { CodePalette } from "./CodePalette.tsx";
 import "../syntax.css";
 import "./codeView.css";
@@ -208,11 +209,12 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
           <div className="rae-codev__path">
             <span className="rae-codev__crumbs">{active}</span>
             <span className="rae-codev__source">{source.label}</span>
+            {!exact && <ReadOnlyBadge why={readOnlyWhy(snapshot, source.label)} />}
             <ProblemsCount file={active} />
             {dirty[active] && <span className="rae-codev__unsaved">unsaved · {MOD}S</span>}
             {!split && (
               <span className="rae-codev__hint">
-                {MOD}click or F12: declaration · ⇧F12: usages · {MOD}P file · {MOD}⇧O symbol{exact ? "" : " · read only, approximate (not the working tree)"}
+                {MOD}click or F12: declaration · ⇧F12: usages · {MOD}P file · {MOD}⇧O symbol{exact ? "" : " · approximate (not the working tree)"}
               </span>
             )}
           </div>
@@ -224,6 +226,19 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
       <ContextMenu at={tabMenu?.at ?? null} onClose={() => setTabMenu(undefined)} entries={tabMenu ? tabMenuEntries(snapshot, tabMenu.file, tabs, split) : []} />
     </section>
   );
+}
+
+/** Why a snapshot's files can't be edited, and how to get to ones that can. */
+function readOnlyWhy(s: Snapshot, label: string): ReadOnlyWhy {
+  if (s.diff)
+    return {
+      why: `This comparison shows its files as they are in ${label}, not the files on disk: an edit couldn't be saved anywhere.`,
+      fix: "To edit, leave the comparison and pick Working tree in the branch menu (toolbar), then open the file again.",
+    };
+  return {
+    why: `This snapshot is of ${label}, a commit, not the files on disk: an edit couldn't be saved anywhere.`,
+    fix: "To edit, pick Working tree in the branch menu (toolbar), then open the file again.",
+  };
 }
 
 /** The name the caret is on in the file shown (for ⌘⇧F's first query). */

@@ -10,6 +10,8 @@
 .rae-codev__path { display: flex; align-items: baseline; gap: 12px; padding: 6px 14px; border-bottom: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg); font-size: calc(12px * var(--rae-text-scale, 1)); flex-shrink: 0; min-width: 0; }
 .rae-codev__crumbs { font-family: var(--chakra-fonts-mono); color: var(--fg-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rae-codev__source { color: var(--fg-subtle); white-space: nowrap; }
+.rae-codev__readonly { align-self: center; display: inline-flex; align-items: center; height: 18px; padding: 0 7px; border-radius: 4px; white-space: nowrap; cursor: help; font-size: calc(11px * var(--rae-text-scale, 1)); font-weight: 500; color: var(--chakra-colors-orange-fg); background: var(--chakra-colors-orange-subtle); border: 1px solid var(--chakra-colors-orange-muted); }
+.rae-codev__readonly:focus-visible { outline: 2px solid var(--sel); outline-offset: 1px; }
 .rae-codev__hint { color: var(--fg-subtle); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .rae-codev__main { position: relative; flex: 1; min-height: 0; display: flex; }

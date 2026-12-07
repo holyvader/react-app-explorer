@@ -31,6 +31,7 @@ import { isComparison, sourceOf } from "../../lib/diff.ts";
 import { diffLines } from "../../lib/lineDiff.ts";
 import { lexSource } from "../../lib/syntax.ts";
 import { useExplorer } from "../../store.ts";
+import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -57,6 +58,11 @@ function useSource(snapshot: Snapshot, file: string | undefined, rev: string | u
   }, [key, snapshot.rootDir, sha, file]);
   return state?.key === key ? state : undefined;
 }
+
+const TOO_LONG: ReadOnlyWhy = {
+  why: "The file is over 2 MB: only its first 2 MB are shown, and saving them would cut off the rest.",
+  fix: "To edit it, open it in your own editor (Open in editor, in its tab's right-click menu).",
+};
 
 /**
  * The file shown, editable (the working tree; a commit or a comparison's base read only): one
@@ -210,7 +216,11 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
     <div className="rae-codev__code" data-readonly={!editable || undefined} aria-label={`Code of ${file}`}>
       <div ref={host} className="rae-codev__cm" hidden={!!note} />
       {note && <div className="rae-codev__note">{note}</div>}
-      {loaded?.truncated && <div className="rae-codev__note">The file is longer than shown here (read only).</div>}
+      {loaded?.truncated && (
+        <div className="rae-codev__note">
+          <ReadOnlyBadge why={TOO_LONG} /> The file is longer than shown here.
+        </div>
+      )}
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu ? menuEntries(menu.pos) : []} />
       {peekHere && peekDom && createPortal(<PeekBox peek={peekHere} snapshot={snapshot} rev={rev} />, peekDom)}
     </div>

@@ -1,0 +1,26 @@
+import { Tooltip } from "@rae/design-system";
+
+/** Why a file can't be edited, and what to do to edit it. */
+export interface ReadOnlyWhy {
+  why: string;
+  fix: string;
+}
+
+/** A "read only" warning; its tooltip says why and how to edit. */
+export function ReadOnlyBadge({ why }: { why: ReadOnlyWhy }) {
+  return (
+    <Tooltip
+      placement="bottom"
+      content={
+        <>
+          <p style={{ margin: "0 0 4px" }}>{why.why}</p>
+          <p style={{ margin: 0 }}>{why.fix}</p>
+        </>
+      }
+    >
+      <span className="rae-codev__readonly" tabIndex={0} aria-label={`Read only. ${why.why} ${why.fix}`}>
+        ⚠ read only
+      </span>
+    </Tooltip>
+  );
+}
