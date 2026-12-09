@@ -2,7 +2,8 @@ import { IconChevronRight, IconRoute } from "@rae/design-system/icons";
 import type { Snapshot } from "@rae/schema";
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CHANGE_LETTER, changeOf } from "../../lib/diff.ts";
-import { type Crumb, routeAt, routeParams } from "../../lib/preview.ts";
+import { type Crumb, type RouteContext, type RouteParam, resolveRoute } from "../../lib/preview.ts";
+import { HiddenParams } from "./HiddenParams.tsx";
 import { NodeIcon } from "../NodeIcon.tsx";
 
 /*
@@ -10,15 +11,41 @@ import { NodeIcon } from "../NodeIcon.tsx";
  * its pattern and the parameters' values), then the breadcrumb bar, from the route's segments down
  * through the project's components on screen to the element shown in the details. Each on its own
  * line, so a long chain never squeezes the route. A crumb opens its details (as a pick in the page does).
+ * A parameter a proxy fills in (not in the URL) shows dashed; a click on it, or "Hidden segments",
+ * declares such parameters and their values for the project (HiddenParams).
  */
 
 /** Element crumbs kept on each side when the middle folds into "…". */
 const KEEP_START = 2;
 const KEEP_END = 3;
 
-export function PreviewCrumbs({ snapshot, pathname, crumbs, shown, onOpen }: { snapshot: Snapshot; pathname: string; crumbs: Crumb[]; shown?: string; onOpen: (id: string) => void }) {
-  const route = useMemo(() => routeAt(snapshot, pathname), [snapshot, pathname]);
-  const params = useMemo(() => (route?.route ? routeParams(route.route.url, pathname) : []), [route, pathname]);
+export function PreviewCrumbs({
+  snapshot,
+  pathname,
+  crumbs,
+  shown,
+  onOpen,
+  ctx,
+  onHidden,
+}: {
+  snapshot: Snapshot;
+  pathname: string;
+  crumbs: Crumb[];
+  shown?: string;
+  onOpen: (id: string) => void;
+  ctx: RouteContext;
+  onHidden: (hidden: Record<string, string>) => void;
+}) {
+  const hit = useMemo(() => resolveRoute(snapshot, pathname, ctx), [snapshot, pathname, ctx]);
+  const route = hit?.route;
+  const params = hit?.params ?? [];
+  // the hidden segments' editor, and the parameter it opened on
+  const [editing, setEditing] = useState<{ focus?: string }>();
+  const editParam = (p: RouteParam) => {
+    // an inferred one is declared as it's opened (its value as found, or none)
+    if (p.hidden === "inferred") onHidden({ ...ctx.hidden, [p.name]: p.value && p.value !== ctx.lang ? p.value : "" });
+    setEditing({ focus: p.name });
+  };
   const hasRoutes = useMemo(() => Object.values(snapshot.nodes).some((n) => n.kind === "route" && n.route?.kind === "page"), [snapshot]);
   // the middle of a long component chain folds into "…" (a click unfolds it, until the chain changes)
   const chainKey = crumbs.map((c) => c.id).join(">");
@@ -62,21 +89,47 @@ export function PreviewCrumbs({ snapshot, pathname, crumbs, shown, onOpen }: { s
     <>
       <div className="rae-crumbs" data-bar="route" role="navigation" aria-label="Route">
         {route?.route ? (
-          <button type="button" className="rae-crumbs__route" title={`Route ${route.route.url} — show its details`} onClick={() => onOpen(route.id)}>
-            <IconRoute size={13} aria-hidden />
-            <span className="rae-crumbs__url">{route.route.url}</span>
-            {params.map(([k, v]) => (
-              <span key={k} className="rae-crumbs__param">
-                {k} = {v || "∅"}
-              </span>
-            ))}
-          </button>
+          <>
+            <button type="button" className="rae-crumbs__route" title={`Route ${route.route.url} — show its details`} onClick={() => onOpen(route.id)}>
+              <IconRoute size={13} aria-hidden />
+              <span className="rae-crumbs__url">{route.route.url}</span>
+            </button>
+            {params.map((p) =>
+              p.hidden ? (
+                <button
+                  key={p.name}
+                  type="button"
+                  className="rae-crumbs__param"
+                  data-hidden={p.hidden}
+                  title={`${p.name}: not in the URL, filled in by a proxy or middleware (${p.hidden === "set" ? "you declared it" : "inferred: no route takes the path as written"}). Click to ${p.value ? "change" : "set"} its value.`}
+                  onClick={() => editParam(p)}
+                >
+                  {p.name} = {p.value || "?"}
+                </button>
+              ) : (
+                <span key={p.name} className="rae-crumbs__param">
+                  {p.name} = {p.value || "∅"}
+                </span>
+              ),
+            )}
+          </>
         ) : (
           <span className="rae-crumbs__route" data-none="" title={hasRoutes ? "No route of this project serves this path" : "This project declares no routes"}>
             <IconRoute size={13} aria-hidden />
             <span className="rae-crumbs__url">{pathname}</span>
             {hasRoutes && <span className="rae-crumbs__note">no route</span>}
           </span>
+        )}
+        {hasRoutes && (
+          <HiddenParams
+            snapshot={snapshot}
+            hidden={ctx.hidden ?? {}}
+            lang={ctx.lang}
+            onChange={onHidden}
+            open={!!editing}
+            focus={editing?.focus}
+            onOpenChange={(o) => setEditing(o ? {} : undefined)}
+          />
         )}
       </div>
       {all.length > 0 && (

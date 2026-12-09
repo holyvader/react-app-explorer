@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scan } from "../../scanner/src/scan.ts";
-import { crumbsOf, matchItem, projectFile, routeAt, routeMatches, routeParams } from "../src/lib/preview.ts";
+import { crumbsOf, hiddenMatch, matchItem, projectFile, resolveRoute, routeAt, routeMatches, routeParamNames, routeParams } from "../src/lib/preview.ts";
 
 // Two components named Button (different files), rendered from the same file on lines 6 and 7.
 async function project(): Promise<Snapshot> {
@@ -125,5 +125,73 @@ describe("live preview route bar", () => {
     expect(labels()).toEqual(["r:/", "r:(shop)/products/[id]", "e:RootLayout", "e:Product"]);
     // the file shown: its component on screen
     expect(labels(s.nodes[id("Card")]!.moduleId)).toEqual(["r:/", "r:(shop)/products/[id]", "e:RootLayout", "e:Product", "e:Card"]);
+  });
+});
+
+// Routes under a locale a proxy fills in: app/[var1]/[lang]/test, app/[var1]/[lang]/page, and a direct /[a]/[b]/[c].
+async function localeApp(): Promise<Snapshot> {
+  const dir = mkdtempSync(join(tmpdir(), "rae-preview-locale-"));
+  const write = (f: string, text: string) => {
+    mkdirSync(join(dir, f, ".."), { recursive: true });
+    writeFileSync(join(dir, f), text);
+  };
+  write("package.json", JSON.stringify({ name: "l", dependencies: { react: "*", next: "*" } }));
+  write("app/layout.tsx", "export default function RootLayout({ children }: { children: React.ReactNode }) {\n  return <html><body>{children}</body></html>;\n}\n");
+  write("app/[var1]/[lang]/test/page.tsx", "export default function TestPage() {\n  return <main />;\n}\n");
+  write("app/[var1]/[lang]/page.tsx", "export default function TenantHome() {\n  return <main />;\n}\n");
+  write("app/shop/[x]/[y]/page.tsx", "export default function Shop() {\n  return <main />;\n}\n");
+  try {
+    return await scan(dir, { cache: false, types: false, mergeSingleExport: false });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+let localeCached: Promise<Snapshot> | undefined;
+const loadLocale = () => (localeCached ??= localeApp());
+
+describe("hidden route segments", () => {
+  test("leaving parameters out of a pattern", () => {
+    expect(hiddenMatch("/[var1]/[lang]/test", "/something/test")).toBeUndefined();
+    expect(hiddenMatch("/[var1]/[lang]/test", "/something/test", new Set(), 1)).toEqual(["lang"]);
+    expect(hiddenMatch("/[var1]/[lang]/test", "/something/test", new Set(["lang"]))).toEqual(["lang"]);
+    // a locale's name goes first when either could be left out
+    expect(hiddenMatch("/[a]/[locale]", "/x", new Set(), 1)).toEqual(["locale"]);
+    expect(hiddenMatch("/[var1]/[lang]/test", "/something/en/test")).toEqual([]);
+  });
+
+  test("a path without the proxy's segment matches its route, inferred", async () => {
+    const s = await loadLocale();
+    const hit = resolveRoute(s, "/something/test", { lang: "de" });
+    expect(hit?.route.route?.url).toBe("/[var1]/[lang]/test");
+    expect(hit?.params).toEqual([
+      { name: "var1", value: "something" },
+      { name: "lang", value: "de", hidden: "inferred" },
+    ]);
+    // as written still wins when nothing is declared
+    expect(resolveRoute(s, "/something/en/test")?.params).toEqual([
+      { name: "var1", value: "something" },
+      { name: "lang", value: "en" },
+    ]);
+  });
+
+  test("declared hidden parameters win over a route taking the path as written", async () => {
+    const s = await loadLocale();
+    // `/acme/test` as written is /[var1]/[lang] with lang = "test", no locale: the test page instead
+    expect(routeAt(s, "/acme/test")?.route?.url).toBe("/[var1]/[lang]/test");
+    // a locale-looking value as written stays as written
+    expect(routeAt(s, "/acme/de")?.route?.url).toBe("/[var1]/[lang]");
+    // /shop/1: /shop/[x]/[y] with one left out, the first (a proxy prefixes) unless [y] is declared
+    expect(resolveRoute(s, "/shop/1")?.params.map((p) => `${p.name}:${p.hidden ?? "-"}`)).toEqual(["x:inferred", "y:-"]);
+    expect(resolveRoute(s, "/shop/1", { hidden: { y: "" } })?.params).toEqual([
+      { name: "x", value: "1" },
+      { name: "y", value: "", hidden: "set" },
+    ]);
+    // [lang] declared, with its value
+    const hit = resolveRoute(s, "/acme/test", { hidden: { lang: "pl" } });
+    expect(hit?.route.route?.url).toBe("/[var1]/[lang]/test");
+    expect(hit?.params.find((p) => p.name === "lang")).toEqual({ name: "lang", value: "pl", hidden: "set" });
+    // a URL showing the declared parameter still matches
+    expect(routeAt(s, "/acme/en/test", { hidden: { lang: "" } })?.route?.url).toBe("/[var1]/[lang]/test");
+    expect(routeParamNames(s)).toEqual(["lang", "var1", "x", "y"]);
   });
 });

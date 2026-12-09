@@ -160,10 +160,11 @@ export function raePreviewHook(viewers: string[]): void {
       }
     }
     const items = [...insts.values()].map((i) => ({ id: i.id, name: i.name, server: i.server || undefined, at: (i.frame && siteCache.get(i.frame)) || undefined, parent: i.parent }));
-    const text = JSON.stringify(items) + location.href + reactBuild();
+    const lang = document.documentElement.lang || undefined;
+    const text = JSON.stringify(items) + location.href + reactBuild() + lang;
     if (text !== lastSent) {
       lastSent = text;
-      post({ type: "tree", href: location.href, items, react: reactBuild() });
+      post({ type: "tree", href: location.href, items, react: reactBuild(), lang });
     }
     paint();
   };
