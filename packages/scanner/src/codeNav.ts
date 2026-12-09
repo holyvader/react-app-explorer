@@ -8,6 +8,7 @@ import { getNameOfDeclaration } from "typescript/ast/utils";
 import { API, type Project, type Snapshot as TsSnapshot, type Symbol as TsSymbol, SymbolFlags, type Type as TsType, TypeFormatFlags } from "typescript/async";
 import { type CompletionGroup, rankCompletions } from "@rae/schema/match";
 import { formatterFor, formatText } from "./formatter.ts";
+import { legacyConfigLayer } from "./tsconfigCompat.ts";
 import { tsgoPath } from "./types/tsgo.ts";
 
 /*
@@ -54,6 +55,8 @@ interface Session {
   layered: Set<string>;
   /** Bumped by each buffer change; the checker's snapshot has `applied`. */
   version: number;
+  /** Configs that set `baseUrl`, rewritten for TypeScript 7 (read again with each new snapshot). */
+  configs: Record<string, string>;
   applied: number;
 }
 
@@ -63,7 +66,7 @@ function sessionFor(root: string): Session {
   let s = sessions.get(root);
   if (!s) {
     const exe = tsgoPath();
-    s = { api: new API({ cwd: root, ...(exe ? { tsserverPath: exe } : {}) }), queue: Promise.resolve(), buffers: new Map(), layered: new Set(), version: 0, applied: 0 };
+    s = { api: new API({ cwd: root, ...(exe ? { tsserverPath: exe } : {}) }), queue: Promise.resolve(), buffers: new Map(), layered: new Set(), version: 0, applied: 0, configs: {} };
     sessions.set(root, s);
   }
   clearTimeout(s.timer);
@@ -199,9 +202,9 @@ async function prepare(root: string, file: string, line: number, col: number, re
   // text is in (prepared in the same update as a text change, it answers for the text before it)
   const prep = autoImports ? { prepareAutoImports: path } : {};
   const layer = () => {
-    const files: Record<string, string> = {};
+    const files: Record<string, string> = { ...s.configs };
     for (const p of s.layered) {
-      const t = s.buffers.get(p);
+      const t = s.buffers.get(p) ?? s.configs[p];
       if (t !== undefined) files[p] = t;
       else
         try {
@@ -215,6 +218,9 @@ async function prepare(root: string, file: string, line: number, col: number, re
   if (!s.snapshot || s.rev !== rev) {
     // files changed (another snapshot): read them again
     texts.clear();
+    // configs once rewritten stay in the layer: given as on disk now if they no longer need it
+    for (const p of Object.keys(s.configs)) s.layered.add(p);
+    s.configs = legacyConfigLayer(root);
     s.snapshot = s.snapshot
       ? await s.snapshot.update({ openFiles: [path], fileNotifications: { invalidateAll: true }, userPreferences: PREFERENCES, ...layer() })
       : await s.api.createSnapshot({ openFiles: [path], userPreferences: PREFERENCES, ...layer() });

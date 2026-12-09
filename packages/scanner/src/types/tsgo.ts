@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import type { PropDef } from "@rae/schema";
 import { API, SignatureKind, SymbolFlags, type Type, TypeFormatFlags } from "typescript/async";
 import type { DeclExtract, FileExtract, RawFn, RawHook } from "../extract/types.ts";
+import { legacyConfigLayer } from "../tsconfigCompat.ts";
 
 /**
  * Type enrichment via TypeScript 7 (Go, tsgo) through its async IPC API.
@@ -33,8 +34,11 @@ function clip(s: string): string {
   return s.length > MAX_TYPE ? s.slice(0, MAX_TYPE - 1) + "…" : s;
 }
 
-async function openChecker(api: API, files: string[], tsconfig?: string) {
-  const snapshot = await api.createSnapshot(tsconfig ? { openProjects: [tsconfig] } : { openFiles: files });
+async function openChecker(api: API, files: string[], tsconfig: string | undefined, rootDir: string) {
+  // configs written for TypeScript 5 (`baseUrl`): rewritten in a layer, or their aliases don't resolve
+  const configs = legacyConfigLayer(rootDir);
+  const layer = Object.keys(configs).length ? { fileSystem: { kind: "layer" as const, files: configs } } : {};
+  const snapshot = await api.createSnapshot(tsconfig ? { openProjects: [tsconfig], ...layer } : { openFiles: files, ...layer });
   const project = snapshot.getProjects()[0];
   if (!project) throw new Error("tsgo: no project loaded");
   return { snapshot, checker: project.checker };
@@ -152,12 +156,13 @@ async function runTypes(
   api: API,
   todo: FileExtract[],
   res: TypesResult,
-  opts: { tsconfig?: string; keyOf: (f: FileExtract) => string; onWarn?: (m: string) => void } & Progress,
+  opts: { tsconfig?: string; rootDir: string; keyOf: (f: FileExtract) => string; onWarn?: (m: string) => void } & Progress,
 ): Promise<TypesResult> {
   const { snapshot, checker: mainChecker } = await openChecker(
     api,
     todo.map((f) => f.absPath),
     opts.tsconfig,
+    opts.rootDir,
   );
   opts.kick();
   opts.ready?.();
