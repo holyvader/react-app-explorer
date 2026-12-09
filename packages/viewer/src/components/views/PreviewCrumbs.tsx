@@ -6,9 +6,10 @@ import { type Crumb, routeAt, routeParams } from "../../lib/preview.ts";
 import { NodeIcon } from "../NodeIcon.tsx";
 
 /*
- * The live preview's route bar: the route serving the page on screen (its pattern, the parameters'
- * values) and a breadcrumb from the route's segments down through the project's components on screen
- * to the element shown in the details. A crumb opens its details (as a pick in the page does).
+ * The live preview's two bars under the address: the route bar (the route serving the page on screen,
+ * its pattern and the parameters' values), then the breadcrumb bar, from the route's segments down
+ * through the project's components on screen to the element shown in the details. Each on its own
+ * line, so a long chain never squeezes the route. A crumb opens its details (as a pick in the page does).
  */
 
 /** Element crumbs kept on each side when the middle folds into "…". */
@@ -58,45 +59,50 @@ export function PreviewCrumbs({ snapshot, pathname, crumbs, shown, onOpen }: { s
 
   const all: (Crumb | "fold")[] = [...routes, ...shownElements];
   return (
-    <div className="rae-crumbs" role="navigation" aria-label="Route and breadcrumb">
-      {route?.route ? (
-        <button type="button" className="rae-crumbs__route" title={`Route ${route.route.url} — show its details`} onClick={() => onOpen(route.id)}>
-          <IconRoute size={13} aria-hidden />
-          <span className="rae-crumbs__url">{route.route.url}</span>
-          {params.map(([k, v]) => (
-            <span key={k} className="rae-crumbs__param">
-              {k} = {v || "∅"}
-            </span>
-          ))}
-        </button>
-      ) : (
-        <span className="rae-crumbs__route" data-none="" title={hasRoutes ? "No route of this project serves this path" : "This project declares no routes"}>
-          <IconRoute size={13} aria-hidden />
-          <span className="rae-crumbs__url">{pathname}</span>
-          {hasRoutes && <span className="rae-crumbs__note">no route</span>}
-        </span>
+    <>
+      <div className="rae-crumbs" data-bar="route" role="navigation" aria-label="Route">
+        {route?.route ? (
+          <button type="button" className="rae-crumbs__route" title={`Route ${route.route.url} — show its details`} onClick={() => onOpen(route.id)}>
+            <IconRoute size={13} aria-hidden />
+            <span className="rae-crumbs__url">{route.route.url}</span>
+            {params.map(([k, v]) => (
+              <span key={k} className="rae-crumbs__param">
+                {k} = {v || "∅"}
+              </span>
+            ))}
+          </button>
+        ) : (
+          <span className="rae-crumbs__route" data-none="" title={hasRoutes ? "No route of this project serves this path" : "This project declares no routes"}>
+            <IconRoute size={13} aria-hidden />
+            <span className="rae-crumbs__url">{pathname}</span>
+            {hasRoutes && <span className="rae-crumbs__note">no route</span>}
+          </span>
+        )}
+      </div>
+      {all.length > 0 && (
+        <div className="rae-crumbs" data-bar="crumbs" role="navigation" aria-label="Breadcrumb">
+          <ol className="rae-crumbs__list" ref={list} onScroll={(e) => e.currentTarget.toggleAttribute("data-cut", e.currentTarget.scrollLeft > 0)}>
+            {all.map((c, i) => (
+              <Fragment key={c === "fold" ? "fold" : `${c.kind}:${c.id}:${i}`}>
+                {i > 0 && (
+                  <li className="rae-crumbs__chevron" aria-hidden>
+                    <IconChevronRight size={12} />
+                  </li>
+                )}
+                <li>
+                  {c === "fold" ? (
+                    <button type="button" className="rae-crumbs__item" title={elements.slice(KEEP_START, -KEEP_END).map((e) => e.label).join(" › ")} onClick={() => setUnfolded(chainKey)}>
+                      …
+                    </button>
+                  ) : (
+                    item(c)
+                  )}
+                </li>
+              </Fragment>
+            ))}
+          </ol>
+        </div>
       )}
-      {all.length > 0 && <span className="rae-preview__sep" />}
-      <ol className="rae-crumbs__list" ref={list} onScroll={(e) => e.currentTarget.toggleAttribute("data-cut", e.currentTarget.scrollLeft > 0)}>
-        {all.map((c, i) => (
-          <Fragment key={c === "fold" ? "fold" : `${c.kind}:${c.id}:${i}`}>
-            {i > 0 && (
-              <li className="rae-crumbs__chevron" aria-hidden>
-                <IconChevronRight size={12} />
-              </li>
-            )}
-            <li>
-              {c === "fold" ? (
-                <button type="button" className="rae-crumbs__item" title={elements.slice(KEEP_START, -KEEP_END).map((e) => e.label).join(" › ")} onClick={() => setUnfolded(chainKey)}>
-                  …
-                </button>
-              ) : (
-                item(c)
-              )}
-            </li>
-          </Fragment>
-        ))}
-      </ol>
-    </div>
+    </>
   );
 }

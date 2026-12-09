@@ -17,7 +17,9 @@ const MAX_TYPE = 2000;
  * its truncation — it cuts long types to `"a" | ... 1 more ...` around 160 characters; MAX_TYPE caps them instead.
  */
 const FORMAT = TypeFormatFlags.NoTruncation | TypeFormatFlags.UseAliasDefinedOutsideCurrentScope | TypeFormatFlags.AllowUniqueESSymbolType;
-const MAX_PROPS = 40;
+/** A component's own props listed (the project's), and those it takes from libraries and TypeScript's lib (DOM attributes…). */
+const MAX_OWN_PROPS = 60;
+const MAX_INHERITED_PROPS = 250;
 const FILE_CONCURRENCY = 48;
 /** No progress for this long (no file answered, or the checker never got ready) → give up on types. */
 const STALL_MS = Number(process.env.RAE_TYPES_STALL_MS) || 60_000;
@@ -247,11 +249,17 @@ function makeProcessor(checker: Checker, keyOf: (f: FileExtract) => string) {
   }
 
   async function propsOf(t: TType): Promise<PropDef[]> {
-    const syms = (await checker.getPropertiesOfType(t)).slice(0, MAX_PROPS);
-    if (!syms.length) return [];
+    const all = await checker.getPropertiesOfType(t);
+    if (!all.length) return [];
+    // the project's own first (declared in one of its files, at least once), then the rest
+    const from = new Map(all.map((s) => [s, s.declarations.length && !s.declarations.some((d) => !propSource(d.path)) ? propSource(s.declarations[0]!.path) : undefined]));
+    const own = all.filter((s) => !from.get(s)).slice(0, MAX_OWN_PROPS);
+    // React's capture-phase twins (`onClickCapture`…) left out: as many again, and rarely what's looked for
+    const inherited = all.filter((s) => from.get(s) && !/^on[A-Z]\w*Capture$/.test(s.name)).slice(0, MAX_INHERITED_PROPS);
+    const syms = [...own, ...inherited];
     const types = await checker.getTypeOfSymbol(syms);
     const strs = await Promise.all(types.map(str));
-    return syms.map((s, i) => ({ name: s.name, type: strs[i], optional: !!(s.flags & SymbolFlags.Optional) }));
+    return syms.map((s, i) => ({ name: s.name, type: strs[i], optional: !!(s.flags & SymbolFlags.Optional), ...(from.get(s) ? { from: from.get(s) } : {}) }));
   }
 
   async function fillHook(h: RawHook, types: (TType | undefined)[], calleeType: TType | undefined) {
@@ -300,6 +308,21 @@ function makeProcessor(checker: Checker, keyOf: (f: FileExtract) => string) {
   }
 
   return processFile;
+}
+
+/**
+ * Where a declaration that isn't the project's is: its package (`@types/x` as `x`), or TypeScript's
+ * lib (`lib.dom`); `undefined` for the project's own files.
+ */
+export function propSource(path: string): string | undefined {
+  const nm = path.lastIndexOf("node_modules/");
+  // TypeScript's own lib files: bundled with tsgo, or in its package
+  const lib = /(?:^|[\\/])lib\.([\w.]+?)\.d\.ts$/.exec(path);
+  if (lib && (nm < 0 || /[\\/]typescript[\\/]|native-preview/.test(path))) return `lib.${lib[1]!.split(".")[0]}`;
+  if (nm < 0) return undefined;
+  const parts = path.slice(nm + "node_modules/".length).split("/");
+  const pkg = parts[0]!.startsWith("@") ? `${parts[0]}/${parts[1]}` : parts[0]!;
+  return pkg.startsWith("@types/") ? pkg.slice("@types/".length) : pkg;
 }
 
 /** Keep syntactic info (defaults) while preferring checker types. */

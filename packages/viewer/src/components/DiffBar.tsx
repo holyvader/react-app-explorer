@@ -3,7 +3,7 @@ import { IconAgent, IconBranch, IconOpen, IconRouteChain, IconComment } from "@r
 import type { SnapshotDiff } from "@rae/schema";
 import { useMemo } from "react";
 import { sideLabel } from "../lib/diff.ts";
-import { openRequestPage } from "../lib/editor.ts";
+import { openRequestPage } from "../lib/openPage.ts";
 import { useReview } from "../lib/review.ts";
 import { type DiffMode, diffModeOf, useExplorer } from "../store.ts";
 

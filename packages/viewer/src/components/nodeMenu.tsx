@@ -20,7 +20,6 @@ import {
   IconRouteChain,
   IconRemove,
   IconLayout,
-  IconOpen,
   IconRelations,
   IconSelect,
   IconUnwrap,
@@ -30,7 +29,6 @@ import { folderContents, folderExpansion, folderPath, foldersAbove, parentFolder
 import { isFiltered } from "../graph/packages.ts";
 import { downKinds, hasUndrawn, INVOKES, reachable, type EdgeKinds } from "../graph/relations.ts";
 import { fileOf } from "../lib/diff.ts";
-import { canOpenEditor, editorUrl, openInEditor } from "../lib/editor.ts";
 import { nodeIcon } from "../lib/kinds.tsx";
 import { displayName } from "../lib/displayName.ts";
 import { relationFilterOf, useExplorer } from "../store.ts";
@@ -105,7 +103,7 @@ function relationMenu(label: string, edges: Edge[], side: "from" | "to", anchor:
 /** Everything that can be done to a node, for its right-click menu. */
 export function nodeMenuEntries(id: string): MenuEntry[] {
   const st = useExplorer.getState();
-  const { snapshot: s, index, editor, editors } = st;
+  const { snapshot: s, index } = st;
   if (!s || !index) return [];
   const { expand, hideNode, hideNodes, arrange, addNodes } = st;
   const node = s.nodes[id];
@@ -152,14 +150,6 @@ export function nodeMenuEntries(id: string): MenuEntry[] {
   const multi = st.selection.length > 1 && st.selection.includes(id);
   entries.push({ type: "item", value: "select", label: "Select", icon: <IconSelect size={I} />, onSelect: () => st.selectMany([id]) });
   if (node.absPath) {
-    if (canOpenEditor(editors))
-      entries.push({
-        type: "item",
-        value: "open",
-        label: "Open in editor",
-        icon: <IconOpen size={I} />,
-        onSelect: () => void openInEditor(editorUrl(editor, node.absPath!, node.loc?.line, node.loc?.col)).catch((e: Error) => useExplorer.getState().notify(e.message)),
-      });
     entries.push({
       type: "item",
       value: "copy",

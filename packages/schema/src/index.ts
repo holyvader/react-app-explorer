@@ -142,6 +142,12 @@ export interface PropDef {
   default?: string;
   /** The type annotation as written in the source (kept when the type pass fills `type`): what a diff compares. */
   written?: string;
+  /**
+   * Where the prop is declared when it isn't the project's own: a package (`react` for `@types/react`'s
+   * DOM attributes, `@chakra-ui/react`) or TypeScript's lib (`lib.dom`). The details list the project's
+   * own props and keep these behind "Show more".
+   */
+  from?: string;
 }
 
 export interface ParamDef {

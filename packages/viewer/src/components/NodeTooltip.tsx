@@ -1,4 +1,5 @@
 import type { GraphNode, ParamDef, Snapshot } from "@rae/schema";
+import { otherProps, ownProps } from "../lib/props.ts";
 import { createContext, type CSSProperties, type ReactNode, useContext, useState } from "react";
 import { createPortal } from "react-dom";
 import { tokenVar } from "@rae/design-system";
@@ -263,12 +264,15 @@ function kindContent(n: GraphNode, s: Snapshot, index: GraphIndex): ReactNode {
   switch (n.kind) {
     case "component": {
       const renders = [...new Set(out.filter((e) => e.kind === "renders").map((e) => e.to))].map((id) => s.nodes[id]).filter((x): x is GraphNode => !!x);
+      // the project's own props; those from libraries and lib.dom only counted
+      const own = ownProps(n.props);
+      const inherited = otherProps(n.props).length;
       return (
         <>
           <Section label="Props">
-            {n.props?.length ? (
+            {own.length ? (
               <div className="rae-tip__code">
-                {n.props.slice(0, MAX_ROWS).map((p) => (
+                {own.slice(0, MAX_ROWS).map((p) => (
                   <div key={p.name}>
                     <Tok k="name">{p.name}</Tok>
                     <Tok k="punct">{p.optional ? "?: " : ": "}</Tok>
@@ -281,10 +285,11 @@ function kindContent(n: GraphNode, s: Snapshot, index: GraphIndex): ReactNode {
                     )}
                   </div>
                 ))}
-                <More total={n.props.length} />
+                <More total={own.length} />
+                {inherited > 0 && <span className="rae-tip__more">+{inherited} from libraries</span>}
               </div>
             ) : (
-              <div className="rae-tip__empty">none</div>
+              <div className="rae-tip__empty">{inherited ? `none of its own, ${inherited} from libraries` : "none"}</div>
             )}
           </Section>
           {hookNames(n, s).length > 0 && (

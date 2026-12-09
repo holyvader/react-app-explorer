@@ -26,7 +26,7 @@ import "./preview.css";
  * in inspect mode, where a click selects it (the details open on it, the file tree reveals it, its
  * instances stay outlined); a right-click on one is its menu (Select in inspector, its code, Open in
  * another view; ⇧ keeps the page's own menu). A selection elsewhere (the file tree, Find) flashes
- * its instances. Under the bar, the route on screen and a breadcrumb (PreviewCrumbs): route segments,
+ * its instances. Under the bar, the route on screen on a bar of its own, then a breadcrumb bar (PreviewCrumbs): route segments,
  * then the components on screen down to the one shown; a crumb opens its details. Any dev server and bundler: nothing in the app is changed.
  */
 

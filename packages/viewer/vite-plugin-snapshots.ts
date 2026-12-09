@@ -3,7 +3,6 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Plugin } from "vite";
-import { installedEditors } from "../scanner/src/editors.ts";
 import { codeRequest } from "../scanner/src/codeNav.ts";
 import { gitFetch, gitOverview, gitPull, isBranchName, gitRequests, gitReviewThreads, gitSource, gitTools, parseDiffRequest, refreshTools } from "../scanner/src/gitApi.ts";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopRun } from "../scanner/src/scripts.ts";
@@ -64,7 +63,6 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   POST /api/scan {path, types, merge, diff?} → runs the scanner CLI (under Bun), snapshot lands in the
  *                                                snapshots dir (diff: base / head / request refs)
  *   GET /api/code/definition|usages|hover|typeDefinition?path=&file=&line=&col=&rev=, /problems?path&file, /search?path&q&regex&case&word (Code view)
- *   GET /api/editors          → { editors: ["idea", "vscode"…] | null } (null: the OS couldn't be asked)
  *   GET /api/git?path=…, /api/git/requests?path=… → repo, branches; open pull / merge requests
  *   GET /api/git/changes?path=… → uncommitted changes; POST /api/git/revert {path} → back to the last commit (backup first)
  *   GET /api/ports?port=… → {listeners: [{pid, command}]}; POST /api/ports/free {port, pids} → {killed} (scanner/src/ports.ts)
@@ -170,11 +168,6 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       server.middlewares.use("/api", (req, res, next) => {
         if (!isTrusted(req)) return json(res, 403, { error: "Forbidden: the snapshot API only serves the local viewer" });
         next();
-      });
-
-      // the editors the OS can open files with (their URL schemes), for "Open in editor"
-      server.middlewares.use("/api/editors", async (req, res) => {
-        json(res, 200, await installedEditors(new URL(req.url ?? "/", "http://x").searchParams.has("refresh")));
       });
 
       // the Code view's go to declaration / find usages (TypeScript's checker, scanner/src/codeNav.ts)

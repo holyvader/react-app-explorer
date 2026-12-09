@@ -1,7 +1,7 @@
 import type { ReviewThread } from "@rae/schema";
 import { Popover } from "@rae/design-system";
 import { IconComment } from "@rae/design-system/icons";
-import { openRequestPage } from "../../lib/editor.ts";
+import { openRequestPage } from "../../lib/openPage.ts";
 import { ago, useReview } from "../../lib/review.ts";
 import { useExplorer } from "../../store.ts";
 import "./review.css";

@@ -1,10 +1,9 @@
 import type { GraphNode } from "@rae/schema";
-import { ActionIconButton, BoundaryChip, Box, Button, Code, CodeChip, CodeToken, Eyebrow, Flex, HStack, KindChip, KindTile, Panel, PanelBar, PanelHeader, Stack, TagChip, Text, textPx, Wrap } from "@rae/design-system";
-import { IconArrowDown, IconArrowUp, IconClose, IconCopy, IconDetailsClose, IconFocus, IconInvokes, IconOpen, IconPlus, IconRenderedBy, IconRenders, IconRouteChain } from "@rae/design-system/icons";
+import { ActionIconButton, BoundaryChip, Box, Button, Code, CodeChip, CodeToken, Flex, HStack, KindChip, KindTile, Panel, PanelBar, PanelHeader, Stack, TagChip, Text, textPx, Wrap } from "@rae/design-system";
+import { IconArrowDown, IconArrowUp, IconClose, IconCopy, IconDetailsClose, IconFocus, IconInvokes, IconPlus, IconRenderedBy, IconRenders, IconRouteChain } from "@rae/design-system/icons";
 import { type ReactNode, useMemo } from "react";
 import { childEdges, downKinds, INVOKES, parentEdges } from "../graph/relations.ts";
 import { CHANGE_WORD } from "../lib/diff.ts";
-import { canOpenEditor, EDITORS, editorUrl, openInEditor } from "../lib/editor.ts";
 import { KIND_META, fileNote, routeCaption } from "../lib/kinds.tsx";
 import { SIDEBAR_WIDTH, useExplorer, useRelationFilter } from "../store.ts";
 import { isFolder } from "../graph/drawn.ts";
@@ -13,12 +12,11 @@ import { FolderDetails } from "./FolderDetails.tsx";
 import { routeOf } from "../graph/drawn.ts";
 import { RenderTree } from "./RenderTree.tsx";
 import { countElements } from "../lib/renderTree.ts";
-import { SourceCode } from "./Code.tsx";
 import { TypeText } from "./TypeText.tsx";
 import { Section } from "./Section.tsx";
-import { shownType } from "../lib/typeText.ts";
 import { CodeRow, Params } from "./details/CodeRows.tsx";
-import { ComponentProps, Generics, Signature } from "./details/Signature.tsx";
+import { ComponentProps, Generics, PropRows, Signature } from "./details/Signature.tsx";
+import { ownProps } from "../lib/props.ts";
 import { CacheView, MiddlewareView, RouteInfoView } from "./details/Route.tsx";
 import { NodeChip, RelationList } from "./details/Relations.tsx";
 import { DiffLines, DiffView } from "./details/Diff.tsx";
@@ -46,8 +44,6 @@ export function DetailsPanel() {
   const multiSelected = useExplorer((s) => !s.inspectedId && s.selection.length > 1);
   const filter = useRelationFilter();
   const diffOverlay = useExplorer((s) => s.diffOverlay);
-  const editor = useExplorer((s) => s.editor);
-  const hasEditor = useExplorer((s) => canOpenEditor(s.editors));
   const { select, expand, addNodes, inspect } = useExplorer.getState();
   // closing a file-tree inspection goes back to the diagram's selection (if any)
   const closeDetails = () => (useExplorer.getState().inspectedId ? inspect(undefined) : select(undefined));
@@ -87,13 +83,12 @@ export function DetailsPanel() {
   const reads = contextsRead(snapshot, node);
   const provides = node.kind === "component" ? contextsProvided(node) : [];
   const contexts = reads.length + provides.length ? contextUses(snapshot) : undefined;
-  const open = node.absPath && hasEditor ? editorUrl(editor, node.absPath, node.loc?.line, node.loc?.col) : undefined;
   const change = diffOverlay ? snapshot?.diff?.nodes[node.id] : undefined;
   const kindWord = node.route ? routeCaption(node.route) : (node.kind === "type" && node.typeKind && node.typeKind !== "type" ? node.typeKind : meta.label).toLowerCase();
   const tags = [fileNote(node), node.isAsync ? "async" : undefined].filter((t): t is string => !!t);
   const renders = [...new Set((index.out.get(node.id) ?? []).filter((e) => e.kind === "renders").map((e) => e.to))];
   // Uses / Used by leave out what another section already lists: declarations (Declares, and the
-  // "in <file>" chip), renders (Renders), the project's hooks (Custom hooks), a route's files and its
+  // "in <file>" chip), renders (Render tree), the project's hooks (Custom hooks), a route's files and its
   // middleware (Route)
   const customHookIds = new Set(customHooks.map((h) => h.id));
   const uses = relations.children.filter(
@@ -112,7 +107,7 @@ export function DetailsPanel() {
     fnLike && node.signature && !node.signature.params.length && "no inputs",
     (node.kind === "component" || fnLike) && !reads.length && !provides.length && "no context",
     (node.kind === "component" || node.kind === "hook") && !customHooks.length && !otherHooks.length && "no hooks",
-    // Uses leaves out what Renders and Hooks list: with those, it's only "nothing else"
+    // Uses leaves out what the render tree and Hooks list: with those, it's only "nothing else"
     !uses.length && (renders.length || customHooks.length ? "uses nothing else" : "uses nothing"),
     !usedBy.length && !unusedExport && "used by nothing shown",
     snapshot.diff && !change && "not changed in this diff",
@@ -180,22 +175,6 @@ export function DetailsPanel() {
           </Text>
           {node.absPath && (
             <ActionIconButton label="Copy path" icon={<IconCopy />} size="2xs" color="fg.subtle" onClick={() => navigator.clipboard.writeText(`${node.absPath}:${node.loc?.line ?? 1}`)} />
-          )}
-          {open && (
-            <Button
-              size="2xs"
-              h="24px"
-              px="2"
-              variant="outline"
-              borderColor="border.emphasized"
-              rounded="5px"
-              fontSize={textPx(11.5)}
-              fontWeight="normal"
-              flexShrink={0}
-              onClick={() => void openInEditor(open).catch((e: Error) => useExplorer.getState().notify(e.message))}
-            >
-              <IconOpen size={12} /> Open in {EDITORS.find((e) => e.value === editor)?.label ?? "editor"}
-            </Button>
           )}
         </Flex>
 
@@ -294,27 +273,13 @@ export function DetailsPanel() {
 
       {/* components: their props (no output: a component always returns an element) */}
       {node.kind === "component" && hasProps ? (
-        <Section title="Props" count={node.props?.length || undefined}>
+        <Section title="Props" count={ownProps(node.props).length || undefined}>
           <ComponentProps node={node} />
         </Section>
       ) : null}
       {node.kind !== "component" && node.props && node.props.length > 0 && (
-        <Section title="Props" count={node.props.length}>
-          <Stack gap="0.5">
-            {node.props.map((p) => (
-              <CodeRow key={p.name}>
-                <CodeToken kind="name">{p.name}</CodeToken>
-                <CodeToken kind="punct">{p.optional ? "?: " : ": "}</CodeToken>
-                <TypeText text={shownType(p) ?? "unknown"} owner={node} optional={p.optional} />
-                {p.default && (
-                  <>
-                    <CodeToken kind="punct"> = </CodeToken>
-                    <SourceCode text={p.default} />
-                  </>
-                )}
-              </CodeRow>
-            ))}
-          </Stack>
+        <Section title="Props" count={ownProps(node.props).length || undefined}>
+          <PropRows key={node.id} node={node} />
         </Section>
       )}
 
@@ -384,16 +349,6 @@ export function DetailsPanel() {
         </Section>
       )}
 
-      {renders.length > 0 && (
-        <Section title="Renders" count={renders.length}>
-          <Wrap gap="1.5">
-            {renders.map((id) => (
-              <NodeChip key={id} id={id} anchor={node.id} />
-            ))}
-          </Wrap>
-        </Section>
-      )}
-
       {DECLARES_SECTION && declared.length > 0 && (
         <Section title="Declares" count={declared.length}>
           <Wrap gap="1.5">
@@ -458,22 +413,6 @@ export function DetailsPanel() {
         </Stack>
       )}
 
-      <Section title="Details" defaultOpen={false}>
-        <Stack gap="3">
-          <Box>
-            <Eyebrow>Exports</Eyebrow>
-            <Text fontSize="sm" mt="1" color={node.exportNames?.length ? "fg" : "fg.muted"}>
-              {node.exportNames?.length ? node.exportNames.join(", ") : "not exported"}
-            </Text>
-          </Box>
-          <Box>
-            <Eyebrow>Id</Eyebrow>
-            <Text fontFamily="mono" fontSize="xs" color="fg.muted" mt="1" wordBreak="break-all">
-              {node.id}
-            </Text>
-          </Box>
-        </Stack>
-      </Section>
     </Panel>
   );
 }

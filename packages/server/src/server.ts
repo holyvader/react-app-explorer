@@ -12,7 +12,6 @@ import { arch, homedir, release, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { gitFetch, gitOverview, gitPath, gitPull, gitRequests, gitReviewThreads, gitSource, gitTools, isRequestUrl, parseDiffRequest, refreshTools } from "@rae/scanner/git";
-import { installedEditors } from "@rae/scanner/editors";
 import { closeCodeNav, codeRequest } from "@rae/scanner/code-nav";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopAllRuns, stopRun, type RunEvent } from "@rae/scanner/scripts";
 import { runScanJob, type ScanEvent } from "@rae/scanner/job";
@@ -146,8 +145,6 @@ function listDir(path: string) {
 }
 
 /** The running scan: its snapshot file (once written) and how to stop it. */
-const EDITOR_SCHEMES = new Set(["idea:", "webstorm:", "vscode:", "cursor:", "zed:"]);
-
 type ScanJob = { file?: string; abort: AbortController };
 let scanning: ScanJob | undefined;
 
@@ -227,9 +224,7 @@ async function api(req: Request, url: URL): Promise<Response> {
     return json(r.body, r.status);
   }
 
-  // the editors the OS can open files with (their URL schemes), for "Open in editor"
-  if (path === "/api/editors") return json(await installedEditors(url.searchParams.has("refresh")));
-  // Open a file in an editor: the app's web view won't follow other apps' URL schemes, so the OS does.
+  // Open a pull / merge request's page in the default browser: the app's web view stays on the sidecar.
   if (path === "/api/open") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
@@ -239,11 +234,11 @@ async function api(req: Request, url: URL): Promise<Response> {
     } catch {
       return json({ error: "Invalid URL" }, 400);
     }
-    // editors, and pull / merge request pages: never hand arbitrary URLs (file:, http:, other apps) to the OS
-    if (!EDITOR_SCHEMES.has(url.protocol) && !isRequestUrl(url.href)) return json({ error: `Not an editor or pull / merge request link: ${url.protocol}` }, 400);
+    // pull / merge request pages only: never hand arbitrary URLs (file:, other apps' schemes) to the OS
+    if (!isRequestUrl(url.href)) return json({ error: "Not a pull / merge request link" }, 400);
     // no control characters or quotes in what goes to the OS (the URL is otherwise percent-encoded)
     // oxlint-disable-next-line no-control-regex -- deliberately matching control characters
-    if (/[\u0000-\u001f\u007f"]/.test(url.href)) return json({ error: "Invalid characters in the editor link" }, 400);
+    if (/[\u0000-\u001f\u007f"]/.test(url.href)) return json({ error: "Invalid characters in the link" }, 400);
     // never through a shell: on Windows `cmd /c start` would treat `&`, `|`… in the URL as commands
     const cmd =
       process.platform === "darwin"
@@ -254,8 +249,8 @@ async function api(req: Request, url: URL): Promise<Response> {
     const p = Bun.spawnSync(cmd, { stdout: "ignore", stderr: "pipe" });
     if (p.exitCode !== 0) {
       const err = p.stderr.toString().trim() || `exit ${p.exitCode}`;
-      log(`open in editor failed: ${url.protocol} ${err}`);
-      return json({ error: `Couldn't open the editor: ${err}. Is it installed, and does it handle ${url.protocol}// links?` }, 500);
+      log(`open failed: ${err}`);
+      return json({ error: `Couldn't open the page: ${err}` }, 500);
     }
     return json({ ok: true });
   }

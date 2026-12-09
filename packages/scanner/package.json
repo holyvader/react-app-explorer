@@ -18,7 +18,6 @@
     "./scan": "./src/scan.ts",
     "./job": "./src/job.ts",
     "./git": "./src/gitApi.ts",
-    "./editors": "./src/editors.ts",
     "./scripts": "./src/scripts.ts",
     "./agent": "./src/agent.ts",
     "./refresh": "./src/refresh.ts",
