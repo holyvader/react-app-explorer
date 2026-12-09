@@ -102,7 +102,7 @@ export function routeMatches(pattern: string, pathname: string): boolean {
 }
 
 /** The files of the route on screen and of the routes around it (layouts, templates…). */
-function routeFiles(s: Snapshot, href: string): Set<string> {
+function routeFiles(s: Snapshot, href: string, ctx?: RouteContext): Set<string> {
   let pathname = "/";
   try {
     pathname = new URL(href).pathname;
@@ -110,11 +110,17 @@ function routeFiles(s: Snapshot, href: string): Set<string> {
     /* "/" */
   }
   const out = new Set<string>();
-  for (const n of Object.values(s.nodes)) {
-    if (n.kind !== "route" || !n.route || n.route.kind !== "page" || !routeMatches(n.route.url, pathname)) continue;
+  const addChain = (n: GraphNode) => {
     for (let r: GraphNode | undefined = n; r?.route; r = r.route.parent ? s.nodes[r.route.parent] : undefined)
       for (const id of Object.values(r.route.files)) if (id && s.nodes[id]) out.add(s.nodes[id]!.filePath);
+  };
+  for (const n of Object.values(s.nodes)) {
+    if (n.kind !== "route" || !n.route || n.route.kind !== "page" || !routeMatches(n.route.url, pathname)) continue;
+    addChain(n);
   }
+  // the route a proxy-filled segment hides (no route takes the path as written, or one is declared)
+  const hit = resolveRoute(s, pathname, ctx);
+  if (hit) addChain(hit.route);
   return out;
 }
 
@@ -151,9 +157,9 @@ export function matchItem(s: Snapshot, item: Pick<PreviewItem, "name" | "at">, h
 }
 
 /** Every instance matched: instance id → node id. */
-export function matchItems(s: Snapshot, items: PreviewItem[], href: string): Map<number, string> {
+export function matchItems(s: Snapshot, items: PreviewItem[], href: string, ctx?: RouteContext): Map<number, string> {
   let routes: Set<string> | undefined;
-  const lazyRoutes = () => (routes ??= routeFiles(s, href));
+  const lazyRoutes = () => (routes ??= routeFiles(s, href, ctx));
   const out = new Map<number, string>();
   for (const it of items) {
     const n = matchItem(s, it, href, lazyRoutes);
@@ -193,21 +199,157 @@ function moreSpecific(a: number[], b: number[]): boolean {
   return a.length > b.length;
 }
 
+/*
+ * Hidden segments: a proxy / middleware may fill a route's parameter in that the URL doesn't show
+ * (`/something/test` rewritten to `/something/en/test`, served by `/[var1]/[lang]/test`). Such a
+ * parameter is dropped from the pattern before matching:
+ * - declared ones (the user's, per project: name → value, "" when the value isn't known) are always
+ *   dropped where a route has them, so a route under `[lang]` serves the path over one that would take
+ *   it as written;
+ * - otherwise, when no route takes the path as written, the fewest single dynamic segments are dropped
+ *   (a locale's name first): an inferred hidden parameter. A route taking it as written only by giving
+ *   a locale parameter a value no locale has (`/acme/test` as `/[var1]/[lang]`) counts as none.
+ * A hidden parameter's value: the declared one, else for a locale's name the page's `<html lang>`.
+ */
+
+/** What the route on screen is matched with: the user's hidden parameters, the page's language. */
+export interface RouteContext {
+  /** Parameters the proxy fills in, name → value ("": not known). */
+  hidden?: Record<string, string>;
+  /** The page's `<html lang>`. */
+  lang?: string;
+}
+
+export interface RouteParam {
+  name: string;
+  value: string;
+  /** Not in the URL: `set` by the user, or `inferred` (no route takes the path as written). */
+  hidden?: "set" | "inferred";
+}
+
+export interface RouteHit {
+  route: GraphNode;
+  params: RouteParam[];
+}
+
+/** Names a locale parameter goes by. */
+const LOCALE_NAME = /^(lang|language|locale|lng|lc|loc|i18n|hl)$/i;
+export const isLocaleParam = (name: string) => LOCALE_NAME.test(name);
+/** A value a locale parameter could have: `en`, `pt-BR`, `zh_Hant`. */
+const looksLikeLocale = (v: string) => /^[a-z]{2,3}([-_][a-z0-9]{2,4})?$/i.test(v);
+
+/** A segment's single parameter (`[lang]`, `$lang`), none for catch-alls and static ones. */
+function paramOf(seg: string): string | undefined {
+  if (/^\[\[?\.\.\./.test(seg) || seg === "$") return undefined;
+  return /^\[(.+)\]$/.exec(seg)?.[1] ?? /^\$(.+)$/.exec(seg)?.[1];
+}
+
+/**
+ * A pattern matched against a pathname with some of its single parameters left out of the URL:
+ * `must` are always left out (where the pattern has them), up to `may` more may be. The fewest left
+ * out wins (locale names first); undefined when it can't match.
+ */
+export function hiddenMatch(pattern: string, pathname: string, must: ReadonlySet<string> = new Set(), may = 0): string[] | undefined {
+  const want = pattern.split("/").filter(Boolean);
+  const forced = want.filter((w) => {
+    const p = paramOf(w);
+    return p !== undefined && must.has(p);
+  });
+  const rest = want.filter((w) => !forced.includes(w));
+  const visible = (drop: string[]) => `/${rest.filter((w) => !drop.includes(w)).join("/")}`;
+  const names = (segs: string[]) => segs.map((w) => paramOf(w)!);
+  if (routeMatches(visible([]), pathname)) return names(forced);
+  if (may <= 0) return undefined;
+  // single parameters that may be dropped, a locale's first
+  const optional = rest.filter((w) => paramOf(w) !== undefined).sort((a, b) => Number(LOCALE_NAME.test(paramOf(b)!)) - Number(LOCALE_NAME.test(paramOf(a)!)));
+  let best: string[] | undefined;
+  const pick = (from: number, chosen: string[]) => {
+    if (chosen.length && routeMatches(visible(chosen), pathname) && (!best || chosen.length < best.length)) best = [...chosen];
+    if (chosen.length >= may || (best && chosen.length >= best.length)) return;
+    for (let i = from; i < optional.length; i++) pick(i + 1, [...chosen, optional[i]!]);
+  };
+  pick(0, []);
+  return best ? [...names(forced), ...names(best)] : undefined;
+}
+
+/** The pattern without its hidden parameters' segments. */
+function visiblePattern(pattern: string, hidden: readonly string[]): string {
+  return `/${pattern
+    .split("/")
+    .filter(Boolean)
+    .filter((w) => {
+      const p = paramOf(w);
+      return p === undefined || !hidden.includes(p);
+    })
+    .join("/")}`;
+}
+
+/** Inferred hidden parameters: at most this many per route. */
+const MAX_INFERRED = 2;
+
 /** The page route serving a pathname: the most specific of those matching it (as the routers pick). */
-export function routeAt(s: Snapshot, pathname: string): GraphNode | undefined {
-  let best: GraphNode | undefined;
-  let bestSpec: number[] = [];
+export function routeAt(s: Snapshot, pathname: string, ctx: RouteContext = {}): GraphNode | undefined {
+  return resolveRoute(s, pathname, ctx)?.route;
+}
+
+/** The page route serving a pathname and its parameters' values, hidden ones included. */
+export function resolveRoute(s: Snapshot, pathname: string, ctx: RouteContext = {}): RouteHit | undefined {
+  const declared = new Set(Object.keys(ctx.hidden ?? {}));
+  const pages = Object.values(s.nodes).filter((n) => n.kind === "route" && n.route?.kind === "page" && s.diff?.nodes[n.id] !== "removed");
+  const none = new Set<string>();
+  // as written, a locale parameter taking a value no locale has (`/acme/test` as /[var1]/[lang]) is
+  // doubtful: a proxy more likely filled the locale in
+  const plausible = (url: string, hidden: string[]) =>
+    routeParams(visiblePattern(url, hidden), pathname).every(([k, v]) => !isLocaleParam(k) || looksLikeLocale(v) || v === ctx.lang);
+  const pickBest = (must: ReadonlySet<string>, may: number, strict = false) => {
+    let best: { n: GraphNode; spec: number[]; hidden: string[] } | undefined;
+    for (const n of pages) {
+      const hidden = hiddenMatch(n.route!.url, pathname, must, may);
+      if (!hidden || (strict && !plausible(n.route!.url, hidden))) continue;
+      // specificity of what the URL shows; then fewer inferred drops, then the main route over a parallel slot
+      const spec = specificity(visiblePattern(n.route!.url, hidden));
+      const inferred = hidden.filter((h) => !declared.has(h)).length;
+      const better =
+        !best ||
+        moreSpecific(spec, best.spec) ||
+        (spec.join() === best.spec.join() &&
+          (inferred < best.hidden.filter((h) => !declared.has(h)).length ||
+            (best.n.route?.segmentKind === "slot" && n.route!.segmentKind !== "slot")));
+      if (better) best = { n, spec, hidden };
+    }
+    return best;
+  };
+  // declared ones left out; else the URL as written (it may show a declared one: `/x/de/test`); else
+  // inferred; else as written after all
+  const best = pickBest(declared, 0, true) ?? pickBest(none, 0, true) ?? pickBest(declared, MAX_INFERRED) ?? pickBest(none, 0);
+  if (!best) return undefined;
+  const url = best.n.route!.url;
+  const shown = new Map(routeParams(visiblePattern(url, best.hidden), pathname));
+  const params: RouteParam[] = [];
+  for (const w of url.split("/").filter(Boolean)) {
+    const rest = /^\[\[?\.\.\.(.+?)\]\]?$/.exec(w);
+    const name = rest ? rest[1]! : w === "$" ? "_splat" : paramOf(w);
+    if (!name) continue;
+    if (best.hidden.includes(name)) {
+      const set = ctx.hidden?.[name];
+      const value = set || (LOCALE_NAME.test(name) && ctx.lang ? ctx.lang : "");
+      params.push({ name, value, hidden: declared.has(name) ? "set" : "inferred" });
+    } else if (shown.has(name)) params.push({ name, value: shown.get(name)! });
+  }
+  return { route: best.n, params };
+}
+
+/** Every dynamic parameter name the project's page routes use (for declaring hidden ones). */
+export function routeParamNames(s: Snapshot): string[] {
+  const out = new Set<string>();
   for (const n of Object.values(s.nodes)) {
-    if (n.kind !== "route" || n.route?.kind !== "page" || s.diff?.nodes[n.id] === "removed" || !routeMatches(n.route.url, pathname)) continue;
-    const spec = specificity(n.route.url);
-    // a parallel route's slot (`@modal`) serves the same URL: the main one first
-    const slot = n.route.segmentKind === "slot";
-    if (!best || moreSpecific(spec, bestSpec) || (spec.join() === bestSpec.join() && best.route?.segmentKind === "slot" && !slot)) {
-      best = n;
-      bestSpec = spec;
+    if (n.kind !== "route" || n.route?.kind !== "page") continue;
+    for (const w of n.route.url.split("/")) {
+      const p = paramOf(w);
+      if (p) out.add(p);
     }
   }
-  return best;
+  return [...out].sort();
 }
 
 /** A route and the routes around it, the root first. */
@@ -285,14 +427,14 @@ export interface Crumb {
  * screen: down to the page's component, else the route alone. Repeats in a row (a component rendering
  * itself through a library) are one crumb.
  */
-export function crumbsOf(s: Snapshot, items: PreviewItem[], matched: Map<number, string>, href: string, shown?: string): Crumb[] {
+export function crumbsOf(s: Snapshot, items: PreviewItem[], matched: Map<number, string>, href: string, shown?: string, ctx?: RouteContext): Crumb[] {
   let pathname = "/";
   try {
     pathname = new URL(href).pathname;
   } catch {
     /* "/" */
   }
-  const route = routeAt(s, pathname);
+  const route = routeAt(s, pathname, ctx);
   const out: Crumb[] = route ? routeChain(s, route).map((r) => ({ id: r.id, label: routeLabel(s, r), kind: "route" as const })) : [];
   const page = route ? pageComponent(s, route) : undefined;
   const byId = new Map(items.map((it) => [it.id, it]));

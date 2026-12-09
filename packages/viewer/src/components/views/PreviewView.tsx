@@ -4,7 +4,7 @@ import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkerAnswers } from "../../lib/codeEditor.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf, sourceOf } from "../../lib/diff.ts";
-import { crumbsOf, marksOf, matchItems } from "../../lib/preview.ts";
+import { crumbsOf, marksOf, matchItems, type RouteContext } from "../../lib/preview.ts";
 import { PreviewCrumbs } from "./PreviewCrumbs.tsx";
 import { useScripts } from "../../lib/scripts.ts";
 import { readSetting, usePersistentState, writeSetting } from "../../lib/settings.ts";
@@ -90,7 +90,10 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
   const [inspect, setInspect] = useState(false);
   const afterPick = useRef(() => {});
   const [labels, setLabels] = usePersistentState<"changed" | "all">("rae.previewLabels", "changed");
-  const [page, setPage] = useState<{ href: string; items: PreviewItem[] }>({ href: "", items: [] });
+  const [page, setPage] = useState<{ href: string; items: PreviewItem[]; lang?: string }>({ href: "", items: [] });
+  // route parameters a proxy fills in that the URL doesn't show (name → value), kept per project
+  const [hidden, setHidden] = usePersistentState<Record<string, string>>(`rae.hiddenParams:${root}`, {});
+  const routeCtx = useMemo<RouteContext>(() => ({ hidden, lang: page.lang }), [hidden, page.lang]);
   const [menu, setMenu] = useState<{ id: string; at: { x: number; y: number } }>();
   // the component under the pointer while picking: the diagram's tooltip over it (window coordinates)
   const [tip, setTip] = useState<TipState | null>(null);
@@ -142,12 +145,12 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
       const m = e.data as PreviewFromPage;
       if (!m || m.rae !== "preview") return;
       if (m.type === "tree") {
-        setPage({ href: m.href, items: m.items });
+        setPage({ href: m.href, items: m.items, lang: m.lang });
         const at = originOf(targetRef.current);
         setBuilds((b) => (b[at] === m.react ? b : { ...b, [at]: m.react }));
       }
       else if (m.type === "ready") {
-        setPage((p) => ({ href: m.href, items: p.href === m.href ? p.items : [] }));
+        setPage((p) => ({ href: m.href, items: p.href === m.href ? p.items : [], lang: p.lang }));
         if (marksMsg.current) send(marksMsg.current);
       }
       else if (m.type === "pick") {
@@ -170,7 +173,7 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
     return () => removeEventListener("message", onMessage);
   }, []);
 
-  const matched = useMemo(() => matchItems(snapshot, page.items, page.href), [snapshot, page]);
+  const matched = useMemo(() => matchItems(snapshot, page.items, page.href, routeCtx), [snapshot, page, routeCtx]);
   useEffect(() => {
     matchedRef.current = matched;
   }, [matched]);
@@ -211,7 +214,7 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
     }
   })();
   // the route bar's breadcrumb: the route's segments, then the components on screen down to the one shown
-  const crumbs = useMemo(() => crumbsOf(snapshot, page.items, matched, page.href, shown ?? undefined), [snapshot, page, matched, shown]);
+  const crumbs = useMemo(() => crumbsOf(snapshot, page.items, matched, page.href, shown ?? undefined, routeCtx), [snapshot, page, matched, shown, routeCtx]);
   const go = (p: string) => setStart((s) => ({ path: p.startsWith("/") ? p : `/${p}`, n: s.n + 1 }));
   const devScript = info ? DEV_SCRIPTS.find((s) => info.scripts[s]) : undefined;
 
@@ -290,7 +293,7 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
           />
         )}
       </div>
-      {proxyUrl && page.href && <PreviewCrumbs snapshot={snapshot} pathname={pathname} crumbs={crumbs} shown={shown ?? undefined} onOpen={selectInInspector} />}
+      {proxyUrl && page.href && <PreviewCrumbs snapshot={snapshot} pathname={pathname} crumbs={crumbs} shown={shown ?? undefined} onOpen={selectInInspector} ctx={routeCtx} onHidden={setHidden} />}
       {!target ? (
         <div className="rae-preview__empty">
           <p>Start the app's dev server to see it here, or type its address above.</p>

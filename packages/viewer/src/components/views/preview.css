@@ -33,3 +33,16 @@
 .rae-crumbs__change { font-size: calc(10px * var(--rae-text-scale, 1)); font-weight: 700; }
 /* crumbs scrolled out on the left fade there (the deepest stays in sight) */
 .rae-crumbs__list[data-cut] { mask-image: linear-gradient(to right, transparent, #000 24px); }
+/* a parameter a proxy fills in (not in the URL): dashed, a click edits it (HiddenParams.tsx) */
+button.rae-crumbs__param { all: unset; box-sizing: border-box; font-family: var(--chakra-fonts-mono); font-size: calc(11px * var(--rae-text-scale, 1)); padding: 0 5px; border-radius: 3px; border: 1px dashed var(--fg-muted); font-style: italic; color: var(--fg-muted); cursor: pointer; white-space: nowrap; }
+button.rae-crumbs__param:hover { background: var(--chakra-colors-bg-muted); color: var(--fg); }
+button.rae-crumbs__param:focus-visible { outline: 2px solid var(--sel); outline-offset: -2px; }
+.rae-hidden__trigger { margin-left: auto; flex-shrink: 0; }
+.rae-hidden { display: flex; flex-direction: column; gap: 8px; padding: 12px; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--fg); }
+.rae-hidden__title { font-weight: 600; }
+.rae-hidden__hint { margin: 0; color: var(--fg-muted); line-height: 1.4; }
+.rae-hidden__hint code, .rae-hidden__name { font-family: var(--chakra-fonts-mono); }
+.rae-hidden__rows { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.rae-hidden__rows > li, .rae-hidden__add { display: flex; align-items: center; gap: 6px; }
+.rae-hidden__name { min-width: 72px; }
+.rae-hidden__value { flex: 1; max-width: none; }
