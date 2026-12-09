@@ -35,13 +35,13 @@
 /* a place change (a block zoomed into, Back…) is a view transition (RenderStackView): the visible
    blocks, named rae-sb-<path> for it, glide to where they go; the rest crossfades. Zooming and
    resizing never animate. */
-::view-transition-group(*) { animation-duration: 280ms; animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1); }
+::view-transition-group(*) { animation-duration: var(--rae-dur-relayout); animation-timing-function: var(--rae-ease); }
 /* while one runs (RenderStackView): the page isn't captured (it stays live), only the stack's box
    crossfades, and the whole transition is clipped to the box (--rae-vt-clip, set as it starts) */
 html.rae-stack-vt { view-transition-name: none; }
 html.rae-stack-vt::view-transition { clip-path: var(--rae-vt-clip, none); }
 html.rae-stack-vt .rae-view__scroll { view-transition-name: rae-stack-box; }
-::view-transition-old(rae-stack-box), ::view-transition-new(rae-stack-box) { animation-duration: 200ms; }
+::view-transition-old(rae-stack-box), ::view-transition-new(rae-stack-box) { animation-duration: var(--rae-dur-panel); }
 /* plain boxes in the diagram's card colours (the block's data-kind sets them; the palette's tint too) */
 .rae-stack__block > .rae-card { border-radius: 4px; overflow: hidden; }
 /* a card's states, as canvas.css draws them on the diagram */

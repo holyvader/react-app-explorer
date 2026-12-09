@@ -1,26 +1,34 @@
-import { Box, Flex } from "@rae/design-system";
-import type { ReactNode } from "react";
+import { ActionIconButton, Box, Flex, Popover, type Shortcut, ShortcutList, Text } from "@rae/design-system";
+import { IconKeyboard } from "@rae/design-system/icons";
+import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { ScriptsChips } from "./scripts/ScriptsChips.tsx";
+import { useExplorer } from "../store.ts";
 import "./statusBar.css";
 
 /*
- * The status bar: always at the window's foot, whatever the view. On the left what's always there
- * (the package.json scripts), then the view's own information; on the right the view's tools (the
- * diagram's zoom… and its relation filters, last). A view fills its part with `<StatusSlot>`
- * (a portal into the bar), so its state stays where it lives; a view not on screen renders none.
+ * The status bar: always at the window's foot, whatever the view, slim (24px) as an IDE's. It says
+ * what *is* (state), never how to use the view: on the left what's always there (the package.json
+ * scripts), then the view's state; on the right the view's tools and its keys (`StatusKeys`: a
+ * keyboard button listing them; that's where a view's hints go). A view fills its part with
+ * `<StatusSlot>` (a portal into the bar), so its state stays where it lives; a view not on screen
+ * renders none. Controls in it are 20px high (`STATUS_CONTROL`).
  */
+
+/** The height of a button, chip or field in the status bar. */
+export const STATUS_CONTROL = "20px";
 
 const useSlots = create<{ left: HTMLElement | null; right: HTMLElement | null }>(() => ({ left: null, right: null }));
 
 export function StatusBar() {
   return (
-    <Flex role="toolbar" aria-label="Status bar" className="rae-status" align="center" gap="1" h="32px" px="2" flexShrink={0} bg="panel.bg" borderTopWidth="1px" borderColor="border">
+    <Flex role="toolbar" aria-label="Status bar" className="rae-status" align="center" gap="1" h="24px" px="1.5" flexShrink={0} bg="panel.bg" borderTopWidth="1px" borderColor="border">
       <ScriptsChips />
       <Box className="rae-status__divider" />
       <div className="rae-status__left" ref={(el) => void useSlots.setState({ left: el })} />
       <div className="rae-status__right" ref={(el) => void useSlots.setState({ right: el })} />
+      <ProjectStats />
     </Flex>
   );
 }
@@ -43,4 +51,73 @@ export function StatusText({ icon, children, title }: { icon?: ReactNode; childr
 
 export function StatusDivider() {
   return <span className="rae-status__divider" />;
+}
+
+/**
+ * The view's keys and gestures, behind a keyboard button at the status bar's right end (instead of
+ * hint sentences in the bar): what a click, a double-click or a key does there.
+ */
+export function StatusKeys({ title, shortcuts, note }: { title: string; shortcuts: Shortcut[]; note?: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      label={title}
+      placement="top-end"
+      width="440px"
+      trigger={
+        <Box display="inline-flex">
+          <StatusIcon label={title} icon={<IconKeyboard />} pressed={open} />
+        </Box>
+      }
+    >
+      <Box p="3.5" overflowY="auto" maxH="70vh">
+        <Text textStyle="panelLabel" color="fg.subtle" mb="2.5">
+          {title}
+        </Text>
+        <ShortcutList shortcuts={shortcuts} />
+        {note && (
+          <Text mt="3" fontSize="xs" color="fg.subtle">
+            {note}
+          </Text>
+        )}
+      </Box>
+    </Popover>
+  );
+}
+
+/** An icon button in the status bar (20px). */
+export function StatusIcon({ pressed, ...props }: { label: string; icon: ReactNode; onClick?: () => void; disabled?: boolean; pressed?: boolean }) {
+  return (
+    <ActionIconButton
+      size="2xs"
+      w={STATUS_CONTROL}
+      h={STATUS_CONTROL}
+      minW={STATUS_CONTROL}
+      color="kind.module.fg"
+      bg={pressed ? "bg.muted" : undefined}
+      aria-pressed={pressed}
+      css={{ "& svg": { width: "14px", height: "14px" } }}
+      {...props}
+    />
+  );
+}
+
+/** The open project, at the bar's right end: what was read (files, elements) and whether types are in. */
+function ProjectStats() {
+  const stats = useExplorer((s) => s.snapshot?.stats);
+  const elements = useExplorer((s) => (s.snapshot ? Object.keys(s.snapshot.nodes).length : 0));
+  if (!stats) return null;
+  return (
+    <>
+      <span className="rae-status__divider" />
+      <span className="rae-status__text" title={`Read in ${Math.round(stats.durationMs)} ms`}>
+        {stats.files.toLocaleString()} files · {elements.toLocaleString()} elements
+      </span>
+      <span className="rae-status__text" title={stats.types ? "Types are read: props, signatures and type relations" : "Types weren't read for this project"}>
+        types {stats.types ? "✓" : "–"}
+      </span>
+    </>
+  );
 }

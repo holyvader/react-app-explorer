@@ -1,5 +1,5 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Switch } from "@rae/design-system";
-import { IconBack, IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconExternal, IconFile, IconForward, IconRenderTree, IconSelect, IconWarning } from "@rae/design-system/icons";
+import { IconBack, IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconExternal, IconFile, IconForward, IconRenderTree, IconWarning } from "@rae/design-system/icons";
 import type { ChangeKind, GraphNode } from "@rae/schema";
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { badgesOf, type FileChanges, pinnedTree, renderForest, STACK_LIMIT, type StackBadge, type StackNode, treeFileChanges } from "../../graph/renderStack.ts";
@@ -17,7 +17,14 @@ import { ElementMenuTitle } from "../menus/ElementMenuTitle.tsx";
 import { pinsOf } from "../../lib/treeTabs.ts";
 import { StartTabs } from "./StartTabs.tsx";
 import "./views.css";
-import { StatusSlot, StatusText } from "../StatusBar.tsx";
+import { StatusIcon, StatusKeys, StatusSlot } from "../StatusBar.tsx";
+
+/** What a click or key does in the render tree (the status bar's keys). */
+const TREE_KEYS = [
+  { keys: ["Click"], does: "Open the item: its details" },
+  { keys: ["Double-click"], does: "Open or close a branch (or its chevron)" },
+  { keys: ["→", "←"], does: "Open / close a branch" },
+];
 
 /** Levels open at first in a big tree (the entry point, its layouts and page, and a level under them); a tree of up to `OPEN_ALL` elements opens whole. */
 const OPEN_DEPTH = 4;
@@ -595,14 +602,10 @@ export function RenderTreeView() {
         </div>
       </div>
 
-      <StatusSlot side="left">
-        <StatusText icon={<IconSelect size={13} aria-hidden />}>
-          Click an item to open it · double-click (or the chevron, → / ←) opens a branch · a "when" pill folds what renders when it holds · "renders itself" shows a component's own render around what it was handed
-        </StatusText>
-      </StatusSlot>
       <StatusSlot side="right">
-        <ActionIconButton label="Back: the previous place (⌘ [)" icon={<IconBack />} size="xs" w="26px" h="26px" minW="26px" color="fg.muted" disabled={!canBack} onClick={goBack} />
-        <ActionIconButton label="Forward: the next place (⌘ ])" icon={<IconForward />} size="xs" w="26px" h="26px" minW="26px" color="fg.muted" disabled={!canForward} onClick={goForward} />
+        <StatusIcon label="Back: the previous place (⌘ [)" icon={<IconBack />} disabled={!canBack} onClick={goBack} />
+        <StatusIcon label="Forward: the next place (⌘ ])" icon={<IconForward />} disabled={!canForward} onClick={goForward} />
+        <StatusKeys title="Render tree keys" shortcuts={TREE_KEYS} note={'A "when" pill folds what renders when it holds; "renders itself" shows a component\'s own render around what it was handed.'} />
       </StatusSlot>
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu?.entries ?? []} title={menu?.title} />
     </div>

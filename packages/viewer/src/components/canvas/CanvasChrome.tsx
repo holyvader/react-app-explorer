@@ -1,14 +1,14 @@
 import { CANVAS_ADD } from "../../lib/features.ts";
-import { ActionIconButton, Box, Flex, Popover, SegmentedToggles, type Shortcut, ShortcutList, Text, textPx, tokenVar, type ToggleItem } from "@rae/design-system";
-import { IconBack, IconChevronDown, IconFilter, IconFit, IconForward, IconKeyboard, IconLayout, IconMinimap, IconMinus, IconPlus, IconSelect } from "@rae/design-system/icons";
+import { Box, Flex, motionMs, Popover, SegmentedToggles, type Shortcut, Text, textPx, tokenVar, type ToggleItem } from "@rae/design-system";
+import { IconBack, IconChevronDown, IconFilter, IconFit, IconForward, IconLayout, IconMinimap, IconMinus, IconPlus, IconRedo, IconUndo } from "@rae/design-system/icons";
 import { type FitViewOptions, useReactFlow, useStore } from "@xyflow/react";
 import { useState } from "react";
 import { EDGE_GROUPS, type EdgeGroup } from "../../graph/relations.ts";
 import { goBack, goForward, useSelectionHistory } from "../../lib/selectionHistory.ts";
 import { useExplorer } from "../../store.ts";
-import { StatusSlot, StatusText } from "../StatusBar.tsx";
+import { STATUS_CONTROL, StatusIcon, StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
 
-/* The diagram's own controls, in the window's status bar (StatusBar.tsx) while it's the view: how to add, Back / Forward, zoom, minimap, shortcuts, relation filters. */
+/* The diagram's own controls, in the window's status bar (StatusBar.tsx) while it's the view: what's drawn, undo / redo, Back / Forward, zoom, minimap, keys, relation filters. */
 
 /** Each relation filter's swatch: the same colour as its edges, a shape as the second cue. */
 const GROUP_LOOK: Record<EdgeGroup, Pick<ToggleItem, "color" | "shape">> = {
@@ -22,8 +22,6 @@ const GROUP_LOOK: Record<EdgeGroup, Pick<ToggleItem, "color" | "shape">> = {
   cache: { color: "relation.invalidates", shape: "diamond" },
 };
 
-/** Zoom steps and fitting glide like a re-layout. */
-const GLIDE = 220;
 
 export interface StatusBarProps {
   shortcuts: Shortcut[];
@@ -45,8 +43,8 @@ function ZoomPercent() {
       as="button"
       align="center"
       justify="center"
-      minW="46px"
-      h="26px"
+      minW="42px"
+      h={STATUS_CONTROL}
       rounded="l2"
       fontFamily="mono"
       fontSize={textPx(11.5)}
@@ -55,7 +53,7 @@ function ZoomPercent() {
       _hover={{ color: "fg", bg: "bg.muted" }}
       title="Zoom to 100%"
       aria-label={`Zoom ${zoom}%: zoom to 100%`}
-      onClick={() => void flow.zoomTo(1, { duration: GLIDE })}
+      onClick={() => void flow.zoomTo(1, { duration: motionMs("relayout") })}
     >
       {zoom}%
     </Flex>
@@ -68,48 +66,42 @@ function ZoomPercent() {
  */
 export function CanvasStatusBar({ shortcuts, minimap, onMinimap, fitPadding }: StatusBarProps) {
   const { canBack, canForward } = useSelectionHistory();
-  const hasElements = useExplorer((s) => s.visible.length > 0);
+  const drawn = useExplorer((s) => s.visible.length);
+  const total = useExplorer((s) => (s.snapshot ? Object.keys(s.snapshot.nodes).length : 0));
+  const canUndo = useExplorer((s) => s.past.length > 0);
+  const canRedo = useExplorer((s) => s.future.length > 0);
+  const { undo, redo } = useExplorer.getState();
   const flow = useReactFlow();
-  const [keysOpen, setKeysOpen] = useState(false);
-  // the diagram's parts of the window's status bar: how to add on the left; Back / Forward, zoom,
-  // fit, re-layout, the minimap, the shortcuts, then the relation filters on the right
+  const glide = () => motionMs("relayout");
+  // the diagram's parts of the window's status bar: what's drawn on the left; undo / redo (they
+  // undo the diagram's changes only), Back / Forward, zoom, fit, re-layout, the minimap, the keys
+  // (how to add is there too), then the relation filters on the right
   return (
     <>
       <StatusSlot side="left">
-        <StatusText icon={<IconSelect size={13} />}>
-          {CANVAS_ADD ? "Right-click empty space to add · Space to search" : "Drag from the Project tree to add: files and folders with everything inside"}
+        <StatusText>
+          {drawn} of {total} elements drawn
         </StatusText>
       </StatusSlot>
       <StatusSlot side="right">
-        <BarIcon label="Back: the previously selected element (⌘ [)" icon={<IconBack />} onClick={goBack} disabled={!canBack} />
-        <BarIcon label="Forward: the next selected element (⌘ ])" icon={<IconForward />} onClick={goForward} disabled={!canForward} />
+        <StatusIcon label="Undo a diagram change (⌘Z)" icon={<IconUndo />} onClick={undo} disabled={!canUndo} />
+        <StatusIcon label="Redo (⇧⌘Z)" icon={<IconRedo />} onClick={redo} disabled={!canRedo} />
         <Divider />
-        <BarIcon label="Zoom out" icon={<IconMinus />} onClick={() => void flow.zoomOut({ duration: GLIDE })} />
+        <StatusIcon label="Back: the previously selected element (⌘ [)" icon={<IconBack />} onClick={goBack} disabled={!canBack} />
+        <StatusIcon label="Forward: the next selected element (⌘ ])" icon={<IconForward />} onClick={goForward} disabled={!canForward} />
+        <Divider />
+        <StatusIcon label="Zoom out" icon={<IconMinus />} onClick={() => void flow.zoomOut({ duration: glide() })} />
         <ZoomPercent />
-        <BarIcon label="Zoom in" icon={<IconPlus />} onClick={() => void flow.zoomIn({ duration: GLIDE })} />
-        <BarIcon label="Fit everything" icon={<IconFit />} onClick={() => void flow.fitView({ padding: fitPadding, maxZoom: 1, duration: GLIDE })} />
+        <StatusIcon label="Zoom in" icon={<IconPlus />} onClick={() => void flow.zoomIn({ duration: glide() })} />
+        <StatusIcon label="Fit everything" icon={<IconFit />} onClick={() => void flow.fitView({ padding: fitPadding, maxZoom: 1, duration: glide() })} />
         {/* the diagram's own: laying it out anew (moved here from the toolbar, where it applied to no other view) */}
-        <BarIcon label="Re-layout everything" icon={<IconLayout />} onClick={() => useExplorer.getState().relayout()} disabled={!hasElements} />
-        <BarIcon label={minimap ? "Hide the minimap" : "Show the minimap"} icon={<IconMinimap />} onClick={() => onMinimap(!minimap)} pressed={minimap} />
-        <Popover
-          open={keysOpen}
-          onOpenChange={setKeysOpen}
-          label="Keyboard shortcuts"
-          placement="top"
-          width="440px"
-          trigger={
-            <Box display="inline-flex">
-              <BarIcon label="Keyboard shortcuts" icon={<IconKeyboard />} pressed={keysOpen} />
-            </Box>
-          }
-        >
-          <Box p="3.5" overflowY="auto" maxH="70vh">
-            <Text textStyle="panelLabel" color="fg.subtle" mb="2.5">
-              Keyboard shortcuts
-            </Text>
-            <ShortcutList shortcuts={shortcuts} />
-          </Box>
-        </Popover>
+        <StatusIcon label="Re-layout everything" icon={<IconLayout />} onClick={() => useExplorer.getState().relayout()} disabled={!drawn} />
+        <StatusIcon label={minimap ? "Hide the minimap" : "Show the minimap"} icon={<IconMinimap />} onClick={() => onMinimap(!minimap)} pressed={minimap} />
+        <StatusKeys
+          title="Diagram keys"
+          shortcuts={shortcuts}
+          note={CANVAS_ADD ? "Right-click empty space to add · Space to search." : "To add: drag files, folders or elements from the Project tree (a file or folder comes with everything inside)."}
+        />
         <Divider />
         <RelationFilters />
       </StatusSlot>
@@ -137,7 +129,7 @@ export function RelationFilters() {
           as="button"
           align="center"
           gap="2"
-          h="26px"
+          h={STATUS_CONTROL}
           px="2"
           rounded="l2"
           flexShrink={0}
@@ -191,19 +183,3 @@ function Dot({ color, shape }: Pick<ToggleItem, "color" | "shape">) {
 }
 
 const Divider = () => <Box w="1px" h="16px" bg="card.border" mx="1" flexShrink={0} />;
-
-function BarIcon({ pressed, ...props }: { label: string; icon: React.ReactNode; onClick?: () => void; disabled?: boolean; pressed?: boolean }) {
-  return (
-    <ActionIconButton
-      size="xs"
-      w="26px"
-      h="26px"
-      minW="26px"
-      color="kind.module.fg"
-      bg={pressed ? "bg.muted" : undefined}
-      aria-pressed={pressed}
-      css={{ "& svg": { width: "15px", height: "15px" } }}
-      {...props}
-    />
-  );
-}

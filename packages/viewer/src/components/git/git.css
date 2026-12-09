@@ -3,7 +3,7 @@
 .rae-git-compare {
   all: unset;
   box-sizing: border-box;
-  height: 30px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -21,8 +21,9 @@
 .rae-git-compare:focus-visible,
 .rae-git-pr:focus-visible,
 .rae-git-branch:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); outline-offset: 1px; }
+.rae-git-chip { flex-shrink: 1; min-width: 0; }
 .rae-git-chip > svg { color: var(--chakra-colors-fg-subtle); flex-shrink: 0; }
-.rae-git-chip__name { font-family: var(--chakra-fonts-mono); max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.rae-git-chip__name { font-family: var(--chakra-fonts-mono); max-width: 220px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rae-git-chip__tag { font-size: calc(11px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); padding: 0 5px; border-radius: 4px; background: var(--chakra-colors-bg-muted); }
 .rae-git-chip__dirty { width: 7px; height: 7px; border-radius: 50%; background: var(--chakra-colors-diff-changed-solid); flex-shrink: 0; }
 .rae-git-compare { border: 1px solid var(--chakra-colors-border-emphasized); padding: 0 10px; }

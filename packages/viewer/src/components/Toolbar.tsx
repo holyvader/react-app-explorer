@@ -1,7 +1,9 @@
-import { ActionIconButton, Box, BrandMark, Flex, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
+import { ActionIconButton, Box, BrandMark, Flex, Kbd, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
 import { GitControls } from "./git/GitControls.tsx";
-import { IconAgent, IconRedo, IconUndo, IconViewOptions } from "@rae/design-system/icons";
+import { IconAgent, IconSearch, IconViewOptions } from "@rae/design-system/icons";
+import { openPalette } from "../lib/codeEditor.ts";
+import { MOD } from "../lib/views.tsx";
 import { ViewTabs } from "./ViewTabs.tsx";
 import type { SnapshotList } from "../lib/api.ts";
 import { useAgent } from "../lib/agent.ts";
@@ -16,27 +18,27 @@ export interface ToolbarProps {
   onManageSnapshots: () => void;
 }
 
-/** The app bar: mark, the project switcher and git, history, view options. A comparison adds the `DiffBar` under it. */
+/**
+ * The title bar, as an IDE's: on the left the mark, the project switcher and git; in the middle the
+ * command center (quick open, ⌘P: QuickOpen.tsx); on the right the views, Claude and the settings.
+ * Undo / redo are the diagram's own (its part of the status bar). A comparison adds the `DiffBar` under it.
+ */
 export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: ToolbarProps) {
-  const canUndo = useExplorer((s) => s.past.length > 0);
-  const canRedo = useExplorer((s) => s.future.length > 0);
-  const { undo, redo } = useExplorer.getState();
   // a quiet refresh in the background: a small note instead of the progress card
   const updating = useExplorer((s) => !!s.scan?.quiet && (s.scan.phase === "structure" || s.scan.phase === "types"));
+  const hasProject = useExplorer((s) => !!s.snapshot);
 
   return (
-    <Flex align="center" gap="2.5" pl="3.5" pr="3" h="44px" flexShrink={0} minW="0" bg="panel.bg" borderBottomWidth="1px" borderColor="border">
-      <Flex align="center" gap="9px" flexShrink={0}>
-        <BrandMark size={22} />
-        <Text fontSize={textPx(13)} fontWeight="bold" letterSpacing="0.04em" color="fg" aria-label="React App Explorer" title="React App Explorer">
-          RAE
-        </Text>
-      </Flex>
-      <Divider />
-
+    <Flex align="center" gap="2" pl="3" pr="2" h="38px" flexShrink={0} minW="0" bg="panel.bg" borderBottomWidth="1px" borderColor="border">
       {/* the project (switch, refresh, open another), then git (branch, compare); a comparison's controls are on the Git bar under this one */}
-      {/* its own width first (the project's name whole), then what's left is shared with the right: the tabs centre when there's room */}
-      <Flex flex="1 1 auto" minW="0" align="center" gap="1.5">
+      <Flex flex="1 1 0" minW="0" align="center" gap="1">
+        <Flex align="center" gap="8px" flexShrink={0} mr="1">
+          <BrandMark size={20} />
+          <Text fontSize={textPx(12.5)} fontWeight="bold" letterSpacing="0.04em" color="fg" aria-label="React App Explorer" title="React App Explorer" hideBelow="xl">
+            RAE
+          </Text>
+        </Flex>
+        <Divider />
         <FolderSwitcher list={list} onScanPath={onScanPath} onBrowse={onScan} onManage={onManageSnapshots} />
         <GitControls />
         {updating && (
@@ -48,13 +50,12 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
         )}
       </Flex>
 
-      {/* the main views, in the middle: always in sight */}
-      <ViewTabs />
+      {/* the command center: quick open in every view */}
+      {hasProject && <CommandCenter />}
 
-      <Flex flex="1 1 0" justify="flex-end" flexShrink={0}>
+      <Flex flex="1 1 0" minW="0" justify="flex-end" align="center" gap="2">
+        <ViewTabs />
         <ToolGroup>
-          <BarIcon label="Undo (⌘Z)" icon={<IconUndo />} onClick={undo} disabled={!canUndo} />
-          <BarIcon label="Redo (⇧⌘Z)" icon={<IconRedo />} onClick={redo} disabled={!canRedo} />
           <AgentButton />
           <SettingsButton />
         </ToolGroup>
@@ -63,11 +64,41 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
   );
 }
 
-const Divider = () => <Box w="1px" h="18px" bg="card.border" flexShrink={0} />;
-
-function BarIcon(props: { label: string; icon: React.ReactNode; onClick?: () => void; disabled?: boolean }) {
-  return <ActionIconButton size="xs" w="30px" h="30px" minW="30px" color="kind.module.fg" css={{ "& svg": { width: "15px", height: "15px" } }} {...props} />;
+/** VS Code's command center: a search field look-alike opening quick open (files, # symbols, @, :). */
+function CommandCenter() {
+  return (
+    <Flex
+      as="button"
+      align="center"
+      gap="2"
+      flex="0 1 360px"
+      minW="150px"
+      h="26px"
+      px="2.5"
+      rounded="l2"
+      borderWidth="1px"
+      borderColor="border.emphasized"
+      bg="bg.subtle"
+      color="fg.subtle"
+      fontSize={textPx(12)}
+      cursor="pointer"
+      _hover={{ bg: "bg.muted", color: "fg.muted" }}
+      title={`Go to a file, or a symbol with # (${MOD}P)`}
+      aria-label={`Search files and symbols (${MOD}P)`}
+      onClick={() => openPalette("files")}
+    >
+      <IconSearch size={14} />
+      <Text as="span" truncate>
+        Search files and symbols
+      </Text>
+      <Kbd size="sm" ml="auto" flexShrink={0}>
+        {MOD}P
+      </Kbd>
+    </Flex>
+  );
 }
+
+const Divider = () => <Box w="1px" h="18px" bg="card.border" flexShrink={0} />;
 
 /** Opens and closes the Claude panel (components/agent/AgentPanel.tsx); a dot while Claude works. */
 function AgentButton() {
@@ -79,9 +110,9 @@ function AgentButton() {
         label={running ? "Claude (⌘J) · working" : "Claude (⌘J)"}
         icon={<IconAgent />}
         size="xs"
-        w="30px"
-        h="30px"
-        minW="30px"
+        w="26px"
+        h="26px"
+        minW="26px"
         color="kind.module.fg"
         bg={open ? "bg.muted" : undefined}
         aria-pressed={open}
@@ -101,9 +132,9 @@ function SettingsButton() {
       label="Settings (⌘,)"
       icon={<IconViewOptions />}
       size="xs"
-      w="30px"
-      h="30px"
-      minW="30px"
+      w="26px"
+      h="26px"
+      minW="26px"
       color="kind.module.fg"
       bg={open ? "bg.muted" : undefined}
       aria-pressed={open}

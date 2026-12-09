@@ -1,6 +1,7 @@
 import type { GraphNode } from "@rae/schema";
 import { useMemo, useRef, useState } from "react";
-import { openCode, openPalette, useCodeEditor } from "../../lib/codeEditor.ts";
+import { type CodePos, openCode, openPalette, useCodeEditor } from "../../lib/codeEditor.ts";
+import { openLinked } from "./follow.ts";
 import { fuzzyScore } from "../../lib/fuzzy.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
 import { hasCode } from "../../lib/nodeDiff.ts";
@@ -10,6 +11,14 @@ import { useExplorer } from "../../store.ts";
 const LIMIT = 60;
 const baseName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
 
+/** Show a file or element in the view shown: Code opens it at `pos`, another view shows the element. */
+function reach(id: string | undefined, pos: CodePos) {
+  if (useExplorer.getState().viewMode === "code" || !id) {
+    if (useExplorer.getState().viewMode !== "code") useExplorer.getState().setViewMode("code");
+    openCode(pos);
+  } else openLinked(id);
+}
+
 interface Item {
   key: string;
   label: string;
@@ -18,9 +27,12 @@ interface Item {
 }
 
 /**
- * The Code view's quick pickers, over the code's top: ⌘P a file (by name, its path too; the open
- * tabs first while empty), ⌃G a line (`42` or `42:7`), ⌘⇧O a symbol of the file shown (the
- * project's elements it declares, in source order). ↑ ↓ Enter, Esc closes.
+ * Quick open, in every view (VS Code's): under the title bar's middle, opened by the title bar's
+ * command center or the keys (QuickOpen.tsx): ⌘P a file (by name, its path too; the open tabs first
+ * while empty; `#` a symbol in the project, `@` in the file shown, `:` a line), ⌘T a symbol in
+ * the project, ⌃G a line (`42` or `42:7`), ⌘⇧O a symbol of the file shown (in source order).
+ * ↑ ↓ Enter, Esc closes. What's picked is shown in the view you're in (`reach`): the Code view opens
+ * it at its line; the others show the element there (`openLinked`). A line is code: it opens Code.
  */
 export function CodePalette({ file }: { file: string | undefined }) {
   const palette = useCodeEditor((s) => s.palette);
@@ -40,6 +52,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
   const list = useRef<HTMLDivElement>(null);
 
   const files = useMemo(() => (snapshot ? Object.values(snapshot.nodes).filter((n) => n.kind === "module" && opensInCode(n)) : []), [snapshot]);
+  const fileIds = useMemo(() => new Map(files.map((n) => [n.filePath, n.id])), [files]);
   const symbols = useMemo(() => {
     if (!snapshot || !file) return [] as GraphNode[];
     return Object.values(snapshot.nodes)
@@ -67,7 +80,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
             .sort((a, b) => b.s - a.s)
             .map((x) => x.n.filePath)
         : [...tabs.slice().reverse(), ...files.map((n) => n.filePath).filter((f) => !tabs.includes(f)).sort()];
-      return scored.slice(0, LIMIT).map((f) => ({ key: f, label: baseName(f), detail: f.slice(0, -baseName(f).length - 1), run: () => (close(), openCode({ file: f, line: 1 })) }));
+      return scored.slice(0, LIMIT).map((f) => ({ key: f, label: baseName(f), detail: f.slice(0, -baseName(f).length - 1), run: () => (close(), reach(fileIds.get(f), { file: f, line: 1 })) }));
     }
     if (palette === "symbols") {
       const q = query.trim();
@@ -76,7 +89,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
         key: n.id,
         label: n.name,
         detail: `${KIND_META[n.kind].label.toLowerCase()} · :${n.loc!.line}`,
-        run: () => (close(), file && openCode({ file, line: n.loc!.line, col: n.loc!.col - 1 })),
+        run: () => (close(), file && reach(n.id, { file, line: n.loc!.line, col: n.loc!.col - 1 })),
       }));
     }
     if (palette === "project") {
@@ -92,7 +105,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
         key: n.id,
         label: n.name,
         detail: `${KIND_META[n.kind].label.toLowerCase()} · ${n.filePath}:${n.loc!.line}`,
-        run: () => (close(), openCode({ file: n.filePath, line: n.loc!.line, col: n.loc!.col - 1 })),
+        run: () => (close(), reach(n.id, { file: n.filePath, line: n.loc!.line, col: n.loc!.col - 1 })),
       }));
     }
     if (palette === "line") {
@@ -100,15 +113,15 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
       if (!m || !file) return [];
       const line = Number(m[1]);
       const col = m[2] ? Number(m[2]) - 1 : undefined;
-      return [{ key: "line", label: `Go to line ${line}${col !== undefined ? `, column ${col + 1}` : ""}`, run: () => (close(), openCode({ file, line, col })) }];
+      return [{ key: "line", label: `Go to line ${line}${col !== undefined ? `, column ${col + 1}` : ""}`, run: () => (close(), reach(undefined, { file, line, col })) }];
     }
     return [];
-  }, [palette, query, files, tabs, symbols, declarations, file]);
+  }, [palette, query, files, fileIds, tabs, symbols, declarations, file]);
 
   const pick = Math.min(at, Math.max(items.length - 1, 0));
   const placeholder = opened === "files" ? "Go to file…  (# symbol, @ symbol in this file, : line)" : palette === "symbols" ? "Go to symbol in this file…" : palette === "project" ? "Go to symbol in the project…" : "Line number (or line:column)…";
   return (
-    <div className="rae-codev__palette" role="dialog" aria-label={placeholder}>
+    <div className="rae-codev__palette rae-quickopen" role="dialog" aria-label={placeholder}>
       <input
         // eslint-disable-next-line jsx-a11y/no-autofocus -- a picker opened by a key: typing goes there
         autoFocus

@@ -1,5 +1,5 @@
 import type { GraphNode, ParamDef } from "@rae/schema";
-import { Box, CodeToken, Flex, Text } from "@rae/design-system";
+import { Box, CodeToken, Flex, Text, dur } from "@rae/design-system";
 import { type ReactNode } from "react";
 import { SourceCode } from "../Code.tsx";
 import { TypeText } from "../TypeText.tsx";
@@ -20,7 +20,7 @@ export function CodeRow({ children, aside, indent }: { children: ReactNode; asid
       py="0.5"
       ml={indent ? "2" : undefined}
       rounded="l1"
-      transition="background 150ms ease"
+      transition={`background ${dur("hover")} ease`}
       _hover={{ bg: "bg.subtle" }}
     >
       <Box flex="1" minW="0" wordBreak="break-word">

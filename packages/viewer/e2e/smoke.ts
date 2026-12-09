@@ -250,7 +250,7 @@ await page.keyboard.press("Escape");
 if ((await settings.getByText("1 hidden", { exact: true }).count()) !== 1) fail("settings should report 1 hidden library");
 // searching lists matches from every section
 await settings.getByRole("textbox", { name: "Search settings" }).fill("editor");
-if ((await settings.getByText("Open files in").count()) !== 1) fail("search should find the editor setting");
+if ((await settings.getByText("Format on save").count()) !== 1) fail("search should find the editor setting");
 // ⌘, closes it
 await page.keyboard.press("Meta+Comma");
 await page.waitForTimeout(300);

@@ -1,7 +1,9 @@
 /* The view tabs (ViewTabs.tsx) in the toolbar's middle. */
 .rae-viewtabs { display: flex; gap: 2px; padding: 3px; flex-shrink: 0; background: var(--chakra-colors-bg-subtle); border: 1px solid var(--chakra-colors-border); border-radius: 8px; }
-.rae-viewtabs__tab { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; transition: background-color 160ms ease, color 160ms ease, padding 160ms ease; color: var(--chakra-colors-fg-muted); font: 500 calc(12.5px * var(--rae-text-scale, 1)) var(--chakra-fonts-body); }
+.rae-viewtabs__tab { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; color: var(--chakra-colors-fg-muted); font: 500 calc(12.5px * var(--rae-text-scale, 1)) var(--chakra-fonts-body); }
 .rae-viewtabs__tab svg { flex-shrink: 0; }
+/* hover eases; switching views is instant (no transition on the tab turning current) */
+.rae-viewtabs__tab:not([data-on]) { transition: background-color var(--rae-dur-hover) ease, color var(--rae-dur-hover) ease; }
 .rae-viewtabs__tab:hover { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-muted); }
 .rae-viewtabs__tab:focus-visible { outline: 2px solid var(--chakra-colors-accent-solid, var(--chakra-colors-blue-solid)); outline-offset: 1px; }
 .rae-viewtabs__tab[data-on] { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-emphasized); }
@@ -10,4 +12,3 @@
   .rae-viewtabs__tab:not([data-on]) { padding: 0 8px; }
   .rae-viewtabs__tab:not([data-on]) .rae-viewtabs__label { display: none; }
 }
-@media (prefers-reduced-motion: reduce) { .rae-viewtabs__tab { transition: none; } }

@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./icons": "./src/icons.ts"
+    "./icons": "./src/icons.ts",
+    "./motion": "./src/motion.ts"
   },
   "dependencies": {
     "@chakra-ui/react": "^3.37.0",

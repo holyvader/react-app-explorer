@@ -1,3 +1,4 @@
+import { motionMs } from "@rae/design-system/motion";
 import { IconFile, IconFolder, IconLock } from "@rae/design-system/icons";
 import { Handle, type NodeProps, Position, useReactFlow, useStoreApi } from "@xyflow/react";
 import { memo, type MouseEvent, type PointerEvent } from "react";
@@ -68,7 +69,7 @@ function useRoomAsCanvas() {
     const view = getViewport();
     const zoom = Math.min(store.getState().maxZoom, view.zoom * 2);
     const by = zoom / view.zoom;
-    void setViewport({ x: at.x - (at.x - view.x) * by, y: at.y - (at.y - view.y) * by, zoom }, { duration: 250 });
+    void setViewport({ x: at.x - (at.x - view.x) * by, y: at.y - (at.y - view.y) * by, zoom }, { duration: motionMs("relayout") });
   };
   return { onPointerDown, onDoubleClick };
 }
@@ -98,7 +99,7 @@ function FrameNodeImpl({ id, data }: NodeProps<FrameFlowNode>) {
           title={`${title}\n${data.collapsed} inside · double-click to zoom in`}
           onDoubleClick={(e) => {
             e.stopPropagation();
-            void fitView({ nodes: [{ id }], minZoom: COMPACT_BELOW, maxZoom: 1, padding: 0.1, duration: 300 });
+            void fitView({ nodes: [{ id }], minZoom: COMPACT_BELOW, maxZoom: 1, padding: 0.1, duration: motionMs("relayout") });
           }}
         >
           <div className="rae-frame__block-title">{title}</div>

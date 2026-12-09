@@ -73,7 +73,7 @@
 .rae-tv { position: relative; padding-left: 16px; }
 /* folds in a gutter on the left (absolute with only \`left\`: on its line), as IntelliJ's */
 .rae-tv__fold { all: unset; position: absolute; left: 0; margin-top: 3px; display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; border-radius: 3px; cursor: pointer; color: var(--fg-subtle, var(--chakra-colors-fg-subtle)); }
-.rae-tv__fold::before { content: ""; width: 0; height: 0; border-left: 4px solid currentColor; border-top: 3.5px solid transparent; border-bottom: 3.5px solid transparent; transition: transform 120ms; }
+.rae-tv__fold::before { content: ""; width: 0; height: 0; border-left: 4px solid currentColor; border-top: 3.5px solid transparent; border-bottom: 3.5px solid transparent; transition: transform var(--rae-dur-hover); }
 .rae-tv__obj.is-open > .rae-tv__fold::before { transform: rotate(90deg); }
 .rae-tv__fold:hover { background: var(--chakra-colors-bg-emphasized); color: var(--chakra-colors-fg); }
 .rae-codev__hover-docs { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--chakra-colors-border-muted); color: var(--fg-muted); white-space: pre-wrap; }
@@ -123,3 +123,6 @@
 .rae-codev__rename-title { display: flex; align-items: center; gap: 8px; padding: 8px 12px 0; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--fg-muted); }
 .rae-codev__rename-title code { font-family: var(--chakra-fonts-mono); color: var(--fg); }
 .rae-codev__rename .rae-codev__palette-item { cursor: default; }
+/* quick open (QuickOpen.tsx): the window's, under the title bar's command center, in every view */
+.rae-codev__palette.rae-quickopen { position: fixed; z-index: 1400; top: 40px; animation: rae-quickopen-in var(--rae-dur-popover) var(--rae-ease); }
+@keyframes rae-quickopen-in { from { opacity: 0; translate: 0 -4px; } }

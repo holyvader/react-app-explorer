@@ -13,7 +13,7 @@
   box-shadow: var(--chakra-shadows-popover);
   overflow: hidden;
   outline: none;
-  animation: rae-scripts-in 160ms cubic-bezier(0.22, 1, 0.36, 1);
+  animation: rae-scripts-in var(--rae-dur-panel) var(--rae-ease);
 }
 @keyframes rae-scripts-in {
   from { opacity: 0; transform: translateY(8px); }

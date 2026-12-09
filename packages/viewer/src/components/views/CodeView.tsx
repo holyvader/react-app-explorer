@@ -1,5 +1,5 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
-import { IconBack, IconClose, IconCopy, IconForward, IconPin, IconRevealFile, IconSelect, IconSplit } from "@rae/design-system/icons";
+import { IconBack, IconClose, IconCopy, IconForward, IconPin, IconRevealFile, IconSplit } from "@rae/design-system/icons";
 import { keyHint } from "../../lib/keymap.ts";
 import { canRevealFiles, REVEAL_LABEL, revealFile } from "../../lib/revealFile.ts";
 import { copySubmenu, copyText, groups as menuGroups, showInSubmenu } from "../menus/elementMenu.tsx";
@@ -26,7 +26,6 @@ import {
   groupAt,
   moveToOtherGroup,
   openCode,
-  openPalette,
   openSearch,
   previewRename,
   reopenClosedTab,
@@ -39,18 +38,36 @@ import {
 import { changeOf, sourceOf } from "../../lib/diff.ts";
 import { useExplorer } from "../../store.ts";
 import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
-import { StatusSlot, StatusText } from "../StatusBar.tsx";
+import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
+
 import type { FormatterInfo } from "../../lib/api.ts";
 import { formatterLabel, isAllowed, loadFormatter, useFormatterAsk } from "../../lib/formatter.ts";
 import { Editor } from "./CodeEditor.tsx";
 import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
-import { CodePalette } from "./CodePalette.tsx";
 import "../syntax.css";
 import "./codeView.css";
 
 const LETTER = { added: "A", changed: "M", removed: "D" } as const;
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
+
+/** The Code view's keys (the status bar's keyboard button). */
+const CODE_KEYS = [
+  { keys: [`${MOD}click`, "F12"], does: "Go to declaration" },
+  { keys: ["⇧F12"], does: "Find usages" },
+  { keys: ["⌥F12"], does: "Peek declaration" },
+  { keys: [`${MOD}⇧B`], does: "Go to type definition" },
+  { keys: [`${MOD}⌥B`], does: "Go to implementation" },
+  { keys: ["F2"], does: "Rename" },
+  { keys: [`${MOD}P`], does: "Go to file (# symbol, @ in this file, : line)" },
+  { keys: [`${MOD}⇧O`], does: "Go to a symbol in this file" },
+  { keys: [`${MOD}T`], does: "Go to a symbol in the project" },
+  { keys: ["⌃G"], does: "Go to line" },
+  { keys: [`${MOD}⇧F`], does: "Find in files" },
+  { keys: [`${MOD}S`], does: "Save" },
+  { keys: [`${MOD}\\`], does: "Split the editor" },
+  { keys: [`${MOD}[`, `${MOD}]`], does: "Back / Forward" },
+];
 const ALT = isMac ? "⌥" : "Alt+";
 
 const baseName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
@@ -74,17 +91,14 @@ export function CodeView() {
   const side = useCodeEditor((s) => s.side);
   const results = useCodeEditor((s) => s.results);
 
-  // the view's own keys (VS Code's): ⌘P a file, ⌃G a line, ⌘⇧O a symbol, ⌘⇧T the tab closed last, ⌘\ split
+  // the view's own keys (VS Code's): ⌘⇧T the tab closed last, ⌘\ split, ⌘⇧F, ⌘S, ⌘F
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || typingElsewhere(e.target) || useExplorer.getState().codeView) return;
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
-      if (mod && !e.shiftKey && !e.altKey && k === "p") openPalette("files");
-      else if (e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && k === "g") openPalette("line");
-      else if (mod && e.shiftKey && !e.altKey && k === "o") openPalette("symbols");
-      else if (mod && e.shiftKey && !e.altKey && k === "t") reopenClosedTab();
-      else if (mod && !e.shiftKey && !e.altKey && k === "t") openPalette("project");
+      // (⌘P, ⌘T, ⌘⇧O, ⌃G are the window's: QuickOpen.tsx)
+      if (mod && e.shiftKey && !e.altKey && k === "t") reopenClosedTab();
       else if (mod && e.shiftKey && !e.altKey && k === "f") openSearch(window.getSelection()?.toString().split("\n")[0] || caretName());
       else if (mod && !e.shiftKey && !e.altKey && k === "s") void saveCurrent();
       else if (mod && !e.shiftKey && !e.altKey && k === "f") findInCurrent();
@@ -109,14 +123,12 @@ export function CodeView() {
               <Group snapshot={snapshot} side="left" focused={side === "left"} split={split} />
               {split && <Group snapshot={snapshot} side="right" focused={side === "right"} split={split} />}
             </div>
-            <CodePalette file={active} />
             <RenameBox />
           </div>
           {results && <ResultsPanel results={results} />}
         </>
       ) : (
         <div className="rae-view--empty rae-codev__empty">
-          <CodePalette file={undefined} />
           <p>Open a file from the Project tree (or {MOD}P): it opens here in a tab.</p>
           <p className="rae-codev__hint">
             {MOD}click a name (or F12) to go to its declaration · ⇧F12 or {ALT}F7 to find its usages · {MOD}[ / {MOD}] to go back and forward
@@ -338,10 +350,13 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
   const allowed = isAllowed(snapshot.rootDir, info);
   return (
     <>
-      <StatusSlot side="left">
-        <StatusText icon={<IconSelect size={13} aria-hidden />}>
-          {MOD}click or F12: declaration · ⇧F12: usages · {MOD}P file · {MOD}⇧O symbol · {MOD}⇧F find in files{exact ? "" : " · approximate (not the working tree)"}
-        </StatusText>
+      {!exact && (
+        <StatusSlot side="left">
+          <StatusText title="This snapshot isn't the files on disk: declarations and usages come from its relations">Approximate: not the working tree</StatusText>
+        </StatusSlot>
+      )}
+      <StatusSlot side="right">
+        <StatusKeys title="Code keys" shortcuts={CODE_KEYS} />
       </StatusSlot>
       {active && (
         <StatusSlot side="right">

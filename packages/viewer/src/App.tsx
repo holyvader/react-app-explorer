@@ -1,3 +1,4 @@
+import { QuickOpen } from "./components/views/QuickOpen.tsx";
 import { CANVAS_ADD } from "./lib/features.ts";
 import { Box, BrandMark, Button, EmptyState, Flex, Spinner, Text } from "@rae/design-system";
 import { IconFolderOpen, IconPlus, IconSelect } from "@rae/design-system/icons";
@@ -281,6 +282,8 @@ export function App() {
       <ElementMenuHost />
       <ScanModal open={scanOpen} onOpenChange={setScanOpen} onScanned={(file) => void refreshList(file)} />
       <ProjectsModal open={snapshotsOpen} onOpenChange={setSnapshotsOpen} list={list} current={snapshot?.rootDir} onDeleted={(removed) => void afterDelete(removed)} />
+      {/* ⌘P / ⌘T / ⌘⇧O / ⌃G in every view, and the title bar's command center */}
+      <QuickOpen />
       <ConfirmExpansion />
       <FormatterTrust />
       <DeleteFileDialog />

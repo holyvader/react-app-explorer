@@ -1,3 +1,4 @@
+import { MOTION } from "@rae/design-system/motion";
 import type { Node } from "@xyflow/react";
 import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
 
@@ -10,7 +11,8 @@ import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from 
  */
 
 /** How long a glide lasts. */
-export const GLIDE_MS = 320;
+/** The nodes' glide to their new places: motion `relayout`. */
+export const GLIDE_MS = MOTION.relayout;
 /**
  * Above this many nodes moving, they jump: React Flow re-renders every node it is given each frame,
  * and with ~200 moving a frame took 60–100 ms (a few jerky steps, worse than a clean jump).
