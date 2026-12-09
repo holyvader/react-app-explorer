@@ -119,17 +119,30 @@ export async function startPreview(target: string, root: string, viewer: string)
   }
 }
 
-function listen(upstream: string, root: string, viewers: Set<string>, at: { address: string; kind: "loopback" | "private" }): Promise<Running> {
+function listen(upstream: string, root: string, viewers: Set<string>, pinned: { address: string; kind: "loopback" | "private" }): Promise<Running> {
+  let at = pinned;
   const up = new URL(upstream);
   const tls = up.protocol === "https:";
   const port = Number(up.port || (tls ? 443 : 80));
   const servername = isIP(up.hostname.replace(/^\[|\]$/g, "")) ? undefined : up.hostname;
   // a dev server's certificate on this machine is often its own (self-signed, mkcert): accepted
   // there; on another machine of the network it must be valid
-  const tlsOptions = { servername, rejectUnauthorized: at.kind !== "loopback" };
+  const tlsOptions = () => ({ servername, rejectUnauthorized: at.kind !== "loopback" });
+  // refused at the pinned address (the dev server wasn't up when it was pinned, and came up on the
+  // name's other address: ::1 / 127.0.0.1): the name's addresses are checked again for the next request
+  let repinning = false;
+  const repin = (e: Error) => {
+    if ((e as NodeJS.ErrnoException).code !== "ECONNREFUSED" || repinning) return;
+    repinning = true;
+    void pin(up.hostname, port)
+      .then((next) => {
+        if (!("error" in next)) at = next;
+      })
+      .finally(() => (repinning = false));
+  };
   /** A request to the dev server, at the pinned address. */
   const upstreamRequest = (opts: RequestOptions, cb: (res: IncomingMessage) => void) =>
-    tls ? httpsRequest({ ...opts, host: at.address, port, ...tlsOptions }, cb) : httpRequest({ ...opts, host: at.address, port }, cb);
+    tls ? httpsRequest({ ...opts, host: at.address, port, ...tlsOptions() }, cb) : httpRequest({ ...opts, host: at.address, port }, cb);
   /** Text of a dev server URL (source maps, scripts), through the same pinned address. */
   const getText: GetText = (url) =>
     new Promise((ok) => {
@@ -262,6 +275,7 @@ function listen(upstream: string, root: string, viewers: Set<string>, at: { addr
       upRes.on("error", () => res.destroy());
     });
     out.on("error", (e) => {
+      repin(e);
       if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
       res.end(`The dev server at ${upstream} didn't answer: ${e.message}`);
     });
@@ -283,12 +297,15 @@ function listen(upstream: string, root: string, viewers: Set<string>, at: { addr
       upstreamSocket.pipe(socket);
       socket.pipe(upstreamSocket);
     };
-    const upstreamSocket = tls ? tlsConnect({ host: at.address, port, ...tlsOptions }, onOpen) : connect(port, at.address, onOpen);
+    const upstreamSocket = tls ? tlsConnect({ host: at.address, port, ...tlsOptions() }, onOpen) : connect(port, at.address, onOpen);
     const close = () => {
       upstreamSocket.destroy();
       socket.destroy();
     };
-    upstreamSocket.on("error", close);
+    upstreamSocket.on("error", (e) => {
+      repin(e);
+      close();
+    });
     socket.on("error", close);
     socket.on("close", () => upstreamSocket.destroy());
     upstreamSocket.on("close", () => socket.destroy());

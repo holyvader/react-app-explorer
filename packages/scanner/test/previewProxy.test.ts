@@ -17,13 +17,13 @@ afterAll(() => {
 });
 
 /** A dev server: an HTML page, a redirect to its own absolute address, a cookie for its name. */
-function app(s: Server, host: string, self: () => string) {
+function app(s: Server, host: string, self: () => string, port = 0) {
   s.on("request", (q, r) => {
     if (q.url === "/go") return void r.writeHead(302, { location: `${self()}/there?x=1` }).end();
     r.writeHead(200, { "content-type": "text/html", "set-cookie": "sid=1; Domain=myapp.test; Path=/; HttpOnly" });
     r.end(page);
   });
-  return new Promise<number>((ok) => s.listen(0, host, () => ok((s.address() as { port: number }).port)));
+  return new Promise<number>((ok) => s.listen(port, host, () => ok((s.address() as { port: number }).port)));
 }
 /** What the proxy answers: status, body, headers (redirects not followed). */
 async function through(proxy: string, path = "/") {
@@ -73,5 +73,22 @@ describe("preview proxy targets", () => {
     expect(got.status).toBe(200);
     expect(got.body).toContain("/__rae_preview/hook.js");
     expect((await through(r.url, "/go")).location).toBe(`${r.url}/there?x=1`);
+  });
+  test("a dev server that comes up after the preview, on the name's other address, is found on the next request", async () => {
+    // a free port: listen, note it, close
+    const probe = createServer();
+    const port = await new Promise<number>((ok) => probe.listen(0, "127.0.0.1", () => ok((probe.address() as { port: number }).port)));
+    await new Promise((ok) => probe.close(ok));
+    const r = await startPreview(`http://localhost:${port}`, dir, VIEWER);
+    if (!("url" in r)) throw new Error(r.error);
+    const s = createServer();
+    servers.push(s);
+    await app(s, "127.0.0.1", () => `http://localhost:${port}`, port);
+    let status = (await through(r.url)).status;
+    for (let i = 0; i < 20 && status !== 200; i++) {
+      await Bun.sleep(100);
+      status = (await through(r.url)).status;
+    }
+    expect(status).toBe(200);
   });
 });
