@@ -1,5 +1,5 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
-import { IconBack, IconClose, IconCopy, IconFolderTree, IconForward, IconOpen, IconSelect, IconSplit } from "@rae/design-system/icons";
+import { IconBack, IconClose, IconCopy, IconFolderTree, IconForward, IconSelect, IconSplit } from "@rae/design-system/icons";
 import type { Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -32,7 +32,6 @@ import {
   useCodeEditor,
 } from "../../lib/codeEditor.ts";
 import { changeOf, sourceOf } from "../../lib/diff.ts";
-import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
 import { useExplorer } from "../../store.ts";
 import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
@@ -279,20 +278,6 @@ function tabMenuEntries(snapshot: Snapshot, file: string, tabs: string[], split:
         st.inspect(fileNode!.id);
       },
     },
-    ...(canOpenEditor(st.editors)
-      ? [
-          {
-            type: "item" as const,
-            value: "editor",
-            label: "Open in editor",
-            icon: <IconOpen size={14} />,
-            onSelect: () => {
-              const caret = useCodeEditor.getState().caret[file];
-              void openInEditor(editorUrl(st.editor, abs, caret?.line, (caret?.col ?? 0) + 1)).catch((e: Error) => st.notify(e.message));
-            },
-          },
-        ]
-      : []),
   ];
 }
 

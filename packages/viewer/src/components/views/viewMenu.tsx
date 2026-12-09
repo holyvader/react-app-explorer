@@ -1,7 +1,6 @@
 import type { MenuEntry } from "@rae/design-system";
-import { IconCode, IconCodeDiff, IconCopy, IconFile, IconNewTab, IconOpen, IconSelect } from "@rae/design-system/icons";
+import { IconCode, IconCodeDiff, IconCopy, IconFile, IconNewTab, IconSelect } from "@rae/design-system/icons";
 import { changeOf, isComparison } from "../../lib/diff.ts";
-import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
 import { nodeIcon } from "../../lib/kinds.tsx";
 import { hasCode } from "../../lib/nodeDiff.ts";
 import { useExplorer } from "../../store.ts";
@@ -21,12 +20,12 @@ const later = (f: () => void) => () => void setTimeout(f, 0);
 
 /**
  * An element's right-click menu in the render stack and tree: its details, its code and all of its
- * file's, the diff of both when they changed, the editor, its path, Claude. Nothing about the diagram
+ * file's, the diff of both when they changed, its path, Claude. Nothing about the diagram
  * (there's none to change here). `extra`: the view's own (opening a branch…), first.
  */
 export function viewMenuEntries(id: string, extra: MenuEntry[] = []): MenuEntry[] {
   const st = useExplorer.getState();
-  const { snapshot: s, editor, editors } = st;
+  const { snapshot: s } = st;
   const node = s?.nodes[id];
   if (!s || !node) return extra;
   const file = node.moduleId ? s.nodes[node.moduleId] : undefined;
@@ -40,14 +39,6 @@ export function viewMenuEntries(id: string, extra: MenuEntry[] = []): MenuEntry[
   if (comparing && file && hasCode(file) && changeOf(s, file.id)) entries.push({ type: "item", value: "file-diff", label: `Show the file's diff (${file.name})`, icon: <IconCodeDiff size={I} />, onSelect: later(() => st.showCodeDiff(file.id)) });
   if (node.absPath) {
     entries.push({ type: "separator" });
-    if (canOpenEditor(editors))
-      entries.push({
-        type: "item",
-        value: "open",
-        label: "Open in editor",
-        icon: <IconOpen size={I} />,
-        onSelect: () => void openInEditor(editorUrl(editor, node.absPath!, node.loc?.line, node.loc?.col)).catch((e: Error) => st.notify(e.message)),
-      });
     entries.push({ type: "item", value: "copy", label: "Copy path", icon: <IconCopy size={I} />, onSelect: () => void navigator.clipboard.writeText(`${node.absPath}:${node.loc?.line ?? 1}`) });
   }
   if (node.kind !== "external") entries.push(askClaude(id, []));

@@ -24,7 +24,6 @@ import {
 import { IconClear, IconLibrary } from "@rae/design-system/icons";
 import { Fragment, type ReactNode, useRef, useState } from "react";
 import type { LayoutMode } from "../../graph/squareLayout.ts";
-import { EDITORS, type EditorKind } from "../../lib/editor.ts";
 import { FORMAT_ON_SAVE_KEY, forgetAllowedFormatters } from "../../lib/formatter.ts";
 import { usePersistentState } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
@@ -112,9 +111,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const mode = useColorMode();
   const textSize = useTextSize();
   const palette = useDiagramPalette();
-  const editor = useExplorer((s) => s.editor);
   const [formatSaves, setFormatSaves] = usePersistentState(FORMAT_ON_SAVE_KEY, true);
-  const editors = useExplorer((s) => s.editors);
   const excluded = useExplorer((s) => s.excluded);
   const hideAllLibraries = useExplorer((s) => s.hideAllLibraries);
   const showAssets = useExplorer((s) => s.showAssets);
@@ -125,11 +122,10 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const layoutMode = useExplorer((s) => s.layoutMode);
   const watchFiles = useExplorer((s) => s.watchFiles);
   const hasDiagram = useExplorer((s) => s.visible.length > 0);
-  const { setEditor, setShowAssets, setAnimateEdges, setConfirmAbove, setAddWithFile, setBigFile, setLayoutMode, clear, setSettingsOpen } = useExplorer.getState();
+  const { setShowAssets, setAnimateEdges, setConfirmAbove, setAddWithFile, setBigFile, setLayoutMode, clear, setSettingsOpen } = useExplorer.getState();
 
   const open = useExplorer((s) => s.settingsOpen);
 
-  const editorOptions = editors ? EDITORS.filter((e) => editors.includes(e.value)) : EDITORS;
   const settings: Setting[] = [
     {
       id: "theme",
@@ -258,25 +254,6 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
         <Button size="xs" variant="outline" onClick={() => (forgetAllowedFormatters(), useExplorer.getState().notify("Formatters forgotten: each project's is asked about again"))}>
           Forget all
         </Button>
-      ),
-    },
-    {
-      id: "editor",
-      section: "Editor",
-      label: "Open files in",
-      hint: editors && !editors.length ? "Install IntelliJ IDEA, WebStorm, VS Code, Cursor or Zed, then restart the app" : undefined,
-      keywords: "editor ide intellij vscode cursor zed webstorm",
-      control: (
-        <Select
-          value={editors && !editors.length ? "" : editor}
-          onValueChange={(v) => setEditor(v as EditorKind)}
-          options={editors && !editors.length ? [] : editorOptions}
-          placeholder={editors && !editors.length ? "No editor found" : undefined}
-          disabled={!!editors && !editors.length}
-          width="130px"
-          size="xs"
-          label="Open files in"
-        />
       ),
     },
     {

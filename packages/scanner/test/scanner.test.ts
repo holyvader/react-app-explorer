@@ -1,3 +1,4 @@
+import { propSource } from "../src/types/tsgo.ts";
 import { describe, expect, test, beforeAll } from "bun:test";
 import type { Edge, Snapshot } from "@rae/schema";
 import { scan } from "../src/scan.ts";
@@ -120,6 +121,24 @@ describe("react-app", () => {
     const props = s.nodes["src/components/Button.tsx#Button"]!.props!;
     expect(props.map((p) => p.name)).toEqual(["label", "onClick", "variant"]);
     expect(props.find((p) => p.name === "variant")!.default).toBe('"primary"');
+  });
+
+  test("props a component takes from a library are marked with where they come from", () => {
+    const props = s.nodes["src/components/IconButton.tsx#IconButton"]!.props!;
+    const own = props.filter((p) => !p.from && !p.name.startsWith("...")).map((p) => p.name);
+    expect(own).toEqual(["icon", "tone"]);
+    expect(props.find((p) => p.name === "onClick")?.from).toBe("react");
+    expect(props.find((p) => p.name === "disabled")?.from).toBe("react");
+    expect(props.some((p) => p.name === "onClickCapture")).toBe(false);
+  });
+
+  test("where a prop's declaration is: a package, TypeScript's lib, or the project", () => {
+    expect(propSource("/p/node_modules/@types/react/index.d.ts")).toBe("react");
+    expect(propSource("/p/node_modules/@chakra-ui/react/dist/types/button.d.ts")).toBe("@chakra-ui/react");
+    expect(propSource("/p/node_modules/typescript/lib/lib.dom.d.ts")).toBe("lib.dom");
+    expect(propSource("bundled:///libs/lib.dom.iterable.d.ts")).toBe("lib.dom");
+    expect(propSource("/p/node_modules/foo/lib.esm.d.ts")).toBe("foo");
+    expect(propSource("/p/src/components/Button.tsx")).toBeUndefined();
   });
 
   test("entry-file mode follows imports", async () => {

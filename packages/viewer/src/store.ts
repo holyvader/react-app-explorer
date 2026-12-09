@@ -13,7 +13,6 @@ import { ALL_GROUPS, buildIndex, type EdgeGroup, type EdgeKinds, type EnabledGro
 import { changesToShow, isComparison, withFiles, withFilesOfChanges } from "./lib/diff.ts";
 import { hasCode } from "./lib/nodeDiff.ts";
 import { readSetting, writeSetting } from "./lib/settings.ts";
-import type { EditorKind } from "./lib/editor.ts";
 
 /** Expansions adding more than this ask for confirmation first (Settings: `confirmAbove`). */
 export const LARGE_EXPANSION = 150;
@@ -136,7 +135,7 @@ interface ExplorerState {
    * diff — and which one is shown. Undefined: closed.
    */
   codeView?: { stack: { id: string; diff: boolean; line?: number }[]; at: number };
-  /** A short message over the canvas (e.g. the editor couldn't be opened); clears itself. */
+  /** A short message over the canvas (e.g. a page couldn't be opened); clears itself. */
   notice?: string;
   /** The details sidebar's width (px), kept between visits. */
   sidebarWidth: number;
@@ -175,12 +174,6 @@ interface ExplorerState {
   detailsOpen: boolean;
   /** Draw folders as frames around file modules. */
   folders: boolean;
-  editor: EditorKind;
-  /**
-   * The editors installed here (`fetchEditors`): `undefined` until asked, `null` when the OS couldn't
-   * tell (all offered). Empty: none, so "Open in editor" is hidden.
-   */
-  editors?: EditorKind[] | null;
   searchOpen: boolean;
   /** Where nodes picked in search go (right-click on the canvas); viewport centre otherwise. */
   searchAnchor?: CanvasPoint;
@@ -298,9 +291,6 @@ interface ExplorerState {
   applyLayout: (graph: DrawnGraph, placed: PlacedElement[]) => void;
   dropAt: (id: string, to: CanvasPoint) => void;
   arrange: (id: string) => Promise<void>;
-  setEditor: (e: EditorKind) => void;
-  /** The installed editors; the chosen one falls back to the first of them when it isn't one (not stored). */
-  setEditors: (editors: EditorKind[] | null) => void;
   /** The picker (Space, ⌘K, a right-click on empty space): `anchor` where picked elements go, `at` where it opens. */
   setSearchOpen: (open: boolean, anchor?: CanvasPoint, at?: { x: number; y: number }) => void;
   openMenu: (menu: ExplorerState["menu"]) => void;
@@ -309,7 +299,7 @@ interface ExplorerState {
   consumeFocus: () => void;
 }
 
-const KEYS = { editor: "rae.editor", layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", viewMode: "rae.viewMode", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups", treeChangedOnly: "rae.treeChangedOnly", watchFiles: "rae.watchFiles", treePins: "rae.treePins" };
+const KEYS = { layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", viewMode: "rae.viewMode", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups", treeChangedOnly: "rae.treeChangedOnly", watchFiles: "rae.watchFiles", treePins: "rae.treePins" };
 
 export const relationFilterOf = (s: Pick<ExplorerState, "enabled" | "excluded" | "hideAllLibraries" | "showAssets"> & Partial<Pick<ExplorerState, "diffOverlay">>): RelationFilter => ({
   enabled: s.enabled,
@@ -439,7 +429,6 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     stackFuture: [],
     detailsOpen: readSetting(KEYS.detailsOpen, true),
     folders: false,
-    editor: readSetting<EditorKind>(KEYS.editor, "idea"),
     searchOpen: false,
     graph: EMPTY,
     placed: [],
@@ -912,14 +901,6 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       else redraw({}, null, true);
     },
 
-    setEditor: (editor) => {
-      writeSetting(KEYS.editor, editor);
-      set({ editor });
-    },
-    setEditors: (editors) => {
-      const { editor } = get();
-      set({ editors, ...(editors?.length && !editors.includes(editor) ? { editor: editors[0] } : {}) });
-    },
 
     setSearchOpen: (searchOpen, searchAnchor, searchAt) => set({ searchOpen, ...(searchOpen ? { searchAnchor, searchAt } : {}) }),
     openMenu: (menu) => set({ menu }),

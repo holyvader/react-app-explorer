@@ -15,7 +15,7 @@
 
 /* the route bar (PreviewCrumbs.tsx): the route on screen, then the breadcrumb down to the element shown */
 .rae-crumbs { display: flex; align-items: center; gap: 8px; height: calc(28px * var(--rae-text-scale, 1)); padding: 0 12px; border-bottom: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg); flex-shrink: 0; min-width: 0; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--fg); }
-.rae-crumbs__route { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px; border-radius: 4px; flex-shrink: 0; max-width: 45%; overflow: hidden; white-space: nowrap; cursor: pointer; color: var(--fg); }
+.rae-crumbs__route { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px; border-radius: 4px; flex-shrink: 1; min-width: 0; max-width: 100%; overflow: hidden; white-space: nowrap; cursor: pointer; color: var(--fg); }
 .rae-crumbs__route[data-none] { cursor: default; color: var(--fg-muted); }
 .rae-crumbs__route:not([data-none]):hover, .rae-crumbs__item:hover { background: var(--chakra-colors-bg-muted); }
 .rae-crumbs__route:focus-visible, .rae-crumbs__item:focus-visible { outline: 2px solid var(--sel); outline-offset: -2px; }

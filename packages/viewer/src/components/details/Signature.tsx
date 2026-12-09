@@ -1,5 +1,7 @@
-import type { GraphNode, ParamDef } from "@rae/schema";
-import { Box, CodeToken, Eyebrow, Stack, Text } from "@rae/design-system";
+import type { GraphNode, ParamDef, PropDef } from "@rae/schema";
+import { Box, Button, CodeToken, Eyebrow, Stack, Text } from "@rae/design-system";
+import { useState } from "react";
+import { otherProps, ownProps } from "../../lib/props.ts";
 import { SourceCode } from "../Code.tsx";
 import { TypeText } from "../TypeText.tsx";
 import { shownReturn, shownType } from "../../lib/typeText.ts";
@@ -86,21 +88,7 @@ export function ComponentProps({ node }: { node: GraphNode }) {
         </Box>
       )}
       {node.props?.length ? (
-        <Stack gap="0.5">
-          {node.props.map((p) => (
-            <CodeRow key={p.name}>
-              <CodeToken kind="name">{p.name}</CodeToken>
-              <CodeToken kind="punct">{p.optional ? "?: " : ": "}</CodeToken>
-              <TypeText text={shownType(p) ?? "unknown"} owner={node} optional={p.optional} />
-              {p.default && (
-                <>
-                  <CodeToken kind="punct"> = </CodeToken>
-                  <SourceCode text={p.default} />
-                </>
-              )}
-            </CodeRow>
-          ))}
-        </Stack>
+        <PropRows key={node.id} node={node} />
       ) : params.length ? (
         <ParamRows node={node} params={params} />
       ) : (
@@ -109,6 +97,71 @@ export function ComponentProps({ node }: { node: GraphNode }) {
         </Text>
       )}
     </Stack>
+  );
+}
+
+/**
+ * A prop list: the project's own props, then "Show N more" for those taken from libraries and
+ * TypeScript's lib (a button's DOM attributes…), each source under its name, sorted by name.
+ */
+export function PropRows({ node }: { node: GraphNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const props = node.props ?? [];
+  const own = ownProps(props);
+  const bySource = new Map<string, PropDef[]>();
+  // an older snapshot doesn't say where they come from: "a library"
+  for (const p of otherProps(props)) bySource.set(p.from ?? "a library", [...(bySource.get(p.from ?? "a library") ?? []), p]);
+  const others = [...bySource.values()].reduce((n, l) => n + l.length, 0);
+  return (
+    <Stack gap="1.5">
+      {own.length ? (
+        <Stack gap="0.5">
+          {own.map((p) => (
+            <PropRow key={p.name} p={p} owner={node} />
+          ))}
+        </Stack>
+      ) : (
+        <Text fontSize="sm" color="fg.muted">
+          None of its own
+        </Text>
+      )}
+      {others > 0 && (
+        <Button size="xs" variant="ghost" alignSelf="flex-start" mx="-2" color="fg.muted" onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show less" : `Show ${others} more from ${[...bySource.keys()].join(", ")}`}
+        </Button>
+      )}
+      {expanded &&
+        [...bySource].map(([source, list]) => (
+          <Box key={source} mt="1.5">
+            <Eyebrow>
+              From {source} · {list.length}
+            </Eyebrow>
+            <Stack gap="0.5" mt="1">
+              {list
+                .toSorted((a, b) => a.name.localeCompare(b.name))
+                .map((p) => (
+                  <PropRow key={p.name} p={p} owner={node} />
+                ))}
+            </Stack>
+          </Box>
+        ))}
+    </Stack>
+  );
+}
+
+function PropRow({ p, owner }: { p: PropDef; owner: GraphNode }) {
+  return (
+    <CodeRow>
+      <CodeToken kind="name">{p.name}</CodeToken>
+      <CodeToken kind="punct">{p.optional ? "?: " : ": "}</CodeToken>
+      <TypeText text={shownType(p) ?? "unknown"} owner={owner} optional={p.optional} />
+      {p.default && (
+        <>
+          <CodeToken kind="punct"> = </CodeToken>
+          <SourceCode text={p.default} />
+        </>
+      )}
+    </CodeRow>
   );
 }
 

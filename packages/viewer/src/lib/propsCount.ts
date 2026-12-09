@@ -1,17 +1,17 @@
 import type { GraphNode } from "@rae/schema";
+import { otherProps, ownProps } from "./props.ts";
 
 /**
  * A component's props, counted: its own (written in the project) and the ones it inherits from a
- * library type (`ButtonProps extends ButtonHTMLAttributes<…>`: 2 own + 39). Props without any
- * written annotation (plain JS) all count as its own.
+ * library type or TypeScript's lib (`ButtonProps extends ButtonHTMLAttributes<…>`: 2 own + 200), as
+ * `isOwnProp` tells them apart.
  */
 export function propsCount(n: GraphNode): { own: string[]; inherited: string[] } | undefined {
   if (n.kind !== "component" || !n.props?.length) return undefined;
-  const written = n.props.some((p) => p.written);
   const name = (p: { name: string; optional: boolean }) => p.name + (p.optional ? "?" : "");
   return {
-    own: n.props.filter((p) => !written || p.written).map(name),
-    inherited: n.props.filter((p) => written && !p.written).map(name),
+    own: ownProps(n.props).map(name),
+    inherited: otherProps(n.props).map(name),
   };
 }
 

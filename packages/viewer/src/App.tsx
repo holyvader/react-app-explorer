@@ -31,7 +31,6 @@ import { ProjectsModal } from "./components/ProjectsModal.tsx";
 import { DiffBar } from "./components/DiffBar.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
 import { fetchSnapshot, fetchSnapshotList, type SnapshotList } from "./lib/api.ts";
-import { fetchEditors } from "./lib/editor.ts";
 import { useExplorer } from "./store.ts";
 import { ImpactModal } from "./components/ImpactModal.tsx";
 import { readSetting, writeSetting } from "./lib/settings.ts";
@@ -124,10 +123,6 @@ export function App() {
       void read(entry.rootDir, { latest: entry.commit?.ref }, true);
     });
   }, [refreshList]);
-  // which editors "Open in editor" can use (asked once)
-  useEffect(() => {
-    void fetchEditors().then((e) => useExplorer.getState().setEditors(e));
-  }, []);
 
   // After deleting snapshots: if the loaded one went, load the newest left (or show nothing loaded).
   const afterDelete = useCallback(
