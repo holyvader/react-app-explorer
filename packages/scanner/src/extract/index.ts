@@ -808,6 +808,8 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
 
   function paramDef(p: N): ParamDef {
     let def: string | undefined;
+    // a constructor's parameter property (`private repo: Repo`): the parameter inside it
+    if (p.type === "TSParameterProperty") p = p.parameter;
     if (p.type === "AssignmentPattern") {
       def = src.slice(p.right, 60);
       p = p.left;

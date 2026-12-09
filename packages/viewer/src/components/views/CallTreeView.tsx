@@ -2,7 +2,7 @@ import { ActionIconButton, ContextMenu, type MenuEntry } from "@rae/design-syste
 import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconSelect } from "@rae/design-system/icons";
 import type { GraphNode } from "@rae/schema";
 import { type MouseEvent, useMemo, useState } from "react";
-import { type CallRow, callersOf, callTree } from "../../graph/callTree.ts";
+import { type CallRow, callersOf, callTree, signatureOf } from "../../graph/callTree.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
@@ -181,7 +181,7 @@ export function CallTreeView() {
     return (
       <>
         <span className="rae-calls__name" data-change={change}>
-          {member && n ? `${displayName(n)}.${member}` : label(n, id)}
+          {member && n ? `${displayName(n)}.${member}` : n && signatureOf(n) ? displayName(n) : label(n, id)}
         </span>
         {change && (
           <span className="rae-stack__change" data-change={change} title={`${CHANGE_WORD[change]} in this diff`}>
@@ -351,7 +351,7 @@ export function CallTreeView() {
                   {badge.text}
                 </span>
                 {nameEl(row.id, row.member)}
-                {row.member && n && <MethodSignature owner={n} member={row.member} onType={openType} />}
+                {n && <CallSignature owner={n} member={row.member} onType={openType} />}
                 {query?.key && <span className="rae-calls__dim">{keyText(query.key)}</span>}
                 <span className="rae-calls__dim">{n?.filePath.split("/").pop()}</span>
                 {siteLink(row.site?.from, row.site?.line)}
@@ -393,14 +393,19 @@ export function CallTreeView() {
   );
 }
 
+/** Longer return types (a hook's inferred object…) are cut: the whole one in the tooltip. */
+const RETURN_MAX = 100;
+
+
 /**
- * A class method's signature after its name: `(id: string, opts?: Query): User | undefined`, as the
- * snapshot has it; the project's types named in it are links to their details.
+ * A call's signature after its name: `(id: string, opts?: Query): User | undefined`, as the snapshot
+ * has it; the project's types named in it are links to their details.
  */
-function MethodSignature({ owner, member, onType }: { owner: GraphNode; member: string; onType: (t: GraphNode) => void }) {
-  const fn = owner.functions?.find((f) => f.name === member);
-  if (!fn) return <span className="rae-calls__sig">()</span>;
+function CallSignature({ owner, member, onType }: { owner: GraphNode; member?: string; onType: (t: GraphNode) => void }) {
+  const fn = signatureOf(owner, member);
+  if (!fn) return member ? <span className="rae-calls__sig">()</span> : null;
   const open = onType;
+  const ret = fn.returnType && fn.returnType.length > RETURN_MAX ? undefined : fn.returnType;
   return (
     <span className="rae-calls__sig" onClick={(e) => e.stopPropagation()}>
       (
@@ -420,11 +425,16 @@ function MethodSignature({ owner, member, onType }: { owner: GraphNode; member: 
         </span>
       ))}
       )
-      {fn.returnType && (
+      {ret && (
         <>
           {": "}
-          <TypeText text={fn.returnType} owner={owner} flat onLink={open} />
+          <TypeText text={ret} owner={owner} flat onLink={open} />
         </>
+      )}
+      {fn.returnType && !ret && (
+        <span className="rae-calls__dim" title={fn.returnType}>
+          {": …"}
+        </span>
       )}
     </span>
   );

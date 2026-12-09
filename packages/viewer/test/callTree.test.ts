@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Snapshot } from "@rae/schema";
 import { scan } from "../../scanner/src/scan.ts";
-import { type CallRow, callersOf, callTree, hasCallTree } from "../src/graph/callTree.ts";
+import { type CallRow, callersOf, callTree, hasCallTree, signatureOf } from "../src/graph/callTree.ts";
 import { buildIndex } from "../src/graph/relations.ts";
 
 const FILES: Record<string, string> = {
@@ -137,6 +137,14 @@ describe("call tree", () => {
     expect(rows[1]!.kids.map(line)).toEqual(["UserRepo.save :16"]);
     expect((rows[1]!.kids[0] as Extract<CallRow, { kind: "el" }>).kids.map(line)).toEqual(["POST /api/users"]);
     expect(rows[2]!.kids).toEqual([]);
+  });
+  test("signatures: a function's own, a method's, a class's constructor; none for a component", () => {
+    const text = (sig: ReturnType<typeof signatureOf>) => sig && `(${sig.params.map((p) => `${p.name}: ${p.type ?? p.written}`).join(", ")})${sig.returnType ? `: ${sig.returnType}` : ""}`;
+    expect(text(signatureOf(s.nodes[id("trim")]!))).toBe("(x: string)"); // (no return annotation; this scan infers none)
+    expect(text(signatureOf(s.nodes["src/repo.ts#UserRepo"]!, "find"))).toBe("(id: string, opts: { deep: boolean }): User | undefined");
+    // a constructor's parameter property: its name and type, not `private repo: UserRepo` as a name
+    expect(text(signatureOf(s.nodes["src/repo.ts#UserService"]!))).toBe("(repo: UserRepo)");
+    expect(signatureOf(s.nodes[id("ThemeRoot")]!)).toBeUndefined();
   });
   test("who calls it", () => {
     expect(callersOf(s, buildIndex(s), id("userById")).map((x) => s.nodes[x]!.name).sort()).toEqual(["UserPage", "trim"]);

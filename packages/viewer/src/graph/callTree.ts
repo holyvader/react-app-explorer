@@ -1,4 +1,4 @@
-import type { ApiCall, GraphNode, HookUsage, Snapshot } from "@rae/schema";
+import type { ApiCall, GraphNode, HookUsage, ParamDef, Snapshot } from "@rae/schema";
 import { contextOfCall, contextUses } from "../lib/contexts.ts";
 import type { GraphIndex } from "./relations.ts";
 
@@ -163,4 +163,17 @@ export function callTree(s: Snapshot, index: GraphIndex, rootId: string): { rows
   };
   const rows = grow(rootId, new Set(), 0);
   return { rows, truncated };
+}
+
+/**
+ * What a call row's signature is: a class method's (`member`), a function's, hook's or server
+ * action's own, a class's constructor (`new Foo(…)`); none for a component (rendered, not called) or
+ * a file.
+ */
+export function signatureOf(n: GraphNode, member?: string): { params: ParamDef[]; returnType?: string } | undefined {
+  if (member) return n.functions?.find((f) => f.name === member);
+  if (n.kind !== "function" && n.kind !== "hook" && n.kind !== "serverAction") return undefined;
+  const ctor = n.functions?.find((f) => f.name === "constructor");
+  if (ctor) return { params: ctor.params };
+  return n.signature ? { params: n.signature.params, returnType: n.signature.returnType ?? n.signature.returnWritten } : undefined;
 }
