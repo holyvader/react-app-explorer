@@ -3,5 +3,5 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "exports": { ".": "./src/index.ts" }
+  "exports": { ".": "./src/index.ts", "./match": "./src/match.ts" }
 }

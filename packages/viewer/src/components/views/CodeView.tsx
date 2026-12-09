@@ -36,6 +36,8 @@ import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
 import { useExplorer } from "../../store.ts";
 import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
+import type { FormatterInfo } from "../../lib/api.ts";
+import { formatterLabel, loadFormatter } from "../../lib/formatter.ts";
 import { Editor } from "./CodeEditor.tsx";
 import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 import { CodePalette } from "./CodePalette.tsx";
@@ -309,6 +311,19 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
   const unsaved = useCodeEditor((s) => Object.keys(s.dirty).length);
   const exact = checkerAnswers(snapshot);
   const ext = active?.split(".").pop()?.toLowerCase() ?? "";
+  // the project's formatter for this file (its indentation; ⌥⌘L, on save)
+  const [fmt, setFmt] = useState<{ key: string; info: FormatterInfo }>();
+  const fmtKey = active ? `${snapshot.rootDir}\u0000${active}` : "";
+  useEffect(() => {
+    if (!active) return;
+    let live = true;
+    void loadFormatter(snapshot.rootDir, active).then((info) => live && setFmt({ key: `${snapshot.rootDir}\u0000${active}`, info }));
+    return () => {
+      live = false;
+    };
+  }, [snapshot.rootDir, active]);
+  const info = fmt?.key === fmtKey ? fmt.info : undefined;
+  const fmtName = formatterLabel(info);
   return (
     <>
       <StatusSlot side="left">
@@ -326,6 +341,15 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
           <span className="rae-status__text rae-status__mono">
             Ln {line ?? 1}, Col {(col ?? 0) + 1}
           </span>
+          {info && (
+            <span
+              className="rae-status__text"
+              title={fmtName ? (info.missing ? `${fmtName} is configured (${info.config}) but not installed` : `Formatted with ${fmtName} (${info.config}): ⌥${MOD}L reformats, and saving does (Settings → Editor)`) : "No formatter configured: the editor's indentation"}
+            >
+              {info.indent.tabs ? "Tab" : `${info.indent.width} spaces`}
+              {fmtName ? ` · ${fmtName}${info.missing ? " (not installed)" : ""}` : ""}
+            </span>
+          )}
           <span className="rae-status__text">{LANGUAGES[ext] ?? (ext.toUpperCase() || "Text")}</span>
         </StatusSlot>
       )}

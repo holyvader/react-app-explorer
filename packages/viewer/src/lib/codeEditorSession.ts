@@ -2,7 +2,7 @@ import { completionStatus } from "@codemirror/autocomplete";
 import { openSearchPanel } from "@codemirror/search";
 import { type EditorState, type Text, Transaction } from "@codemirror/state";
 import type { Command, EditorView, KeyBinding, ViewUpdate } from "@codemirror/view";
-import { type CodeHover, fetchCompletions, fetchHover, fetchProblems } from "./api.ts";
+import { type CodeHover, fetchCompletionDetail, fetchCompletions, fetchHover, fetchProblems } from "./api.ts";
 import {
   checkerAnswers,
   closePeek,
@@ -26,7 +26,8 @@ import {
   startRename,
   useCodeEditor,
 } from "./codeEditor.ts";
-import { type CodeHooks, fileFacet, lineCol, linkField, nameAt, setLink, toCompletions } from "./codeMirror.ts";
+import { type CodeHooks, fileFacet, lineCol, linkField, moduleAt, nameAt, setLink } from "./codeMirror.ts";
+import { formatOnSave, formatWithProject } from "./formatter.ts";
 import { useExplorer } from "../store.ts";
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -90,22 +91,45 @@ const currentFile = (view: EditorView) => view.state.facet(fileFacet);
 
 /** A key's move on the name at the caret (nothing there: the key is still taken). */
 const onName =
-  (run: (pos: CodePos, name: string) => unknown): Command =>
+  (run: (pos: CodePos, name: string) => unknown, paths = false): Command =>
   (view) => {
-    const at = nameAt(view.state, view.state.selection.main.head);
+    const head = view.state.selection.main.head;
+    const at = nameAt(view.state, head) ?? (paths ? moduleAt(view.state, head) : undefined);
     if (at) void run(posOf(view, at), at.name);
     return true;
   };
 
-/** ⌘S: the file's text written (the disk changed since → said, and ⌘S again overwrites). */
+/**
+ * ⌥⌘L / ⇧⌥F: the file reformatted with the project's formatter (one undo step). `quiet`: on save,
+ * where no formatter configured isn't worth saying. The text typed on meanwhile: left alone.
+ */
+export async function reformatCurrent(quiet = false): Promise<boolean> {
+  const c = session.current;
+  const f = c && files.get(c.key);
+  if (!c || !f || c.view.state.readOnly) return false;
+  const doc = c.view.state.doc;
+  const text = doc.toString();
+  const r = await formatWithProject(f.root, f.file, text);
+  if (r.text === undefined) {
+    if (!quiet || r.name) useExplorer.getState().notify(r.name ? `${r.name} couldn't format ${f.file.split("/").pop()}: ${r.error}` : `${r.error}`);
+    return false;
+  }
+  if (r.text === text || session.current?.view !== c.view || !c.view.state.doc.eq(doc)) return r.text === text;
+  c.view.dispatch({ changes: minimalChange(text, r.text), annotations: [Transaction.userEvent.of("input.format")] });
+  return true;
+}
+
+/** ⌘S: the file's text written (the disk changed since → said, and ⌘S again overwrites); formatted first (Settings → Editor). */
 export async function saveCurrent(): Promise<void> {
   const c = session.current;
   const f = c && files.get(c.key);
   const b = f && session.bases.get(f.key);
   if (!c || !f || !b) return;
-  const doc = c.view.state.doc;
   const { dirty, conflict } = useCodeEditor.getState();
   if (!dirty[f.file] && conflict !== f.file) return;
+  if (formatOnSave()) await reformatCurrent(true);
+  if (session.current?.view !== c.view) return;
+  const doc = c.view.state.doc;
   const text = doc.toString();
   if (!(await saveBuffer(f.file, text, b.base))) return;
   b.base = text;
@@ -123,8 +147,8 @@ export function findInCurrent() {
 }
 
 const KEYS: KeyBinding[] = [
-  { key: "F12", run: onName(goToDeclaration) },
-  { key: "Mod-b", run: onName(goToDeclaration) },
+  { key: "F12", run: onName(goToDeclaration, true) },
+  { key: "Mod-b", run: onName(goToDeclaration, true) },
   { key: "Shift-F12", run: onName(findUsages) },
   { key: "Alt-F7", run: onName(findUsages) },
   { key: "Mod-Shift-b", run: onName(goToTypeDefinition) },
@@ -134,6 +158,9 @@ const KEYS: KeyBinding[] = [
   { key: "F2", run: onName(startRename) },
   { key: "Shift-F6", run: onName(startRename) },
   { key: "Mod-s", run: () => (void saveCurrent(), true) },
+  // IntelliJ's Reformat Code, VS Code's Format Document
+  { key: "Mod-Alt-l", run: () => (void reformatCurrent(), true) },
+  { key: "Shift-Alt-f", run: () => (void reformatCurrent(), true) },
   { key: "Ctrl-g", run: () => (openPalette("line"), true) },
   // the app's Back / Forward (not indent: Tab and ⇧Tab do that)
   { key: "Mod-[", run: () => (codeBack(), true) },
@@ -175,12 +202,17 @@ export const editorHooks: CodeHooks = {
     }
     return info;
   },
-  completions: async (file, line, col, signal) => {
+  completions: async (file, line, col, word, more, signal) => {
     const st = useExplorer.getState();
-    if (!st.snapshot) return [];
+    if (!st.snapshot) return { items: [] };
     await flushBuffers();
-    const r = await fetchCompletions(st.snapshot.rootDir, file, line, col, st.snapshotName, signal);
-    return toCompletions(r.items ?? []);
+    const r = await fetchCompletions(st.snapshot.rootDir, file, line, col, word, more, st.snapshotName, signal);
+    return { items: r.items ?? [], owner: r.owner, incomplete: r.incomplete };
+  },
+  completionDetail: async (file, line, col, name) => {
+    const st = useExplorer.getState();
+    if (!st.snapshot) return undefined;
+    return fetchCompletionDetail(st.snapshot.rootDir, file, line, col, name, st.snapshotName).catch(() => undefined);
   },
   problems: async (file, doc) => {
     const st = useExplorer.getState();
@@ -197,7 +229,7 @@ export const editorHooks: CodeHooks = {
     mousedown(e, view) {
       if (!mod(e) || e.button !== 0) return false;
       const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-      const at = pos === null ? undefined : nameAt(view.state, pos);
+      const at = pos === null ? undefined : (nameAt(view.state, pos) ?? moduleAt(view.state, pos));
       if (!at) return false;
       e.preventDefault();
       view.dispatch({ selection: { anchor: at.from }, effects: setLink.of(null) });
@@ -211,7 +243,7 @@ export const editorHooks: CodeHooks = {
         return false;
       }
       const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
-      const at = pos === null ? undefined : nameAt(view.state, pos);
+      const at = pos === null ? undefined : (nameAt(view.state, pos) ?? moduleAt(view.state, pos));
       let same = false;
       view.state.field(linkField).between(0, view.state.doc.length, (from, to) => {
         same = !!at && from === at.from && to === at.to;

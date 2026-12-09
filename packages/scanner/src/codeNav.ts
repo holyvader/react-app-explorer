@@ -1,10 +1,12 @@
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { SyntaxKind } from "typescript/ast";
 import { getNameOfDeclaration } from "typescript/ast/utils";
-import { API, type Project, type Snapshot as TsSnapshot, SymbolFlags, TypeFormatFlags } from "typescript/async";
+import { API, type Project, type Snapshot as TsSnapshot, type Symbol as TsSymbol, SymbolFlags, type Type as TsType, TypeFormatFlags } from "typescript/async";
+import { type CompletionGroup, rankCompletions } from "@rae/schema/match";
+import { formatterFor, formatText } from "./formatter.ts";
 import { tsgoPath } from "./types/tsgo.ts";
 
 /*
@@ -111,14 +113,37 @@ function lineAt(starts: number[], offset: number): number {
   return lo;
 }
 
-function locate(root: string, path: string, start: number, end: number): CodeLocation {
+/**
+ * A checker's path inside the project: relative to `root` (with `/`), or undefined when it's outside
+ * (or under node_modules). The checker lower-cases paths on a case-insensitive disk: both sides are
+ * compared as the disk spells them (symlinks too: a temp folder under /var is /private/var).
+ */
+function inProject(root: string, checkerPath: string): string | undefined {
+  const rel = relative(onDisk(resolve(root)), onDisk(checkerPath));
+  if (rel.startsWith("..") || isAbsolute(rel) || rel.split(sep).includes("node_modules")) return undefined;
+  return rel.split(sep).join("/");
+}
+
+/** A checker's path as the editor opens it: the project's own as written there, else the disk's. */
+function editorPath(root: string, checkerPath: string): string {
+  const real = onDisk(checkerPath);
+  if (onDisk(resolve(root)) === resolve(root)) return real;
+  // the root came through a symlink (/var → /private/var): keep the files under it as given
+  const rel = relative(onDisk(resolve(root)), real);
+  return rel.startsWith("..") || isAbsolute(rel) ? real : join(resolve(root), rel);
+}
+
+function locate(root: string, checkerPath: string, start: number, end: number): CodeLocation {
+  // as the disk spells it, or a file in the project reads as outside it (and its buffer isn't found)
+  const path = editorPath(root, checkerPath);
   const { text, starts } = fileText(path);
   const n = lineAt(starts, start);
   const lineStart = starts[n]!;
   const lineEnd = n + 1 < starts.length ? starts[n + 1]! - 1 : text.length;
   const lineText = text.slice(lineStart, lineEnd).replace(/\r$/, "");
-  const rel = relative(root, path);
-  const outside = rel.startsWith("..") || isAbsolute(rel) || rel.split(sep).includes("node_modules");
+  const inside = inProject(root, path);
+  const rel = relative(resolve(root), path);
+  const outside = !inside;
   return {
     file: rel.startsWith("..") || isAbsolute(rel) ? path : rel.split(sep).join("/"),
     line: n + 1,
@@ -163,9 +188,15 @@ function span(n: TsNode, sf: TsNode): [number, number] {
 const IMPORT_KINDS = new Set<number>([SyntaxKind.ImportSpecifier, SyntaxKind.ImportClause, SyntaxKind.NamespaceImport, SyntaxKind.ExportSpecifier, SyntaxKind.ImportEqualsDeclaration]);
 
 /** Opens (or refreshes) the checker on the file, and finds the node at the position. */
-async function prepare(root: string, file: string, line: number, col: number, rev: string | undefined) {
+/** Completions also list exports not imported yet (with their module), and come with their symbols. */
+const PREFERENCES = { includeCompletionsForModuleExports: true, includeCompletionsWithInsertText: true };
+
+async function prepare(root: string, file: string, line: number, col: number, rev: string | undefined, autoImports = false) {
   const s = sessionFor(root);
   const path = isAbsolute(file) ? file : join(root, file);
+  // completions: the auto-import data for this file, prepared in an update of its own after the
+  // text is in (prepared in the same update as a text change, it answers for the text before it)
+  const prep = autoImports ? { prepareAutoImports: path } : {};
   const layer = () => {
     const files: Record<string, string> = {};
     for (const p of s.layered) {
@@ -183,7 +214,9 @@ async function prepare(root: string, file: string, line: number, col: number, re
   if (!s.snapshot || s.rev !== rev) {
     // files changed (another snapshot): read them again
     texts.clear();
-    s.snapshot = s.snapshot ? await s.snapshot.update({ openFiles: [path], fileNotifications: { invalidateAll: true }, ...layer() }) : await s.api.createSnapshot({ openFiles: [path], ...layer() });
+    s.snapshot = s.snapshot
+      ? await s.snapshot.update({ openFiles: [path], fileNotifications: { invalidateAll: true }, userPreferences: PREFERENCES, ...layer() })
+      : await s.api.createSnapshot({ openFiles: [path], userPreferences: PREFERENCES, ...layer() });
     s.rev = rev;
     s.applied = s.version;
   } else if (s.applied !== s.version) {
@@ -193,6 +226,7 @@ async function prepare(root: string, file: string, line: number, col: number, re
   } else if (!(await s.snapshot.getDefaultProjectForFile(path))) {
     s.snapshot = await s.snapshot.update({ openFiles: [path] });
   }
+  if (autoImports) s.snapshot = await s.snapshot.update({ ...prep });
   const project = await s.snapshot.getDefaultProjectForFile(path);
   if (!project) throw new Error(`No TypeScript project holds ${file}`);
   const sf = (await project.program.getSourceFile(path)) as unknown as TsNode | undefined;
@@ -261,32 +295,284 @@ export function textHash(text: string): string {
 export interface CodeCompletion {
   label: string;
   kind?: string;
-  detail?: string;
+  /** TypeScript's sortText. */
   sort?: string;
   insert?: string;
+  /** Your code, a library, the language's globals: the list's sections. */
+  group: CompletionGroup;
+  /** In scope here; else a global, or a name `import` would bring in. */
+  scope: boolean;
+  /** Where it's declared: a path from this file, a package, `lib.dom`. */
+  source?: string;
+  /** Not imported yet: the module picking it imports it from. */
+  import?: string;
+  /** A function's parameters (`<T>(key: string, initial: T)`) and what it returns. */
+  params?: string;
+  type?: string;
+  deprecated?: boolean;
+  /** Declared by the receiver's own type (after `.`), beside inherited members. */
+  own?: boolean;
 }
 
 const COMPLETION_KINDS: Record<number, string> = { 2: "method", 3: "function", 4: "function", 5: "property", 6: "variable", 7: "class", 8: "interface", 9: "namespace", 10: "property", 13: "enum", 14: "keyword", 20: "enum", 21: "constant", 22: "type", 25: "type" };
-const COMPLETIONS_MAX = 600;
+/** Sent at most; past it the list is `incomplete` and the editor asks again as you type. */
+const COMPLETIONS_MAX = 200;
+/** Rows given their signature, type and deprecation (about a screen and a half). */
+const DETAIL_MAX = 40;
+const TYPE_MAX = 160;
 
-/** Completions at a position (the unsaved text's): TypeScript's entries, best first. */
-export function completionsAt(root: string, file: string, line: number, col: number, rev?: string): Promise<{ items: CodeCompletion[]; error?: string }> {
+/** A path as the disk spells it (the checker's are lower-cased on a case-insensitive disk). */
+const realCase = new Map<string, string>();
+function onDisk(p: string): string {
+  let r = realCase.get(p);
+  if (r === undefined) {
+    try {
+      r = realpathSync.native(p);
+    } catch {
+      r = p;
+    }
+    realCase.set(p, r);
+  }
+  return r;
+}
+
+/** Where a declaration is, for a completion row: `../store.ts`, `react`, `lib.dom`, nothing in this very file. */
+function sourceOf(root: string, from: string, path: string): { source?: string; group: CompletionGroup } {
+  const lib = /(?:^|[\\/])lib\.([\w.]+?)\.d\.ts$/.exec(path);
+  if (lib && /typescript|tsgo|native-preview|bundled:/.test(path)) return { source: `lib.${lib[1]!.split(".")[0]}`, group: "global" };
+  const nm = path.lastIndexOf("node_modules/");
+  if (nm >= 0) {
+    const parts = path.slice(nm + "node_modules/".length).split("/");
+    let pkg = parts[0]!.startsWith("@") ? `${parts[0]}/${parts[1]}` : parts[0]!;
+    if (pkg.startsWith("@types/")) pkg = pkg.slice("@types/".length);
+    return { source: pkg, group: "library" };
+  }
+  if (lib) return { source: `lib.${lib[1]!.split(".")[0]}`, group: "global" };
+  if (onDisk(path) === onDisk(from)) return { group: "project" };
+  if (inProject(root, path) === undefined) return { source: path.split(/[\\/]/).pop(), group: "library" };
+  let rel = relative(join(onDisk(from), ".."), onDisk(path)).split(sep).join("/");
+  if (!rel.startsWith(".")) rel = `./${rel}`;
+  // far away (another package): its last folder and file
+  if (rel.startsWith("../../")) rel = `…/${rel.split("/").slice(-2).join("/")}`;
+  return { source: rel, group: "project" };
+}
+
+/** `<T>(a: A) => R` → params `<T>(a: A)`, returns `R`; undefined for anything else. */
+export function splitFunctionType(t: string): { params: string; returns: string } | undefined {
+  if (!t.startsWith("(") && !t.startsWith("<")) return undefined;
+  let depth = 0;
+  for (let i = 0; i < t.length; i++) {
+    const c = t[i];
+    if (c === "(" || c === "<" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}" || (c === ">" && t[i - 1] !== "=")) depth--;
+    else if (depth === 0 && c === "=" && t[i + 1] === ">") return { params: t.slice(0, i).trim(), returns: t.slice(i + 2).trim() };
+  }
+  return undefined;
+}
+
+/** A completion's kind from its symbol (`useState` is a function, though imported as a name). */
+function kindOfSymbol(flags: number): string | undefined {
+  if (flags & SymbolFlags.Class) return "class";
+  if (flags & SymbolFlags.Function) return "function";
+  if (flags & SymbolFlags.Method) return "method";
+  if (flags & SymbolFlags.Interface) return "interface";
+  if (flags & SymbolFlags.TypeAlias) return "type";
+  if (flags & SymbolFlags.Enum) return "enum";
+  if (flags & SymbolFlags.Property) return "property";
+  return undefined;
+}
+
+/** An overloaded function's type, `{ (a: A): R; (): S; }`, as its call signatures written as arrows. */
+export function overloadsOf(t: string): string[] | undefined {
+  if (!t.startsWith("{ ") || !t.endsWith(" }")) return undefined;
+  const body = t.slice(2, -2);
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c === "(" || c === "<" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}" || (c === ">" && body[i - 1] !== "=")) depth--;
+    else if (c === ";" && depth === 0) {
+      parts.push(body.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (body.slice(start).trim()) parts.push(body.slice(start).trim());
+  // call signatures only: `(…): R` or `<T>(…): R`, made `(…) => R`
+  const sigs = parts.filter((x) => x.startsWith("(") || x.startsWith("<"));
+  if (!sigs.length || sigs.length !== parts.length) return undefined;
+  return sigs.map((x) => {
+    let depth = 0;
+    for (let i = 0; i < x.length; i++) {
+      const c = x[i];
+      if (c === "(" || c === "<" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}" || (c === ">" && x[i - 1] !== "=")) depth--;
+      else if (c === ":" && depth === 0) return `${x.slice(0, i)} => ${x.slice(i + 1).trim()}`;
+    }
+    return x;
+  });
+}
+
+const cut = (t: string) => (t.length > TYPE_MAX ? `${t.slice(0, TYPE_MAX - 1)}…` : t);
+
+/**
+ * Completions at a position (the unsaved text's) for the word typed before it: TypeScript's entries
+ * matched and ranked (`rankCompletions`: your code, libraries, globals; prefix, camel humps, a word
+ * inside), names not imported yet with their module, the first rows with signature and type.
+ * `more` (⌃Space again): globals and names to import match by humps too.
+ */
+/**
+ * A symbol's identity by its declarations: one interface can come as two symbols (lib.dom's
+ * `interface HTMLElement` merged with its `var`: the type's symbol isn't its members' parent).
+ */
+const declKeys = (sym: TsSymbol) => (sym.declarations ?? []).map((d) => `${d.path}\u0000${d.index}`);
+
+/**
+ * After `.`: the receiver's type (each part of a union / intersection) as declarations, its members'
+ * parents' when they're its own; and its name, what usage is counted under (`Array`, `Props`).
+ */
+async function receiverOf(project: Awaited<ReturnType<typeof prepare>>["project"], sf: TsNode, path: string, dot: number): Promise<{ ids: Set<string>; name?: string; types: TsType[] }> {
+  const ids = new Set<string>();
+  const types: TsType[] = [];
+  let n: TsNode | undefined = nodeAt(sf, dot);
+  while (n && n.kind !== SyntaxKind.PropertyAccessExpression) n = n.parent;
+  const recv = (n as { expression?: TsNode } | undefined)?.expression;
+  if (!recv) return { ids, types };
+  const t = await project.checker.getNonNullableType(await project.checker.getTypeAtLocation(recv as never));
+  const parts = t.isUnionType() || t.isIntersectionType() ? await t.getTypes() : [t];
+  let name = (await t.getAliasSymbol())?.name;
+  for (const p of parts) {
+    const apparent = await project.checker.getApparentType(p);
+    types.push(apparent);
+    const sym = await apparent.getSymbol();
+    if (!sym) continue;
+    for (const k of declKeys(sym)) ids.add(k);
+    if (!name && !sym.name.startsWith("__")) name = sym.name;
+  }
+  // an object literal's type: the receiver as written (`props`)
+  if (!name) name = fileText(path).text.slice(recv.getStart(sf), recv.end).slice(0, 60);
+  return { ids, name, types };
+}
+
+export function completionsAt(root: string, file: string, line: number, col: number, rev?: string, word = "", more = false): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string }> {
   return serial(root, async () => {
     try {
-      const { project, path, offset } = await prepare(root, file, line, col, rev);
-      const info = await project.languageService.getCompletionsAtPosition(path, offset);
-      const entries = [...(info?.entries ?? [])].sort((a, b) => (a.sortText ?? "").localeCompare(b.sortText ?? "") || a.name.localeCompare(b.name)).slice(0, COMPLETIONS_MAX);
-      return {
-        items: entries.map((e) => ({
+      const { project, path, offset, sf } = await prepare(root, file, line, col, rev, true);
+      const info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
+      const entries = info?.entries ?? [];
+      const dot = offset - word.length - 1;
+      const receiver = fileText(path).text[dot] === "." ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
+      // a member list (after `.`) or nothing typed yet with no names to import: everything; else
+      // names to import only once something is typed (thousands of them)
+      const candidates: (CodeCompletion & { symbol?: TsSymbol })[] = [];
+      const seen = new Set<string>();
+      for (const e of entries) {
+        const toImport = e.sortText === "16" || (!e.symbol && !!e.labelDetails?.description && e.kind !== 14);
+        if (toImport && !word && !more) continue;
+        // (`node:stream/web` and `stream/web` are one module)
+        const key = `${e.name}\u0000${(e.labelDetails?.description ?? "").replace(/^node:/, "")}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        // an imported name: the declaration it stands for (its file, its type, its kind)
+        let symbol = e.symbol;
+        if (symbol && symbol.flags & SymbolFlags.Alias) symbol = (await project.checker.getAliasedSymbol(symbol).catch(() => undefined)) ?? symbol;
+        const kind = (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
+        const decl = symbol?.declarations?.[0];
+        let where: { source?: string; group: CompletionGroup };
+        if (toImport) {
+          const mod = e.labelDetails?.description ?? "";
+          // relative, or the project's own aliases (`#/…` subpath imports, `@/…`, `~/…`)
+          where = { source: mod, group: /^(?:\.|\/|#|@\/|~\/)/.test(mod) ? "project" : "library" };
+        } else if (decl?.path) where = sourceOf(root, path, onDisk(decl.path));
+        else where = { group: e.sortText && e.sortText < "15" ? "project" : "global" };
+        // a global is a global wherever it's declared (`process` in @types/node)
+        if (!toImport && e.sortText && e.sortText.replace(/^z/, "") >= "15") where.group = "global";
+        candidates.push({
           label: e.name,
-          ...(e.kind !== undefined && COMPLETION_KINDS[e.kind as number] ? { kind: COMPLETION_KINDS[e.kind as number] } : {}),
-          ...(e.detail ? { detail: e.detail } : e.labelDetails?.description ? { detail: e.labelDetails.description } : {}),
+          ...(kind ? { kind } : {}),
           ...(e.sortText ? { sort: e.sortText } : {}),
           ...(e.insertText && e.insertText !== e.name ? { insert: e.insertText } : {}),
-        })),
+          group: where.group,
+          scope: !toImport && !!e.sortText && e.sortText < "15",
+          ...(where.source ? { source: where.source } : {}),
+          ...(toImport ? { import: e.labelDetails?.description } : {}),
+          symbol,
+        });
+      }
+      // the receiver's own members (its type's, not a base's); marked only beside inherited ones
+      if (receiver?.ids.size) {
+        // (no parent: not a member — `Symbol`, offered for `[Symbol.iterator]` — neither own nor inherited)
+        const own = await Promise.all(
+          candidates.map(async (c) => {
+            const parent = await c.symbol?.getParent().catch(() => undefined);
+            return parent ? declKeys(parent).some((k) => receiver.ids.has(k)) : undefined;
+          }),
+        );
+        if (own.includes(true) && own.includes(false)) candidates.forEach((c, i) => own[i] && (c.own = true));
+      }
+      const ranked = rankCompletions(candidates, word, more);
+      const shown = ranked.slice(0, COMPLETIONS_MAX).map((r) => r.item);
+      // signature, type and @deprecated for the first rows (the rest show name and source)
+      const detailed = shown.slice(0, DETAIL_MAX).filter((c) => c.symbol && c.kind !== "keyword");
+      const values = detailed.filter((c) => c.symbol!.flags & SymbolFlags.Value && !(c.symbol!.flags & SymbolFlags.Class));
+      const types = values.length ? await project.checker.getTypeOfSymbol(values.map((c) => c.symbol!)) : [];
+      for (let i = 0; i < values.length; i++) {
+        const t = types[i];
+        if (!t) continue;
+        const text = await project.checker.typeToString(t, undefined, TypeFormatFlags.UseAliasDefinedOutsideCurrentScope);
+        // a class declared as a value (`declare var Foo: { new (): Foo; prototype… }`): a class
+        if (/^\{ new\b/.test(text) || text.startsWith("typeof ")) {
+          values[i]!.kind = "class";
+          continue;
+        }
+        const overloads = overloadsOf(text);
+        const fn = splitFunctionType(overloads?.[0] ?? text);
+        if (fn) {
+          values[i]!.params = cut(fn.params) + (overloads && overloads.length > 1 ? ` +${overloads.length - 1}` : "");
+          values[i]!.type = cut(fn.returns);
+        } else values[i]!.type = cut(text);
+      }
+      for (const c of detailed) if ((await project.checker.getJsDocTagsOfSymbol(c.symbol!)).some((x) => x.name === "deprecated")) c.deprecated = true;
+      return {
+        items: shown.map((c) => {
+          const { symbol, ...row } = c;
+          void symbol;
+          return row;
+        }),
+        ...(receiver?.name ? { owner: receiver.name } : {}),
+        // cut here, or TypeScript's own answer was partial (names to import come over several requests)
+        ...(ranked.length > COMPLETIONS_MAX || info?.isIncomplete ? { incomplete: true } : {}),
       };
     } catch (e) {
       return { items: [], error: (e as Error).message };
+    }
+  });
+}
+
+/**
+ * The docs panel of a completion row: the name as it would be at the caret (resolved there), its
+ * full type, docs and tags, and where it's declared. A name not imported yet has none: its module.
+ */
+export function completionDetail(root: string, file: string, line: number, col: number, name: string, rev?: string): Promise<CodeHover & { source?: string }> {
+  return serial(root, async () => {
+    try {
+      const { project, path, offset, sf } = await prepare(root, file, line, col, rev);
+      // after a `.`: the receiver's member of that name (not a local the name would resolve to)
+      const text = fileText(path).text;
+      const dot = offset - (/[\w$]*$/.exec(text.slice(Math.max(0, offset - 200), offset))?.[0].length ?? 0) - 1;
+      let sym: TsSymbol | undefined;
+      if (text[dot] === ".") {
+        const recv = await receiverOf(project, sf, path, dot).catch(() => undefined);
+        for (const t of recv?.types ?? []) if ((sym = await project.checker.getPropertyOfType(t, name))) break;
+      } else sym = await project.checker.resolveName(name, SymbolFlags.Value | SymbolFlags.Type | SymbolFlags.Namespace, { document: path, position: offset } as never);
+      if (!sym) return { name };
+      if (sym.flags & SymbolFlags.Alias) sym = (await project.checker.getAliasedSymbol(sym)) ?? sym;
+      const d = await describeSymbol(project, sym);
+      const decl = sym.declarations?.[0]?.path;
+      return { name, ...d, ...(decl ? { source: sourceOf(root, path, onDisk(decl)).source ?? "this file" } : {}) };
+    } catch (e) {
+      return { error: (e as Error).message };
     }
   });
 }
@@ -307,7 +593,9 @@ function nameOf(node: TsNode): string | undefined {
 export function findDefinition(root: string, file: string, line: number, col: number, rev?: string): Promise<CodeNavAnswer> {
   return serial(root, async () => {
     try {
-      const { project, node } = await prepare(root, file, line, col, rev);
+      const { project, node, path } = await prepare(root, file, line, col, rev);
+      // a module path (`from "#/shared/box.tsx"`, `import("./x")`): the file it names
+      if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) return { locations: await moduleFile(root, project, node, path) };
       const name = nameOf(node);
       if (!name) return { locations: [] };
       let sym = await project.checker.getSymbolAtLocation(node as never);
@@ -418,29 +706,62 @@ export function hoverInfo(root: string, file: string, line: number, col: number,
       let sym = await project.checker.getSymbolAtLocation(node as never);
       if (!sym) return { name };
       if (sym.flags & SymbolFlags.Alias) sym = (await project.checker.getAliasedSymbol(sym)) ?? sym;
-      const isType = !!(sym.flags & (SymbolFlags.Interface | SymbolFlags.TypeAlias | SymbolFlags.TypeParameter)) && !(sym.flags & SymbolFlags.Value);
-      const t = isType ? await project.checker.getDeclaredTypeOfSymbol(sym) : await project.checker.getTypeOfSymbolAtLocation(sym, node as never);
-      const type = t ? await project.checker.typeToString(t, undefined, TypeFormatFlags.NoTruncation | TypeFormatFlags.UseAliasDefinedOutsideCurrentScope) : undefined;
-      // a `const` is block scoped too: told apart by its declaration's flags
-      let kind = KIND_NAMES.find(([f]) => sym!.flags & f)?.[1];
-      if (kind === "let") {
-        const decl = sym.valueDeclaration && ((await sym.valueDeclaration.resolve(project)) as unknown as TsNode | undefined);
-        const list = decl?.parent as (TsNode & { flags?: number }) | undefined;
-        if (list && typeof list.flags === "number" && list.flags & 2 /* NodeFlags.Const */) kind = "const";
-      }
-      if (kind === "var" || kind === "let") {
-        // a parameter (or a name destructured from one) is a function-scoped variable too
-        let d = sym.valueDeclaration && ((await sym.valueDeclaration.resolve(project)) as unknown as TsNode | undefined);
-        while (d && (d.kind === SyntaxKind.BindingElement || d.kind === SyntaxKind.ObjectBindingPattern || d.kind === SyntaxKind.ArrayBindingPattern)) d = d.parent;
-        if (d?.kind === SyntaxKind.Parameter) kind = "parameter";
-      }
-      const docs = (await project.checker.getDocumentationCommentOfSymbol(sym)) || undefined;
-      const tags = (await project.checker.getJsDocTagsOfSymbol(sym)).map((x) => ({ name: x.name, ...(x.text ? { text: x.text } : {}) }));
-      return { name, kind, type: type && type.length > HOVER_MAX ? `${type.slice(0, HOVER_MAX - 1)}…` : type, docs, ...(tags.length ? { tags } : {}) };
+      return { name, ...(await describeSymbol(project, sym, node)) };
     } catch (e) {
       return { error: (e as Error).message };
     }
   });
+}
+
+/** What a symbol is, for a hover or a completion's docs: kind, type (at `node` when given), docs, tags. */
+async function describeSymbol(project: Project, sym: TsSymbol, node?: TsNode): Promise<Omit<CodeHover, "name">> {
+  const isType = !!(sym.flags & (SymbolFlags.Interface | SymbolFlags.TypeAlias | SymbolFlags.TypeParameter)) && !(sym.flags & SymbolFlags.Value);
+  const t = isType ? await project.checker.getDeclaredTypeOfSymbol(sym) : node ? await project.checker.getTypeOfSymbolAtLocation(sym, node as never) : await project.checker.getTypeOfSymbol(sym);
+  const type = t ? await project.checker.typeToString(t, undefined, TypeFormatFlags.NoTruncation | TypeFormatFlags.UseAliasDefinedOutsideCurrentScope) : undefined;
+  // a `const` is block scoped too: told apart by its declaration's flags
+  let kind = KIND_NAMES.find(([f]) => sym.flags & f)?.[1];
+  if (kind === "let") {
+    const decl = sym.valueDeclaration && ((await sym.valueDeclaration.resolve(project)) as unknown as TsNode | undefined);
+    const list = decl?.parent as (TsNode & { flags?: number }) | undefined;
+    if (list && typeof list.flags === "number" && list.flags & 2 /* NodeFlags.Const */) kind = "const";
+  }
+  if (kind === "var" || kind === "let") {
+    // a parameter (or a name destructured from one) is a function-scoped variable too
+    let d = sym.valueDeclaration && ((await sym.valueDeclaration.resolve(project)) as unknown as TsNode | undefined);
+    while (d && (d.kind === SyntaxKind.BindingElement || d.kind === SyntaxKind.ObjectBindingPattern || d.kind === SyntaxKind.ArrayBindingPattern)) d = d.parent;
+    if (d?.kind === SyntaxKind.Parameter) kind = "parameter";
+  }
+  const docs = (await project.checker.getDocumentationCommentOfSymbol(sym)) || undefined;
+  const tags = (await project.checker.getJsDocTagsOfSymbol(sym)).map((x) => ({ name: x.name, ...(x.text ? { text: x.text } : {}) }));
+  return { kind, type: type && type.length > HOVER_MAX ? `${type.slice(0, HOVER_MAX - 1)}…` : type, docs, ...(tags.length ? { tags } : {}) };
+}
+
+/**
+ * The file a module path names, as TypeScript resolves it (tsconfig `paths`, package `imports`,
+ * relative); a path it only knows through a wildcard declaration (`*.module.css`), or not at all,
+ * is looked up on disk beside the importing file. Not a module path: nothing.
+ */
+async function moduleFile(root: string, project: Project, node: TsNode, from: string): Promise<CodeLocation[]> {
+  const p = node.parent;
+  const isSpecifier =
+    p && (p.kind === SyntaxKind.ImportDeclaration || p.kind === SyntaxKind.ExportDeclaration || p.kind === SyntaxKind.ExternalModuleReference || p.kind === SyntaxKind.CallExpression || p.kind === SyntaxKind.LiteralType);
+  if (!isSpecifier) return [];
+  const spec = (node as TsNode & { text?: string }).text ?? "";
+  const sym = await project.checker.getSymbolAtLocation(node as never).catch(() => undefined);
+  for (const d of sym?.declarations ?? []) {
+    const decl = (await d.resolve(project)) as unknown as TsNode | undefined;
+    // a file, not `declare module "*.css"`
+    if (decl?.kind === SyntaxKind.SourceFile) return [locate(root, d.path, 0, 0)];
+  }
+  if (spec.startsWith(".")) {
+    const target = resolve(join(from, ".."), spec);
+    try {
+      if (statSync(target).isFile()) return [locate(root, target, 0, 0)];
+    } catch {
+      // not on disk
+    }
+  }
+  return [];
 }
 
 /** Where the type of the name at a position is declared (`user` → `interface User`). */
@@ -736,8 +1057,7 @@ export function renameSymbol(root: string, file: string, line: number, col: numb
       if (sym && sym.flags & SymbolFlags.Alias) sym = (await project.checker.getAliasedSymbol(sym)) ?? sym;
       if (!sym) return { name, edits: [], refused: `TypeScript doesn't know what ${name} is` };
       for (const d of sym.declarations) {
-        const rel = relative(root, d.path);
-        if (rel.startsWith("..") || isAbsolute(rel) || rel.split(sep).includes("node_modules")) return { name, edits: [], refused: `${name} is declared outside the project (a library's or TypeScript's own types): it can't be renamed here` };
+        if (inProject(root, d.path) === undefined) return { name, edits: [], refused: `${name} is declared outside the project (a library's or TypeScript's own types): it can't be renamed here` };
       }
       void local;
       const renamingProperty = !!(sym.flags & SymbolFlags.Property);
@@ -761,8 +1081,7 @@ export function renameSymbol(root: string, file: string, line: number, col: numb
           const ref = (await h.resolve(project)) as unknown as TsNode | undefined;
           const refSf = ref && (await sourceFileOf(project, h.path));
           if (!ref || !refSf || nameOf(ref) !== name) continue;
-          const rel = relative(root, h.path);
-          if (rel.startsWith("..") || isAbsolute(rel) || rel.split(sep).includes("node_modules")) continue;
+          if (inProject(root, h.path) === undefined) continue;
           const [start, end] = span(ref, refSf);
           const key = `${h.path}:${start}`;
           if (seen.has(key)) continue;
@@ -819,6 +1138,16 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
     const r = saveFile(b.path, b.file, b.text, typeof b.expected === "string" ? b.expected : undefined);
     return { status: r.conflict ? 409 : r.error ? 500 : 200, body: r };
   }
+  if (op === "formatter" || op === "format") {
+    // the project's formatter: which one and its indentation (GET); a text formatted with it (POST)
+    const b = (op === "format" ? (body ?? {}) : { path: root, file: q.get("file") }) as { path?: unknown; file?: unknown; text?: unknown };
+    if (op === "format" && method !== "POST") return { status: 405, body: { error: "POST only" } };
+    if (typeof b.path !== "string" || typeof b.file !== "string" || !b.file || b.file.split(/[\\/]/).includes("..") || isAbsolute(b.file)) return { status: 400, body: { error: "path and a file inside it are required" } };
+    const abs = join(resolve(b.path), b.file);
+    if (op === "formatter") return { status: 200, body: formatterFor(abs) };
+    if (typeof b.text !== "string") return { status: 400, body: { error: "text is required" } };
+    return { status: 200, body: await formatText(abs, b.text) };
+  }
   if (op === "rename") {
     // a preview is a GET; writing the files only a POST
     const p = parseCodeNavQuery(q);
@@ -838,6 +1167,15 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
     if (!root || !file) return { status: 400, body: { error: "path and file are required" } };
     if (file.split(/[\\/]/).includes("..")) return { status: 400, body: { error: "file must be inside the project" } };
     return { status: 200, body: await fileProblems(resolve(root), file, q.get("rev") ?? undefined) };
+  }
+  if (op === "completions" || op === "completionDetail") {
+    // the typed word (matched on the server), ⌃Space again; the docs panel: a name
+    const p = parseCodeNavQuery(q);
+    if ("error" in p) return { status: 400, body: p };
+    if (op === "completions") return { status: 200, body: await completionsAt(resolve(p.root), p.file, p.line, p.col, p.rev, (q.get("word") ?? "").slice(0, 100), q.get("more") === "1") };
+    const name = q.get("name");
+    if (!name) return { status: 400, body: { error: "name is required" } };
+    return { status: 200, body: await completionDetail(resolve(p.root), p.file, p.line, p.col, name, p.rev) };
   }
   if (!isCodeOp(op)) return { status: 404, body: { error: "Not found" } };
   const p = parseCodeNavQuery(q);

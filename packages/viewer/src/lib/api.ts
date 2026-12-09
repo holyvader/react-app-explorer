@@ -295,16 +295,57 @@ export async function saveCode(dir: string, file: string, text: string, expected
   return (await res.json()) as { saved: boolean; conflict?: boolean; error?: string };
 }
 
+/** A completion row as the server sends it (scanner's codeNav `CodeCompletion`). */
 export interface CodeCompletion {
   label: string;
   kind?: string;
-  detail?: string;
+  /** TypeScript's sortText. */
   sort?: string;
   insert?: string;
+  group: "project" | "library" | "global";
+  /** In scope here; else a global, or a name an import would bring in. */
+  scope: boolean;
+  /** Where it's declared: a path from this file, a package, `lib.dom`. */
+  source?: string;
+  /** Not imported yet: the module picking it imports it from. */
+  import?: string;
+  params?: string;
+  type?: string;
+  deprecated?: boolean;
+  /** Declared by the receiver's own type (after `.`), beside inherited members. */
+  own?: boolean;
 }
 
-export async function fetchCompletions(dir: string, file: string, line: number, col: number, rev?: string, signal?: AbortSignal): Promise<{ items: CodeCompletion[]; error?: string }> {
-  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}) });
+/** Completions for the word typed before a position (matched and ranked on the server); `more`: ⌃Space again. */
+export async function fetchCompletions(dir: string, file: string, line: number, col: number, word: string, more: boolean, rev?: string, signal?: AbortSignal): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string }> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), word, ...(more ? { more: "1" } : {}), ...(rev ? { rev } : {}) });
   const res = await fetch(`/api/code/completions?${q}`, { signal });
-  return (await res.json()) as { items: CodeCompletion[]; error?: string };
+  return (await res.json()) as { items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string };
+}
+
+/** The docs panel of a completion row: the name resolved at the caret (type, docs, tags, where declared). */
+export async function fetchCompletionDetail(dir: string, file: string, line: number, col: number, name: string, rev?: string): Promise<CodeHover & { source?: string }> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), name, ...(rev ? { rev } : {}) });
+  const res = await fetch(`/api/code/completionDetail?${q}`);
+  return (await res.json()) as CodeHover & { source?: string };
+}
+
+/** The project's formatter for a file (scanner's formatter.ts `FormatterInfo`). */
+export interface FormatterInfo {
+  name?: "oxfmt" | "biome" | "prettier" | "dprint";
+  config?: string;
+  /** Configured but not installed. */
+  missing?: boolean;
+  indent: { tabs: boolean; width: number };
+}
+
+export async function fetchFormatter(dir: string, file: string): Promise<FormatterInfo> {
+  const res = await fetch(`/api/code/formatter?${new URLSearchParams({ path: dir, file })}`);
+  return (await res.json()) as FormatterInfo;
+}
+
+/** A text formatted with the project's formatter (the file's path picks its config and parser). */
+export async function formatCode(dir: string, file: string, text: string): Promise<{ text?: string; formatter?: string; error?: string }> {
+  const res = await fetch("/api/code/format", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text }) });
+  return (await res.json()) as { text?: string; formatter?: string; error?: string };
 }

@@ -44,6 +44,7 @@ export {
   LayoutGrid as IconLayout,
   History as IconHistory,
   Crosshair as IconFocus,
+  LocateFixed as IconLocate,
   Folder as IconFolder,
   FolderOpen as IconFolderOpen,
   FolderUp as IconFolderUp,

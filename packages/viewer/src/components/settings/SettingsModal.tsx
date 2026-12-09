@@ -25,6 +25,8 @@ import { IconClear, IconLibrary } from "@rae/design-system/icons";
 import { Fragment, type ReactNode, useRef, useState } from "react";
 import type { LayoutMode } from "../../graph/squareLayout.ts";
 import { EDITORS, type EditorKind } from "../../lib/editor.ts";
+import { FORMAT_ON_SAVE_KEY } from "../../lib/formatter.ts";
+import { usePersistentState } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
 
 const LAYOUT_MODES = [
@@ -111,6 +113,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const textSize = useTextSize();
   const palette = useDiagramPalette();
   const editor = useExplorer((s) => s.editor);
+  const [formatSaves, setFormatSaves] = usePersistentState(FORMAT_ON_SAVE_KEY, true);
   const editors = useExplorer((s) => s.editors);
   const excluded = useExplorer((s) => s.excluded);
   const hideAllLibraries = useExplorer((s) => s.hideAllLibraries);
@@ -236,6 +239,14 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       hint: "More components, hooks and functions than this: a red badge",
       keywords: "large file methods declarations count badge warning",
       control: <NumberSetting label="Big file: functions" value={bigFile.functions} min={1} onChange={(functions) => setBigFile({ functions })} />,
+    },
+    {
+      id: "format-on-save",
+      section: "Editor",
+      label: "Format on save",
+      hint: "With the project's formatter (oxfmt, Biome, Prettier or dprint), when it has one; ⌥⌘L reformats any time",
+      keywords: "format formatter prettier biome oxfmt dprint save reformat indent",
+      switch: { checked: formatSaves, onChange: setFormatSaves },
     },
     {
       id: "editor",

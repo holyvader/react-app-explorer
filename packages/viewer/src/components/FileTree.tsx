@@ -1,5 +1,5 @@
 import { ActionIconButton, Button, ContextMenu, EmptyState, Flex, Kbd, Panel, PanelBar, Text, textPx } from "@rae/design-system";
-import { IconDiff, IconFilter, IconPanelClose } from "@rae/design-system/icons";
+import { IconDiff, IconFilter, IconLocate, IconPanelClose } from "@rae/design-system/icons";
 import { isComparison } from "../lib/diff.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TreeNode } from "../graph/tree.ts";
@@ -7,7 +7,7 @@ import { relationFilterOf, TREE_WIDTH, useExplorer } from "../store.ts";
 import { withContents } from "../graph/folder.ts";
 import { ChangesList } from "./ChangesList.tsx";
 import { followInView } from "./views/follow.ts";
-import { openNodeInCode } from "../lib/codeEditor.ts";
+import { fileNodeId, openNodeInCode, useCodeEditor } from "../lib/codeEditor.ts";
 import { hasCallTree } from "../graph/callTree.ts";
 import { ElementTree } from "./picker/ElementTree.tsx";
 import { routesEntry, treeMenuEntries } from "./treeMenu.tsx";
@@ -22,8 +22,20 @@ export function FileTree() {
   const open = useExplorer((s) => s.treeOpen);
   const width = useExplorer((s) => s.treeWidth);
   const graph = useExplorer((s) => s.graph);
-  const selectedId = useExplorer((s) => s.inspectedId ?? s.selectedId);
+  const selection = useExplorer((s) => s.inspectedId ?? s.selectedId);
+  const viewMode = useExplorer((s) => s.viewMode);
+  const activeFile = useCodeEditor((s) => s.active);
   const { setTreeOpen, setTreeWidth } = useExplorer.getState();
+  // "Select opened file" (IntelliJ's crosshair): the Code view's open file, else the element shown
+  const openedId = useMemo(() => {
+    if (!snapshot) return undefined;
+    if (viewMode === "code") return activeFile ? fileNodeId(snapshot, activeFile) : undefined;
+    return viewMode === "preview" ? undefined : selection;
+  }, [snapshot, viewMode, activeFile, selection]);
+  const [located, setLocated] = useState<{ id: string; n: number; for?: string; view: string }>();
+  // the row marked: the one just located, until the selection or the view moves on
+  const locatedNow = located && located.for === selection && located.view === viewMode ? located : undefined;
+  const selectedId = locatedNow?.id ?? selection;
   const inputRef = useRef<HTMLInputElement>(null);
   const [filtering, setFiltering] = useState(false);
   // the activity bar's pick: Project (the whole tree) or Diff (a comparison's changes, file by file)
@@ -116,6 +128,15 @@ export function FileTree() {
       overflowY="hidden"
     >
       <PanelBar label={view === "diff" ? "Diff" : "Project"}>
+        {view === "project" && openedId && (
+          <ActionIconButton
+            label={viewMode === "code" ? "Select the open file in the tree" : "Select the element shown in the tree"}
+            icon={<IconLocate />}
+            size="2xs"
+            color="fg.subtle"
+            onClick={() => setLocated({ id: openedId, n: (located?.n ?? 0) + 1, for: selection, view: viewMode })}
+          />
+        )}
         {view === "project" && (
           <ActionIconButton
             label={filtering ? "Stop filtering" : "Filter files"}
@@ -163,7 +184,7 @@ export function FileTree() {
         ) : showChanges ? (
           <ChangesList onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} />
         ) : (
-          <ElementTree mode="browse" onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} inputRef={inputRef} placeholder="Filter files…" hideFilter={!filtering} />
+          <ElementTree mode="browse" onActivate={activate} drawn={drawn} selectedId={selectedId} revealNonce={located?.n} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} inputRef={inputRef} placeholder="Filter files…" hideFilter={!filtering} />
         )}
       </Flex>
       {diagramView && picked.size > 0 && (

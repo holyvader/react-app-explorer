@@ -32,6 +32,8 @@ export interface ElementTreeProps {
   drawn?: (node: TreeNode) => boolean;
   /** Browse mode: the selected element's id; its row is marked, and opened up to when it changes. */
   selectedId?: string;
+  /** Bumped to bring `selectedId`'s row into sight again (its folders opened), though it didn't change: "Select opened file". */
+  revealNonce?: number;
   /** Diff snapshots: only what the diff touched (and the folders / files down to it), all opened at first. */
   changesOnly?: boolean;
   /**
@@ -80,7 +82,7 @@ function kindOfRow(n: TreeNode, nodes: Record<string, { kind: NodeKind }> | unde
  * The scanned model as a tree under a filter box. ↓ from the box steps into the tree; ↑/↓ move,
  * →/← (or the chevron) open/close, Enter or Space activates the row — folders included.
  */
-export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef, placeholder, hideFilter, drawn, selectedId, changesOnly, emptyText, commands, onRowMenu, picked, onPick, canAdd = true }: ElementTreeProps) {
+export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef, placeholder, hideFilter, drawn, selectedId, revealNonce, changesOnly, emptyText, commands, onRowMenu, picked, onPick, canAdd = true }: ElementTreeProps) {
   const snapshot = useExplorer((s) => s.snapshot);
   const filter = useRelationFilter({ allGroups: true });
   const diffOverlay = useExplorer((s) => s.diffOverlay);
@@ -127,18 +129,24 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
 
   // browse mode: a newly selected element's row comes into sight (its folders opened)
   const [revealed, setRevealed] = useState<string>();
-  if (mode === "browse" && selectedId && selectedId !== revealed) {
-    setRevealed(selectedId);
+  const revealKey = selectedId && `${selectedId}\u0000${revealNonce ?? 0}`;
+  if (mode === "browse" && revealKey && revealKey !== revealed) {
+    setRevealed(revealKey);
     const chain = pathTo(roots, selectedId);
     if (chain && chain.some((k) => !open.has(k))) setOpen(new Set([...open, ...chain]));
     // closed by hand while filtering: opened again down to it
     if (chain && closedNow && chain.some((k) => closedNow.has(k))) setClosed({ filter: filterKey, keys: new Set([...closedNow].filter((k) => !chain.includes(k))) });
   }
+  // asked for ("Select opened file"): to the middle, once; else just into sight
+  const centred = useRef(revealNonce);
   useEffect(() => {
     if (mode !== "browse" || !selectedId) return;
     const row = list.current?.querySelector<HTMLElement>(`[data-id="${CSS.escape(selectedId)}"]`);
-    row?.scrollIntoView({ block: "nearest" });
-  }, [mode, selectedId, rows]);
+    if (!row) return;
+    const asked = revealNonce !== centred.current;
+    centred.current = revealNonce;
+    row.scrollIntoView({ block: asked ? "center" : "nearest" });
+  }, [mode, selectedId, rows, revealNonce]);
 
   // opens / closes a row as it's shown now (a filter may hold it open without it being in `open`)
   const toggleOpen = (key: string, to?: boolean) => {

@@ -436,6 +436,19 @@ export function openNodeInCode(id: NodeId) {
 
 const fileNodeOf = (s: Snapshot, file: string) => Object.values(s.nodes).find((n) => n.kind === "module" && n.filePath === file);
 
+/** A file's module node (its row in the file tree). */
+export const fileNodeId = (s: Snapshot, file: string) => fileNodeOf(s, file)?.id;
+
+/** The innermost declaration of a file around a line (its range from the scan), else the file itself. */
+export function elementAtLine(s: Snapshot, file: string, line: number): string | undefined {
+  let best: GraphNode | undefined;
+  for (const n of Object.values(s.nodes)) {
+    if (n.filePath !== file || n.kind === "module" || !n.loc || !n.endLine) continue;
+    if (n.loc.line <= line && line <= n.endLine && (!best || n.loc.line >= best.loc!.line)) best = n;
+  }
+  return best?.id ?? fileNodeId(s, file);
+}
+
 /** Whether the checker can answer for this snapshot: it reads the working tree. */
 export const checkerAnswers = (s: Snapshot) => sourceOf(s).sha === "worktree";
 
@@ -640,12 +653,40 @@ export async function findUsages(pos: CodePos, name: string) {
   }
 }
 
-// another project: its own tabs; the Code view entered with nothing open: the element shown, if any
+/**
+ * The file open in one view stays open in the next. Entering the Code view: the element shown
+ * elsewhere opens (its file, at it), unless its file is the tab open already (the caret stays).
+ * Leaving it: the declaration at the caret (else the file) becomes the element shown, so the call
+ * tree, the render tree and the details pick it up.
+ */
+function carryFileAcrossViews(s: ReturnType<typeof useExplorer.getState>, prev: ReturnType<typeof useExplorer.getState>) {
+  if (!s.snapshot || s.viewMode === prev.viewMode) return;
+  if (s.viewMode === "code") {
+    const id = s.inspectedId ?? s.selectedId;
+    const n = id ? s.snapshot.nodes[id] : undefined;
+    const pos = n && nodePos(n);
+    if (pos && useCodeEditor.getState().active !== pos.file) openCode(pos);
+    return;
+  }
+  if (prev.viewMode !== "code") return;
+  const at = here();
+  const id = at && elementAtLine(s.snapshot, at.file, at.line);
+  const shown = s.inspectedId ?? s.selectedId;
+  if (!at || !id || id === shown) return;
+  // the caret outside any declaration, and what's shown is in this file already: it stays
+  if (id === fileNodeId(s.snapshot, at.file) && shown && s.snapshot.nodes[shown]?.filePath === at.file) return;
+  if (s.graph.elements.some((e) => e.id === id)) {
+    s.inspect(undefined);
+    s.select(id);
+  } else {
+    s.select(undefined);
+    s.inspect(id);
+  }
+}
+
+// another project: its own tabs; a view switch carries the file open
 useExplorer.subscribe((s, prev) => {
   if (s.snapshot?.rootDir !== prev.snapshot?.rootDir) loadProject(s.snapshot?.rootDir);
-  if (s.viewMode === "code" && prev.viewMode !== "code" && !useCodeEditor.getState().tabs.length) {
-    const id = s.inspectedId ?? s.selectedId;
-    if (id) openNodeInCode(id);
-  }
+  carryFileAcrossViews(s, prev);
 });
 loadProject(useExplorer.getState().snapshot?.rootDir);

@@ -1,10 +1,10 @@
-import { autocompletion, closeBrackets, closeBracketsKeymap, type Completion, type CompletionContext, type CompletionResult, completionKeymap } from "@codemirror/autocomplete";
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, type CompletionResult, completionKeymap, completionStatus, startCompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { javascript } from "@codemirror/lang-javascript";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { type Diagnostic, linter, lintKeymap } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
-import { EditorState, type Extension, Facet, Prec, RangeSet, StateEffect, StateField, type Text } from "@codemirror/state";
+import { Compartment, EditorState, type Extension, Facet, Prec, RangeSet, StateEffect, StateField, type Text } from "@codemirror/state";
 import {
   crosshairCursor,
   Decoration,
@@ -25,8 +25,9 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import type { CodeHover, CodeProblem } from "./api.ts";
-import { lexSource } from "./syntax.ts";
+import type { CodeCompletion, CodeHover, CodeProblem } from "./api.ts";
+import { completionClass, completionParts, picking, type RaeCompletion, toOptions } from "./completion.ts";
+import { typeView } from "./typeView.ts";
 
 /*
  * The Code view's editor (CodeMirror 6): TypeScript / JSX colours in the app's syntax tokens, folding,
@@ -71,6 +72,21 @@ export function nameAt(state: EditorState, pos: number): { from: number; to: num
   return undefined;
 }
 
+/**
+ * A module path at a position (`from "#/shared/box.tsx"`, `export … from`, `import("./x")`): its text
+ * inside the quotes, for ⌘-click / F12 to open the file it names.
+ */
+export function moduleAt(state: EditorState, pos: number): { from: number; to: number; name: string } | undefined {
+  const node = syntaxTree(state).resolveInner(pos, 1);
+  const str = node.name === "String" ? node : node.parent?.name === "String" ? node.parent : undefined;
+  if (!str || str.to - str.from < 3) return undefined;
+  const parent = str.parent;
+  const call = parent?.name === "ArgList" ? parent.parent : undefined;
+  const isPath = parent?.name === "ImportDeclaration" || parent?.name === "ExportDeclaration" || (call?.name === "CallExpression" && state.sliceDoc(call.from, call.from + 6) === "import");
+  if (!isPath) return undefined;
+  return { from: str.from + 1, to: str.to - 1, name: state.sliceDoc(str.from + 1, str.to - 1) };
+}
+
 const v = (n: string) => `var(--chakra-colors-syntax-${n})`;
 
 /** Code colours: the app's syntax tokens (lib/syntax.ts's kinds), light and dark. */
@@ -106,8 +122,31 @@ const theme = EditorView.theme({
   ".cm-gutters:hover .cm-raeFold[data-open]": { opacity: "1" },
   ".cm-foldPlaceholder": { backgroundColor: "var(--chakra-colors-bg-muted)", border: "none", color: "var(--chakra-colors-fg-muted)", padding: "0 4px", borderRadius: "3px", cursor: "pointer" },
   ".cm-tooltip": { border: "1px solid var(--chakra-colors-border)", backgroundColor: "var(--chakra-colors-panel-bg, var(--chakra-colors-bg))", borderRadius: "6px", boxShadow: "var(--chakra-shadows-popover, 0 6px 24px rgba(0,0,0,.25))", overflow: "hidden" },
-  ".cm-tooltip-autocomplete > ul": { fontFamily: "var(--chakra-fonts-mono)", maxHeight: "16em" },
-  ".cm-tooltip-autocomplete > ul > li": { padding: "1px 8px 1px 4px" },
+  // (as specific as CodeMirror's own 10em, or that one wins)
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": { borderRadius: "6px", fontFamily: "var(--chakra-fonts-mono)", maxHeight: "24em", minWidth: "360px", maxWidth: "min(780px, 90vw)" },
+  // (the base theme's rows are `.cm-tooltip.cm-tooltip-autocomplete > ul > li`: as specific, or it wins)
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "4px 10px 4px 8px", display: "flex", alignItems: "center", gap: "8px", lineHeight: "20px" },
+  ".cm-tooltip-autocomplete > ul > completion-section": { display: "block", padding: "6px 8px 2px", borderBottom: "none", fontFamily: "var(--chakra-fonts-body)", fontSize: "calc(10.5px * var(--rae-text-scale, 1))", fontWeight: "600", letterSpacing: ".06em", textTransform: "uppercase", color: "var(--chakra-colors-fg-subtle)" },
+  ".cm-tooltip-autocomplete > ul > completion-section:not(:first-child)": { borderTop: "1px solid var(--chakra-colors-border-subtle, var(--chakra-colors-border))", marginTop: "2px" },
+  ".cm-completionLabel": { flex: "none", whiteSpace: "pre" },
+  ".cm-raeKind": { flex: "none", width: "16px", height: "16px", borderRadius: "4px", display: "inline-flex", alignItems: "center", justifyContent: "center", fontFamily: "var(--chakra-fonts-body)", fontSize: "10px", fontWeight: "700", color: "var(--chakra-colors-bg)", backgroundColor: "var(--chakra-colors-fg-subtle)" },
+  ".cm-raeKind[data-kind=function], .cm-raeKind[data-kind=method]": { backgroundColor: "var(--chakra-colors-kind-function-solid)" },
+  ".cm-raeKind[data-kind=class]": { backgroundColor: "var(--chakra-colors-kind-component-solid)" },
+  ".cm-raeKind[data-kind=interface], .cm-raeKind[data-kind=type]": { backgroundColor: "var(--chakra-colors-kind-type-solid)" },
+  ".cm-raeKind[data-kind=variable], .cm-raeKind[data-kind=constant], .cm-raeKind[data-kind=property]": { backgroundColor: "var(--chakra-colors-kind-route-solid)" },
+  ".cm-raeKind[data-kind=enum], .cm-raeKind[data-kind=namespace]": { backgroundColor: "var(--chakra-colors-kind-external-solid)" },
+  ".cm-raeParams": { flex: "0 1 auto", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--chakra-colors-fg-subtle)" },
+  ".cm-raeType": { flex: "0 1 auto", minWidth: "0", maxWidth: "45%", marginLeft: "auto", paddingLeft: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--chakra-colors-fg-muted)" },
+  ".cm-raeSource": { flex: "none", maxWidth: "260px", marginLeft: "auto", paddingLeft: "12px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "right", fontFamily: "var(--chakra-fonts-body)", fontSize: "calc(11.5px * var(--rae-text-scale, 1))", color: "var(--chakra-colors-fg-subtle)" },
+  ".cm-raeType + .cm-raeSource": { marginLeft: "0" },
+  ".cm-raeSource[data-import]": { fontStyle: "italic" },
+  ".cm-raeOwn .cm-completionLabel": { fontWeight: "600" },
+  ".cm-raeDeprecated .cm-completionLabel": { textDecoration: "line-through", opacity: "0.75" },
+  ".cm-raeToImport .cm-completionLabel": { opacity: "0.85" },
+  // the docs beside the list are drawn inside its tooltip: not clipped by it (the list scrolls itself)
+  ".cm-tooltip.cm-tooltip-autocomplete": { overflow: "visible" },
+  ".cm-tooltip.cm-completionInfo": { padding: "0", maxWidth: "420px", overflow: "hidden" },
+  ".rae-codev__hover-source": { padding: "0 10px 8px", color: "var(--chakra-colors-fg-subtle)", fontSize: "calc(11.5px * var(--rae-text-scale, 1))" },
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized))", color: "var(--chakra-colors-fg)" },
   ".cm-completionDetail": { color: "var(--chakra-colors-fg-subtle)", fontStyle: "normal", marginLeft: "1em" },
   ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "700" },
@@ -243,23 +282,21 @@ export function toDiagnostics(doc: Text, problems: CodeProblem[]): Diagnostic[] 
   return problems.map((p) => ({ ...problemRange(doc, p), severity: p.severity, message: p.message, source: p.code ? `ts(${p.code})` : undefined }));
 }
 
-/** A hover's card: what the name is and its type, as code; its docs and tags under it. */
+/**
+ * A hover's card: what the name is (a label), then the name and its type laid out as code (objects
+ * as foldable blocks: lib/typeView.ts); its docs and tags under it.
+ */
 export function hoverDom(info: CodeHover): HTMLElement {
   const box = document.createElement("div");
   box.className = "rae-codev__hover";
-  const code = document.createElement("div");
-  code.className = "rae-code rae-codev__hover-code";
-  const head = `${info.kind ? `(${info.kind}) ` : ""}${info.name}${info.type === info.name ? "" : `: ${info.type}`}`;
-  for (const line of lexSource(head)) {
-    const row = document.createElement("div");
-    for (const tok of line) {
-      const span = document.createElement("span");
-      span.className = `rae-tok--${tok.k}`;
-      span.textContent = tok.t;
-      row.append(span);
-    }
-    code.append(row);
+  if (info.kind) {
+    const kind = document.createElement("div");
+    kind.className = "rae-codev__hover-kind";
+    kind.textContent = info.kind;
+    box.append(kind);
   }
+  const code = typeView(info.name, info.type);
+  code.classList.add("rae-codev__hover-code");
   box.append(code);
   if (info.docs) {
     const p = document.createElement("p");
@@ -284,7 +321,10 @@ export interface CodeHooks {
   /** The checker answers here (the working tree): hover, completions, problems. */
   checker: () => boolean;
   hover: (file: string, line: number, col: number) => Promise<CodeHover | undefined>;
-  completions: (file: string, line: number, col: number, signal: AbortSignal) => Promise<Completion[]>;
+  /** Completions for the word typed before a position (`more`: ⌃Space again). */
+  completions: (file: string, line: number, col: number, word: string, more: boolean, signal: AbortSignal) => Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean }>;
+  /** The docs panel of a completion row. */
+  completionDetail: (file: string, line: number, col: number, name: string) => Promise<(CodeHover & { source?: string }) | undefined>;
   problems: (file: string, doc: Text) => Promise<CodeProblem[] | undefined>;
   /** The IDE's keys and the ⌘-click, on the name at an offset. */
   keys: KeyBinding[];
@@ -292,18 +332,18 @@ export interface CodeHooks {
   changed: Parameters<typeof EditorView.updateListener.of>[0];
 }
 
-const KINDS: Record<string, string> = { method: "method", function: "function", property: "property", variable: "variable", class: "class", interface: "interface", namespace: "namespace", enum: "enum", keyword: "keyword", constant: "constant", type: "type" };
-
-/** The completions TypeScript gives (CodeMirror's shape), best first. */
-export function toCompletions(items: { label: string; kind?: string; detail?: string; sort?: string; insert?: string }[]): Completion[] {
-  return items.map((i) => {
-    const sort = Number.parseInt(i.sort ?? "", 10);
-    return { label: i.label, type: i.kind ? KINDS[i.kind] : undefined, detail: i.detail, apply: i.insert, boost: Number.isFinite(sort) ? Math.max(-99, 50 - sort * 5) : 0 };
-  });
+/** Every extension of a file's state. */
+/** The editor's indentation: the project formatter's (reconfigured when it's known). */
+export const indentConf = new Compartment();
+export function indentExtensions(indent: { tabs: boolean; width: number }): Extension {
+  return [EditorState.tabSize.of(indent.width), indentUnit.of(indent.tabs ? "\t" : " ".repeat(indent.width))];
 }
 
-/** Every extension of a file's state. */
-export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks): Extension[] {
+export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks, indent: { tabs: boolean; width: number } = { tabs: false, width: 2 }): Extension[] {
+  // the last answer, narrowed here as you type (asked again when it was cut, or the word moved)
+  let last: { from: number; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; line: number; col: number } | undefined;
+  // ⌃Space again at the same word: globals and names to import match by humps too
+  let moreAt: number | undefined;
   const complete = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
     if (!hooks.checker()) return null;
     const word = ctx.matchBefore(/[\w$]*/);
@@ -312,20 +352,86 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     if (!ctx.explicit && word.from === word.to && before !== ".") return null;
     const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1);
     if (/String|Comment/.test(node.name) && !ctx.explicit) return null;
-    const ctl = new AbortController();
-    ctx.addEventListener("abort", () => ctl.abort());
-    const { line, col } = lineCol(ctx.state.doc, ctx.pos);
-    const options = await hooks.completions(file, line, col, ctl.signal).catch(() => [] as Completion[]);
-    if (ctx.aborted || !options.length) return null;
-    return { from: word.from, options, validFor: /^[\w$]*$/ };
+    const typed = word.text;
+    const more = moreAt === word.from;
+    const reuse = last && last.from === word.from && typed.startsWith(last.word) && !last.incomplete && (last.more || !more);
+    if (!reuse) {
+      const ctl = new AbortController();
+      ctx.addEventListener("abort", () => ctl.abort());
+      const { line, col } = lineCol(ctx.state.doc, ctx.pos);
+      const r = await hooks.completions(file, line, col, typed, more, ctl.signal).catch(() => undefined);
+      if (ctx.aborted || !r) return null;
+      last = { from: word.from, word: typed, more, items: r.items, owner: r.owner, incomplete: r.incomplete, line, col };
+    }
+    const at = last!;
+    const options = toOptions(at.items, typed, more, before === ".", ctx.state.doc, at.owner).map((o) => ({
+      ...o,
+      // docs beside the list: the name as resolved at the caret; one to import has only its module
+      info: async () => {
+        if (o.item.import) {
+          const box = document.createElement("div");
+          box.className = "rae-codev__hover";
+          const code = document.createElement("div");
+          code.className = "rae-code rae-codev__hover-code";
+          code.textContent = `import { ${o.label} } from "${o.item.import}"`;
+          const note = document.createElement("div");
+          note.className = "rae-codev__hover-source";
+          note.textContent = "Not imported yet: picking it adds this import.";
+          box.append(code, note);
+          return box;
+        }
+        const d = await hooks.completionDetail(file, at.line, at.col, o.label);
+        if (!d || (!d.type && !d.docs)) return null;
+        const box = hoverDom(d);
+        if (d.source) {
+          const src = document.createElement("div");
+          src.className = "rae-codev__hover-source";
+          src.textContent = d.source;
+          box.append(src);
+        }
+        return box;
+      },
+    }));
+    if (!options.length) return null;
+    return { from: word.from, options, filter: false, getMatch: (c) => (c as RaeCompletion).ranges };
   };
+  /** ⌃Space: the list (open already: more of it, names to import matched anywhere in them too). */
+  const openList = (view: EditorView) => {
+    const head = view.state.selection.main.head;
+    const line = view.state.doc.lineAt(head);
+    const from = head - (/[\w$]*$/.exec(line.text.slice(0, head - line.from))?.[0].length ?? 0);
+    moreAt = completionStatus(view.state) === "active" ? from : undefined;
+    return startCompletion(view);
+  };
+  // by the physical key: a keyboard layout may give ⌃Space another `key` (a non-breaking space…)
+  const ctrlSpace = EditorView.domEventHandlers({
+    keydown(e, view) {
+      if (!e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.code !== "Space") return false;
+      e.preventDefault();
+      openList(view);
+      return true;
+    },
+  });
+  const completionKeys: KeyBinding[] = [
+    {
+      key: "Tab",
+      run: (view) => {
+        if (completionStatus(view.state) !== "active") return false;
+        picking.replaceWord = true;
+        try {
+          return acceptCompletion(view);
+        } finally {
+          picking.replaceWord = false;
+        }
+      },
+    },
+  ];
   return [
     fileFacet.of(file),
     language(file),
     syntaxHighlighting(highlight),
     theme,
-    EditorState.tabSize.of(2),
-    indentUnit.of("  "),
+    indentConf.of(indentExtensions(indent)),
     EditorState.readOnly.of(readOnly),
     lineNumbers(),
     diffGutter,
@@ -353,7 +459,8 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     highlightActiveLine(),
     highlightSelectionMatches({ highlightWordAroundCursor: true, minSelectionLength: 2 }),
     search({ top: true }),
-    autocompletion({ override: [complete], activateOnTypingDelay: 60, maxRenderedOptions: 80, icons: false }),
+    autocompletion({ override: [complete], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts, optionClass: completionClass }),
+    Prec.highest([ctrlSpace, keymap.of(completionKeys)]),
     linter(
       async (view) => {
         if (!hooks.checker()) return [];

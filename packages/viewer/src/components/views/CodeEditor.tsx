@@ -26,7 +26,8 @@ import {
   useCodeEditor,
 } from "../../lib/codeEditor.ts";
 import { editorHooks, FROM_DISK, keyOf, minimalChange, session, stateKey } from "../../lib/codeEditorSession.ts";
-import { codeExtensions, type DiffMark, offsetOf, setDiffMarks, setPeek } from "../../lib/codeMirror.ts";
+import { codeExtensions, type DiffMark, indentConf, indentExtensions, offsetOf, setDiffMarks, setPeek } from "../../lib/codeMirror.ts";
+import { DEFAULT_FORMATTER, formatterKnown, loadFormatter } from "../../lib/formatter.ts";
 import { isComparison, sourceOf } from "../../lib/diff.ts";
 import { diffLines } from "../../lib/lineDiff.ts";
 import { lexSource } from "../../lib/syntax.ts";
@@ -104,9 +105,20 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
     const twin = session.files.get(stateKey(side === "left" ? "right" : "left", key));
     if (!f && (text !== undefined || twin)) {
       const readOnly = !editable || !!loaded?.truncated;
-      const state = EditorState.create({ doc: twin?.state.doc ?? text, selection: twin?.state.selection, extensions: codeExtensions(file, readOnly, editorHooks) });
+      // indentation: the project formatter's when known, else asked and set when it answers
+      const fmt = formatterKnown(snapshot.rootDir, file);
+      const state = EditorState.create({ doc: twin?.state.doc ?? text, selection: twin?.state.selection, extensions: codeExtensions(file, readOnly, editorHooks, (fmt ?? DEFAULT_FORMATTER).indent) });
       f = { root: snapshot.rootDir, file, key, side, state };
       session.files.set(skey, f);
+      if (!fmt)
+        void loadFormatter(snapshot.rootDir, file).then((info) => {
+          const now = session.files.get(skey);
+          if (!now || info.indent.tabs === DEFAULT_FORMATTER.indent.tabs && info.indent.width === DEFAULT_FORMATTER.indent.width) return;
+          const effects = indentConf.reconfigure(indentExtensions(info.indent));
+          const shown = [...session.views].find(([, e]) => e.skey === skey)?.[0];
+          if (shown) shown.dispatch({ effects });
+          else now.state = now.state.update({ effects }).state;
+        });
       if (!session.bases.has(key)) session.bases.set(key, { base: text ?? state.doc.toString(), baseDoc: state.doc });
     }
     if (!f) {

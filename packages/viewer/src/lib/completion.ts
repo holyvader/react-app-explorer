@@ -1,0 +1,178 @@
+/**
+ * The code editor's completion list, IntelliJ-like: each row says what it is (a kind letter), its
+ * parameters, its type and where it comes from; sections for your code, libraries and globals;
+ * names not imported yet import themselves when picked. The server matches and ranks
+ * (`rankCompletions` in @rae/schema/match); the editor narrows the same list as you type, and asks
+ * again only when the last answer was cut.
+ */
+import { type Completion, type CompletionSection, insertCompletionText, pickedCompletion } from "@codemirror/autocomplete";
+import type { ChangeSpec, Text } from "@codemirror/state";
+import { readSetting, writeSetting } from "./settings.ts";
+import type { EditorView } from "@codemirror/view";
+import { rankCompletions, SECTIONS, sectionOf } from "@rae/schema/match";
+import type { CodeCompletion } from "./api.ts";
+
+export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string };
+
+/**
+ * How much a name is used, for the list's order: each pick counts (kept, per the object's type
+ * after a `.`: `Array.map` and `Map.get` apart), and so does each time it's written in this file.
+ */
+const USAGE_KEY = "rae.completionUsage";
+const USAGE_MAX = 3000;
+let usage: Record<string, number> | undefined;
+const usageKey = (owner: string | undefined, label: string) => `${owner ?? ""}\u0000${label}`;
+const picks = () => (usage ??= readSetting<Record<string, number>>(USAGE_KEY, {}));
+
+export function notePick(owner: string | undefined, label: string) {
+  const u = picks();
+  const k = usageKey(owner, label);
+  u[k] = (u[k] ?? 0) + 1;
+  const keys = Object.keys(u);
+  // the least used go first when there are too many
+  if (keys.length > USAGE_MAX) for (const k2 of keys.sort((a, b) => u[a]! - u[b]!).slice(0, keys.length - USAGE_MAX * 0.8)) delete u[k2];
+  writeSetting(USAGE_KEY, u);
+}
+
+/** Names written in a text: all of them, and those after a `.` (members). */
+const written = new WeakMap<Text, { names: Map<string, number>; members: Map<string, number> }>();
+function writtenIn(doc: Text) {
+  let w = written.get(doc);
+  if (!w) {
+    w = { names: new Map(), members: new Map() };
+    for (const m of doc.toString().matchAll(/(\.\s*)?([A-Za-z_$][\w$]*)/g)) {
+      const into = m[1] ? w.members : w.names;
+      into.set(m[2]!, (into.get(m[2]!) ?? 0) + 1);
+    }
+    written.set(doc, w);
+  }
+  return w;
+}
+
+/** A pick weighs as much as writing the name a few times. */
+const PICK_WEIGHT = 4;
+export function usesOf(doc: Text | undefined, owner: string | undefined, label: string, member: boolean): number {
+  const inFile = doc ? ((member ? writtenIn(doc).members : writtenIn(doc).names).get(label) ?? 0) : 0;
+  return (picks()[usageKey(owner, label)] ?? 0) * PICK_WEIGHT + inFile;
+}
+
+const SECTION_OBJECTS: CompletionSection[] = SECTIONS.map((name, rank) => ({ name, rank }));
+const MEMBERS: CompletionSection = { name: "Members", rank: 0 };
+
+/** The letter on a row's square. */
+const LETTERS: Record<string, string> = { function: "f", method: "m", class: "c", interface: "I", type: "T", variable: "v", constant: "v", property: "p", enum: "E", namespace: "n", keyword: "k" };
+
+/** How the next pick is applied: ⇥ replaces the rest of the word too (set by the key, read by `apply`). */
+export const picking = { replaceWord: false };
+
+/** The rows for what was typed, best first; after a `.` (`members`) one section, the members. */
+export function toOptions(items: readonly CodeCompletion[], word: string, more: boolean, members = false, doc?: Text, owner?: string): RaeCompletion[] {
+  const at = members ? owner : undefined;
+  const rows = items.map((i) => ({ ...i, ...(members ? { group: "project" as const, scope: true } : {}), uses: usesOf(doc, at, i.label, members) }));
+  return rankCompletions(rows, word, more).map(({ item, match }) => ({
+    label: item.label,
+    type: item.kind,
+    section: members ? MEMBERS : SECTION_OBJECTS[sectionOf(item)],
+    item,
+    ranges: match.ranges,
+    owner: at,
+    apply: applyCompletion,
+  }));
+}
+
+function applyCompletion(view: EditorView, completion: Completion, from: number, to: number) {
+  const { item, owner } = completion as RaeCompletion;
+  notePick(owner, item.label);
+  let end = to;
+  if (picking.replaceWord) {
+    const line = view.state.doc.lineAt(to);
+    end = to + (/^[\w$]*/.exec(line.text.slice(to - line.from))?.[0].length ?? 0);
+  }
+  view.dispatch({ ...insertCompletionText(view.state, item.insert ?? item.label, from, end), annotations: pickedCompletion.of(completion), userEvent: "input.complete" });
+  // not imported yet: the import too (the same undo step: history joins quick changes)
+  if (item.import) {
+    const change = importChange(view.state.doc, item.label, item.import, item.kind === "interface" || item.kind === "type");
+    if (change) view.dispatch({ changes: change, userEvent: "input.complete" });
+  }
+}
+
+/**
+ * The change that imports `name` from `module`: into the file's import of that module when it has
+ * one (`import { a } from "m"` → `{ a, name }`), else a new line after the last import, in the
+ * file's quotes and semicolons. Undefined when it's imported already.
+ */
+export function importChange(doc: Text, name: string, module: string, typeOnly: boolean): ChangeSpec | undefined {
+  const text = doc.toString();
+  const esc = module.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const named = new RegExp(`import\\s+(type\\s+)?(?:[\\w$]+\\s*,\\s*)?\\{([^}]*)\\}\\s*from\\s*(["'])${esc}\\3`, "g");
+  for (const m of text.matchAll(named)) {
+    const names = m[2]!.split(",").map((n) => n.trim().replace(/^type\s+/, "").split(/\s+as\s+/).pop());
+    if (names.includes(name)) return undefined;
+    // a value into an `import type { … }` would be wrong: a new import instead
+    if (m[1] && !typeOnly) continue;
+    const close = m.index + m[0].lastIndexOf("}");
+    const inner = m[2]!;
+    const trimmed = inner.trimEnd();
+    const at = close - (inner.length - trimmed.length);
+    const spec = `${typeOnly && !m[1] ? "type " : ""}${name}`;
+    return { from: at, insert: trimmed.trim() === "" ? ` ${spec} ` : trimmed.endsWith(",") ? ` ${spec}` : `, ${spec}` };
+  }
+  const imports = [...text.matchAll(/^import\b[^;]*?(?:from\s*)?(["'])[^"'\n]+\1;?[^\S\n]*$/gm)];
+  const quote = imports[0]?.[1] ?? '"';
+  const semi = imports.length ? imports[0]![0].trimEnd().endsWith(";") : true;
+  const line = `import ${typeOnly ? "type " : ""}{ ${name} } from ${quote}${module}${quote}${semi ? ";" : ""}`;
+  const last = imports.at(-1);
+  if (last) return { from: last.index + last[0].length, insert: `\n${line}` };
+  // none yet: after a leading directive ("use client"), else at the top
+  const directive = /^(["'])use [\w ]+\1;?[^\S\n]*\n/.exec(text);
+  return directive ? { from: directive[0].length, insert: `${line}\n` } : { from: 0, insert: `${line}\n` };
+}
+
+/** A long path keeps its end, whole folders: `…/ui/model-tree/tree-store.ts`. */
+export function shortSource(source: string, max = 36): string {
+  if (source.length <= max) return source;
+  const parts = source.split("/");
+  let out = parts.pop()!;
+  while (parts.length && out.length + parts[parts.length - 1]!.length + 1 <= max - 2) out = `${parts.pop()}/${out}`;
+  return `…/${out}`;
+}
+
+function span(className: string, text: string, title?: string): HTMLElement {
+  const el = document.createElement("span");
+  el.className = className;
+  el.textContent = text;
+  if (title) el.title = title;
+  return el;
+}
+
+/** The row's parts beside CodeMirror's label: the kind square, parameters, type, source. */
+export const completionParts = [
+  {
+    position: 20,
+    render: (c: Completion) => {
+      const kind = (c as RaeCompletion).item.kind;
+      const el = span("cm-raeKind", LETTERS[kind ?? ""] ?? "·");
+      el.dataset.kind = kind ?? "";
+      el.setAttribute("aria-hidden", "true");
+      return el;
+    },
+  },
+  { position: 60, render: (c: Completion) => ((c as RaeCompletion).item.params ? span("cm-raeParams", (c as RaeCompletion).item.params!) : null) },
+  { position: 85, render: (c: Completion) => ((c as RaeCompletion).item.type ? span("cm-raeType", (c as RaeCompletion).item.type!) : null) },
+  {
+    position: 90,
+    render: (c: Completion) => {
+      const { item } = c as RaeCompletion;
+      if (!item.source) return null;
+      const el = span("cm-raeSource", shortSource(item.source), item.import ? `Picking it adds: import { ${item.label} } from "${item.import}"` : item.source);
+      if (item.import) el.dataset.import = "";
+      return el;
+    },
+  },
+];
+
+/** A row's extra class: struck through when @deprecated, dimmed when it needs an import. */
+export function completionClass(c: Completion): string {
+  const item = (c as Partial<RaeCompletion>).item;
+  return [item?.deprecated && "cm-raeDeprecated", item?.import && "cm-raeToImport", item?.own && "cm-raeOwn"].filter(Boolean).join(" ");
+}
