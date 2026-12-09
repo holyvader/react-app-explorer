@@ -10,8 +10,7 @@ import {
   Stack,
   TagChip,
   Text,
-  Wrap,
-} from "@rae/design-system";
+  Wrap, dur } from "@rae/design-system";
 import { IconClose, IconCopy, IconDetailsClose, IconFocus, IconFolder, IconFolderUp, IconPlus } from "@rae/design-system/icons";
 import { useMemo } from "react";
 import { FOLDER_PREFIX } from "../graph/drawn.ts";
@@ -162,7 +161,7 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
                 py="1.5"
                 mx="-2"
                 rounded="l2"
-                transition="background 150ms ease"
+                transition={`background ${dur("hover")} ease`}
                 _hover={{ bg: "bg.subtle" }}
                 onClick={() => openLinked(f.id, { anchor: id })}
                 onContextMenu={(e) => openElementMenu(e, f.id)}

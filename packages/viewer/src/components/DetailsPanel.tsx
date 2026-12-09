@@ -9,6 +9,7 @@ import { SIDEBAR_WIDTH, useExplorer, useRelationFilter } from "../store.ts";
 import { isFolder } from "../graph/drawn.ts";
 import { DetailsStrip } from "./DetailsStrip.tsx";
 import { FolderDetails } from "./FolderDetails.tsx";
+import { EmptyDetails } from "./details/EmptyDetails.tsx";
 import { routeOf } from "../graph/drawn.ts";
 import { RenderTree } from "./RenderTree.tsx";
 import { countElements } from "../lib/renderTree.ts";
@@ -44,6 +45,7 @@ export function DetailsPanel() {
   const onDiagram = useExplorer((s) => !!selectedId && s.graph.elements.some((e) => e.id === selectedId));
   const diagram = useExplorer((s) => s.viewMode === "diagram");
   const multiSelected = useExplorer((s) => !s.inspectedId && s.selection.length > 1);
+  const selection = useExplorer((s) => s.selection);
   const filter = useRelationFilter();
   const diffOverlay = useExplorer((s) => s.diffOverlay);
   const [copyAt, setCopyAt] = useState<{ x: number; y: number }>();
@@ -60,11 +62,13 @@ export function DetailsPanel() {
     };
   }, [snapshot, index, node, filter]);
 
-  // Several selected on the diagram: no one element's details (a file-tree inspection still shows).
-  if (multiSelected) return null;
+  if (!snapshot || !index) return null;
+  // Several selected on the diagram: their list, no one element's details (a file-tree inspection still shows).
+  if (multiSelected) return <EmptyDetails ids={selection} />;
   // Folders aren't scanned nodes: they get their own details (what they contain).
   if (selectedId && isFolder(selectedId)) return <FolderDetails id={selectedId} onDiagram={onDiagram} />;
-  if (!snapshot || !node || !index) return null;
+  // Nothing to show: the panel stays (an IDE's sidebar never closes by itself), saying so.
+  if (!node) return <EmptyDetails ids={[]} />;
 
   const meta = KIND_META[node.kind];
   const Icon = meta.icon;

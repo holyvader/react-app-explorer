@@ -2,6 +2,7 @@ import { Box, Collapsible, Flex, Text, type BoxProps } from "@chakra-ui/react";
 import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { textPx } from "../textSize.ts";
+import { dur, EASE } from "../motion.ts";
 
 export interface PanelResize {
   width: number;
@@ -28,14 +29,13 @@ export interface PanelCollapse {
 
 /** A collapsed panel's width. */
 export const PANEL_STRIP = 40;
-const EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 const SIDE_BORDER = (side: "left" | "right") => (side === "left" ? { borderRightWidth: "1px" } : { borderLeftWidth: "1px" });
 
 /**
  * Side panel (file tree, details), docked flush against the canvas: the panel background with a
  * hairline on its inner edge. With `resize`, that edge is a drag handle (plain pointer events: no
  * re-render storm, the width is reported as it changes). With `collapse`, it folds to a thin strip
- * and back: the width animates (200ms) while the content, kept at its full width so nothing
+ * and back: the width animates (motion `panel`) while the content, kept at its full width so nothing
  * reflows, fades out.
  */
 export function Panel({ children, resize, collapse, ...rest }: BoxProps & { resize?: PanelResize; collapse?: PanelCollapse }) {
@@ -58,7 +58,7 @@ export function Panel({ children, resize, collapse, ...rest }: BoxProps & { resi
       position="relative"
       h="full"
       flexShrink={0}
-      style={{ width: collapsed ? collapsedWidth : width, transition: dragging ? "none" : `width 200ms ${EASE}` }}
+      style={{ width: collapsed ? collapsedWidth : width, transition: dragging ? "none" : `width ${dur("panel")} ${EASE}` }}
       data-collapsed={collapsed || undefined}
     >
       {!collapsed && (
@@ -76,7 +76,7 @@ export function Panel({ children, resize, collapse, ...rest }: BoxProps & { resi
           zIndex="2"
           cursor="col-resize"
           css={{
-            "&::after": { content: '""', position: "absolute", top: 0, bottom: 0, left: "2px", width: "2px", background: "transparent", transition: "background 140ms ease" },
+            "&::after": { content: '""', position: "absolute", top: 0, bottom: 0, left: "2px", width: "2px", background: "transparent", transition: `background ${dur("hover")} ease` },
             "&:hover::after, &[data-dragging]::after, &:focus-visible::after": { background: "var(--chakra-colors-selection-solid)" },
             outline: "none",
           }}
@@ -113,7 +113,7 @@ export function Panel({ children, resize, collapse, ...rest }: BoxProps & { resi
           h="full"
           overflowY="auto"
           {...rest}
-          style={{ width, opacity: collapsed ? 0 : 1, transition: `opacity ${collapsed ? 120 : 200}ms ease ${collapsed ? "0ms" : "80ms"}` }}
+          style={{ width, opacity: collapsed ? 0 : 1, transition: collapsed ? `opacity ${dur("hover")} ease` : `opacity ${dur("panel")} ease ${dur("hover")}` }}
           pointerEvents={collapsed ? "none" : undefined}
           aria-hidden={collapsed || undefined}
           inert={collapsed || undefined}
@@ -124,7 +124,7 @@ export function Panel({ children, resize, collapse, ...rest }: BoxProps & { resi
           <Box
             position="absolute"
             inset="0"
-            style={{ opacity: collapsed ? 1 : 0, transition: `opacity ${collapsed ? 200 : 100}ms ease ${collapsed ? "100ms" : "0ms"}` }}
+            style={{ opacity: collapsed ? 1 : 0, transition: collapsed ? `opacity ${dur("panel")} ease ${dur("hover")}` : `opacity ${dur("hover")} ease` }}
             pointerEvents={collapsed ? undefined : "none"}
             aria-hidden={!collapsed || undefined}
             inert={!collapsed || undefined}
@@ -217,7 +217,7 @@ export function PanelSection({ title, count, defaultOpen = true, aside, storageK
       <Box borderBottomWidth="1px" borderColor="border.muted">
         <Collapsible.Trigger asChild>
           <Flex as="button" w="full" minH={textPx(32)} py="1" px="3.5" align="center" gap="1.5" cursor="pointer" _hover={{ bg: "bg.subtle" }}>
-            <Box color="fg.subtle" display="inline-flex" css={{ "& svg": { width: textPx(12), height: textPx(12) } }} transform={open ? "rotate(0deg)" : "rotate(-90deg)"} transition="transform 140ms ease">
+            <Box color="fg.subtle" display="inline-flex" css={{ "& svg": { width: textPx(12), height: textPx(12) } }} transform={open ? "rotate(0deg)" : "rotate(-90deg)"} transition={`transform ${dur("hover")} ease`}>
               <ChevronDown size={12} />
             </Box>
             <Text textStyle="sectionLabel" color="kind.module.fg">

@@ -1,5 +1,5 @@
 import type { Edge } from "@rae/schema";
-import { Box, Button, Eyebrow, Flex, KindTile, Stack, TagChip, Text } from "@rae/design-system";
+import { Box, Button, Eyebrow, Flex, KindTile, Stack, TagChip, Text, dur } from "@rae/design-system";
 import { useState } from "react";
 import { formatCondition } from "../../lib/conditions.ts";
 import { fileNote } from "../../lib/kinds.tsx";
@@ -118,7 +118,7 @@ function RelationRow({ e, side, selectedId }: { e: Edge; side: "from" | "to"; se
       py="1.5"
       mx="-2"
       rounded="l2"
-      transition="background 150ms ease"
+      transition={`background ${dur("hover")} ease`}
       _hover={{ bg: "bg.subtle" }}
       onClick={() => openLinked(other.id, { anchor: selectedId })}
       onContextMenu={(e) => openElementMenu(e, other.id)}

@@ -1,5 +1,5 @@
 import { ActionIconButton, ContextMenu, type MenuEntry } from "@rae/design-system";
-import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconFocus, IconSelect } from "@rae/design-system/icons";
+import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconFocus } from "@rae/design-system/icons";
 import type { GraphNode, Snapshot } from "@rae/schema";
 import { type MouseEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import { type CallRow, callersOf, callTree, signatureOf } from "../../graph/callTree.ts";
@@ -16,7 +16,14 @@ import { TypeText } from "../TypeText.tsx";
 import { pinEntry, viewMenuEntries } from "./viewMenu.tsx";
 import { ElementMenuTitle } from "../menus/ElementMenuTitle.tsx";
 import "./views.css";
-import { StatusSlot, StatusText } from "../StatusBar.tsx";
+import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
+
+/** What a click does in the call tree (the status bar's keys). */
+const CALL_KEYS = [
+  { keys: ["Click"], does: "Show its details" },
+  { keys: [":line"], does: "Open the call in the code" },
+  { keys: ["Double-click"], does: "Start the tree here" },
+];
 
 /** What a call tree starts from: something that calls (not a type, a file, a library). */
 const STARTS = new Set(["component", "hook", "function", "serverAction"]);
@@ -168,9 +175,6 @@ export function CallTreeView() {
         {tabs}
         <div className="rae-view__empty">
         <p>Select a component, hook or function — in the file tree, with Find (⌘F), or in another view — to see what it calls, down to its API calls.</p>
-        <StatusSlot side="left">
-          <StatusText icon={<IconSelect size={13} aria-hidden />}>Select a component, hook or function to see what it calls</StatusText>
-        </StatusSlot>
         </div>
       </div>
     );
@@ -185,9 +189,6 @@ export function CallTreeView() {
         <p>
           <b>{displayName(rootNode)}</b> is {rootNode.kind === "external" ? "a library" : `a ${KIND_META[rootNode.kind].label.toLowerCase()}`}: it calls nothing, so there's no call tree to show. Select a component, hook, function or file.
         </p>
-        <StatusSlot side="left">
-          <StatusText icon={<IconSelect size={13} aria-hidden />}>Nothing to show for {displayName(rootNode)}: select a component, hook, function or file</StatusText>
-        </StatusSlot>
         </div>
       </div>
     );
@@ -435,11 +436,13 @@ export function CallTreeView() {
         )}
       </div>
 
-      <StatusSlot side="left">
-        <StatusText icon={<IconSelect size={13} aria-hidden />}>
-          Click: details · :line opens the call in the code · double-click: start here · API calls end the tree (the API may be another repo or language)
-          {tree?.truncated ? " · cut at 3000 rows" : ""}
-        </StatusText>
+      {tree?.truncated && (
+        <StatusSlot side="left">
+          <StatusText>Cut at 3000 rows</StatusText>
+        </StatusSlot>
+      )}
+      <StatusSlot side="right">
+        <StatusKeys title="Call tree keys" shortcuts={CALL_KEYS} note="API calls end the tree: the API may be another repo or language." />
       </StatusSlot>
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu?.entries ?? []} title={menu?.title} />
     </div>

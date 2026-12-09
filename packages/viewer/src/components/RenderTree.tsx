@@ -1,5 +1,5 @@
 import type { JsxNode } from "@rae/schema";
-import { Box, CodeToken, Flex, TagChip, Text } from "@rae/design-system";
+import { Box, CodeToken, Flex, TagChip, Text, dur } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight } from "@rae/design-system/icons";
 import { useState } from "react";
 import { CONDITION_LABEL, formatCondition } from "../lib/conditions.ts";
@@ -60,7 +60,7 @@ function RenderTreeNode({ node, depth, openDepth }: { node: JsxNode; depth: numb
 
   return (
     <Box>
-      <Flex align="center" gap="1" wrap="wrap" pl={`${indent + 8}px`} pr="2" py="0.5" rounded="l1" transition="background 150ms ease" _hover={{ bg: "bg.subtle" }}>
+      <Flex align="center" gap="1" wrap="wrap" pl={`${indent + 8}px`} pr="2" py="0.5" rounded="l1" transition={`background ${dur("hover")} ease`} _hover={{ bg: "bg.subtle" }}>
         <Box
           as="button"
           w="4"

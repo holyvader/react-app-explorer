@@ -1,5 +1,5 @@
 import { Box, Button, chakra, Flex, Kbd, Popover, Text, textPx } from "@rae/design-system";
-import { IconFolder, IconFolderOpen, IconRescan, IconSearch, IconSettings } from "@rae/design-system/icons";
+import { IconChevronDown, IconFolder, IconFolderOpen, IconRescan, IconSearch, IconSettings } from "@rae/design-system/icons";
 import { diffRequestOf, openView, read } from "../lib/projects.ts";
 import type { Framework } from "@rae/schema";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -87,23 +87,19 @@ export function FolderSwitcher({ list, onScanPath, onBrowse, onManage }: FolderS
     <Flex
       as="button"
       align="center"
-      gap="2"
-      h="30px"
-      maxW="320px"
+      gap="1.5"
+      h="26px"
+      maxW="240px"
       minW="0"
-      flexShrink={1}
-      pl="10px"
-      pr="6px"
+      flexShrink={0}
+      px="2"
       rounded="l2"
-      borderWidth="1px"
-      borderColor="border.emphasized"
-      bg="bg.subtle"
       cursor="pointer"
       fontSize={textPx(12.5)}
       _hover={{ bg: "bg.muted" }}
       aria-haspopup="dialog"
       aria-label={currentDir ? `Folder: ${currentDir}. Switch folder (${MOD}O)` : `Open a folder (${MOD}O)`}
-      title={currentDir}
+      title={currentDir ? `${currentDir}\nSwitch folder (${MOD}O)` : `Open a folder (${MOD}O)`}
     >
       <Box color="fg.subtle" display="inline-flex" flexShrink={0}>
         <IconFolder size={15} />
@@ -119,9 +115,9 @@ export function FolderSwitcher({ list, onScanPath, onBrowse, onManage }: FolderS
           Open a folder to explore…
         </Text>
       )}
-      <Kbd size="sm" flexShrink={0}>
-        {MOD}O
-      </Kbd>
+      <Box color="fg.subtle" display="inline-flex" flexShrink={0}>
+        <IconChevronDown size={13} />
+      </Box>
     </Flex>
   );
 

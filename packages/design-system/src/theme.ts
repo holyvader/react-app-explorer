@@ -1,6 +1,7 @@
 import { createSystem, defaultConfig, defineConfig } from "@chakra-ui/react";
 import { textPx } from "./textSize.ts";
 import { KIND_HUES, paperTokens } from "./diagramPalettes.ts";
+import { EASE, MOTION, motionVars, motionVarsReduced } from "./motion.ts";
 
 /**
  * Design tokens for Explorer ("Explorer Final" in Claude Design: Graphite shell, Paper light mode).
@@ -29,6 +30,8 @@ const palette = (h: number, solid: [string, string], contrast: [string, string])
 const config = defineConfig({
   globalCss: {
     "html, body, #root": { height: "100%", margin: 0 },
+    // motion.ts: the durations as variables, 0ms under reduced motion
+    ":root": { ...motionVars, _motionReduce: motionVarsReduced },
     html: { colorScheme: "light" },
     "html.dark": { colorScheme: "dark" },
     body: { fontSize: "12.5px", lineHeight: "18px", ...({ WebkitFontSmoothing: "antialiased", MozOsxFontSmoothing: "grayscale" } as object) },
@@ -63,13 +66,14 @@ const config = defineConfig({
         "2xl": { value: scaled("1.5rem") },
       },
       durations: {
-        panel: { value: "200ms" },
-        popover: { value: "140ms" },
-        dialog: { value: "180ms" },
-        relayout: { value: "220ms" },
+        // motion.ts (use its CSS variables, which honour reduced motion)
+        hover: { value: `${MOTION.hover}ms` },
+        popover: { value: `${MOTION.popover}ms` },
+        panel: { value: `${MOTION.panel}ms` },
+        relayout: { value: `${MOTION.relayout}ms` },
       },
       easings: {
-        standard: { value: "cubic-bezier(0.22, 1, 0.36, 1)" },
+        standard: { value: EASE },
       },
     },
     // Every size follows the interface text size (`--rae-text-scale`, textSize.ts).

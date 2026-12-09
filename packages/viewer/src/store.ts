@@ -1,3 +1,4 @@
+import { MOTION } from "@rae/design-system/motion";
 import type { Snapshot } from "@rae/schema";
 import { useMemo } from "react";
 import { create } from "zustand";
@@ -42,7 +43,8 @@ const HISTORY_LIMIT = 100;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let appearTimer: ReturnType<typeof setTimeout> | undefined;
 /** How long an element a Claude edit adds takes to fade in (canvas.css `rae-appear`). */
-export const APPEAR_MS = 500;
+/** An added element's fade-in (canvas.css .rae-appear): its relations fade after it. */
+export const APPEAR_MS = MOTION.hover + MOTION.panel;
 /** The details sidebar's default width (px). */
 export const SIDEBAR_WIDTH = 440;
 /** The file tree panel on the left. */

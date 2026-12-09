@@ -2,7 +2,7 @@ import { CANVAS_ADD } from "../lib/features.ts";
 import { useReview } from "../lib/review.ts";
 import { TREE_DRAG_TYPE } from "../lib/treeDrag.ts";
 import { ReviewPopover } from "./review/ReviewThreads.tsx";
-import { ContextMenu, type Shortcut, tokenVar, useColorMode } from "@rae/design-system";
+import { ContextMenu, motionMs, type Shortcut, tokenVar, useColorMode } from "@rae/design-system";
 import {
   applyNodeChanges,
   Background,
@@ -33,7 +33,7 @@ import { Minimap } from "./canvas/Minimap.tsx";
 import { useCanvasNodes, useRelated } from "./canvas/nodes.ts";
 import { useCanvasKeys } from "./canvas/useCanvasKeys.ts";
 import { useMarquee } from "./canvas/useMarquee.ts";
-import { atStart, glideOf, GLIDE_MS, useGlide } from "./canvas/useGlide.ts";
+import { atStart, glideOf, useGlide } from "./canvas/useGlide.ts";
 import { useNodeDrag } from "./canvas/useNodeDrag.ts";
 import { useNodeTooltip } from "./canvas/useNodeTooltip.ts";
 import { ConditionEdge, type ConditionFlowEdge } from "./ConditionEdge.tsx";
@@ -81,7 +81,7 @@ const SHORTCUTS: Shortcut[] = [
 
 /** Fitting keeps clear of the canvas chrome: the relation filters on top, the controls and minimap below. */
 const FIT_PADDING = { top: "48px", bottom: "48px", left: "48px", right: "48px" } as const;
-const FIT = { padding: FIT_PADDING, maxZoom: 1, duration: 350 } as const;
+const FIT = { padding: FIT_PADDING, maxZoom: 1 } as const;
 /** Flowing relations: only while at most this many edges are drawn (more costs frames). */
 const ANIMATE_ALL = 120;
 /** How far inside the canvas edge revealed elements must be to count as in view (screen px). */
@@ -137,7 +137,7 @@ export function Canvas() {
       const y = Math.min(...top.map((p) => p.y));
       const bounds = { x, y, width: Math.max(...top.map((p) => p.x + p.width)) - x, height: Math.max(...top.map((p) => p.y + p.height)) - y };
       const { width, height, minZoom } = flowStore.getState();
-      void flow.setViewport(getViewportForBounds(bounds, width, height, minZoom, FIT.maxZoom, FIT_PADDING), { duration: Math.max(FIT.duration, GLIDE_MS) });
+      void flow.setViewport(getViewportForBounds(bounds, width, height, minZoom, FIT.maxZoom, FIT_PADDING), { duration: motionMs("relayout") });
       return true;
     },
     [flow, flowStore],
@@ -168,7 +168,7 @@ export function Canvas() {
       let next = getViewportForBounds(union, width, height, minZoom, zoom, FIT_PADDING);
       // so far away that keeping the current view would shrink everything: go to them instead
       if (next.zoom < zoom * REVEAL_MIN_SCALE) next = getViewportForBounds(bounds, width, height, minZoom, Math.max(zoom, FIT.maxZoom), FIT_PADDING);
-      void flow.setViewport(next, { duration: Math.max(FIT.duration, GLIDE_MS) });
+      void flow.setViewport(next, { duration: motionMs("relayout") });
       return true;
     },
     [flow, flowStore],
@@ -314,7 +314,7 @@ export function Canvas() {
     if (!r) return;
     consumeFocus();
     requestAnimationFrame(
-      () => void flow.setCenter(r.x + r.width / 2, r.y + r.height / 2, { zoom: Math.max(flow.getZoom(), 0.9), duration: 400 }),
+      () => void flow.setCenter(r.x + r.width / 2, r.y + r.height / 2, { zoom: Math.max(flow.getZoom(), 0.9), duration: motionMs("relayout") }),
     );
   }, [focusId, placed, flow, consumeFocus]);
 

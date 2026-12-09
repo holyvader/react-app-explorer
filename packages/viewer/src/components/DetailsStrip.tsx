@@ -1,4 +1,4 @@
-import { ActionIconButton, Box, Flex, Text } from "@rae/design-system";
+import { ActionIconButton, Box, dur, Flex, Text } from "@rae/design-system";
 import { IconDetailsOpen } from "@rae/design-system/icons";
 import type { ReactNode } from "react";
 import { useExplorer } from "../store.ts";
@@ -10,7 +10,7 @@ import { useExplorer } from "../store.ts";
 export function DetailsStrip({ tile, name }: { tile: ReactNode; name: string }) {
   const open = () => useExplorer.getState().setDetailsOpen(true);
   return (
-    <Flex direction="column" align="center" gap="3" py="2" h="full" cursor="pointer" onClick={open} _hover={{ bg: "bg.subtle" }} transition="background 160ms ease">
+    <Flex direction="column" align="center" gap="3" py="2" h="full" cursor="pointer" onClick={open} _hover={{ bg: "bg.subtle" }} transition={`background ${dur("hover")} ease`}>
       <ActionIconButton
         label="Show the details"
         icon={<IconDetailsOpen />}

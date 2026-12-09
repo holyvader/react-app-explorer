@@ -11,7 +11,7 @@ const Chip = chakra("button", {
     display: "inline-flex",
     alignItems: "center",
     gap: "1.5",
-    h: "26px",
+    h: "20px",
     px: "2",
     rounded: "l2",
     flexShrink: 0,
@@ -56,7 +56,7 @@ export function ScriptsChips() {
           <Flex
             key={r.summary.id}
             align="center"
-            h="26px"
+            h="20px"
             rounded="l2"
             flexShrink={0}
             color="diff.removed.fg"
@@ -67,7 +67,7 @@ export function ScriptsChips() {
             <Chip type="button" title={`${scriptLabel(r.summary.script)}: ${runWords(r.summary)}`} color="inherit" pr="0.5" _hover={{ color: "inherit" }} onClick={() => show(r.summary.script)}>
               <Box as="span">{scriptLabel(r.summary.script)}</Box>
             </Chip>
-            <ActionIconButton label={`Dismiss ${scriptLabel(r.summary.script)}`} icon={<IconClose />} size="2xs" minW="20px" h="20px" mr="1" color="inherit" opacity={0.75} _hover={{ opacity: 1 }} onClick={() => void dismiss(r.summary.script)} />
+            <ActionIconButton label={`Dismiss ${scriptLabel(r.summary.script)}`} icon={<IconClose />} size="2xs" minW="16px" h="16px" mr="1" color="inherit" opacity={0.75} _hover={{ opacity: 1 }} onClick={() => void dismiss(r.summary.script)} />
           </Flex>
         );
       })}

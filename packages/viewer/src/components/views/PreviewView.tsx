@@ -9,7 +9,15 @@ import { PreviewCrumbs } from "./PreviewCrumbs.tsx";
 import { useScripts } from "../../lib/scripts.ts";
 import { readSetting, usePersistentState, writeSetting } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
-import { StatusSlot, StatusText } from "../StatusBar.tsx";
+import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
+
+/** How to pick a component on the page (the status bar's keys). */
+const PREVIEW_KEYS = [
+  { keys: ["⌥click"], does: "Select the component under the pointer" },
+  { keys: ["Right-click"], does: "The component's menu" },
+  { keys: ["⇧right-click"], does: "The page's own menu" },
+  { keys: ["Inspect"], does: "Pick one component with a click, then back to the app" },
+];
 import { ReadOnlyBadge } from "./ReadOnlyBadge.tsx";
 import { NodeTooltip, type TipState } from "../NodeTooltip.tsx";
 import { revealInTree } from "../../lib/treeReveal.ts";
@@ -243,7 +251,6 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       <StatusSlot side="left">
         <StatusText icon={<IconViewPreview size={13} aria-hidden />}>
           {proxyUrl ? `${onScreen} project component${onScreen === 1 ? "" : "s"} on screen` : "Not connected to a dev server"}
-          {proxyUrl ? (inspect ? " · click a component to select it" : " · ⌥-click or right-click a component to select it") : ""}
         </StatusText>
         {(["added", "changed", "removed"] as const).map((c) =>
           counts[c] ? (
@@ -253,6 +260,11 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           ) : null,
         )}
       </StatusSlot>
+      )}
+      {active && (
+        <StatusSlot side="right">
+          <StatusKeys title="Live preview keys" shortcuts={PREVIEW_KEYS} note="Every other click is the app's own: links work." />
+        </StatusSlot>
       )}
       <div className="rae-preview__bar">
         <input

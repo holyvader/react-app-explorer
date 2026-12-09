@@ -203,12 +203,6 @@ export function FileTree() {
         </Flex>
       )}
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(null)} entries={menuEntries} title={menu?.node?.name} />
-      {/* what was scanned, quietly */}
-      <Flex align="center" h="28px" px="3" flexShrink={0} borderTopWidth="1px" borderColor="border.muted">
-        <Text fontFamily="mono" fontSize={textPx(10.5)} color="fg.subtle" truncate>
-          {snapshot.stats.files} files · {Object.keys(snapshot.nodes).length} el · types {snapshot.stats.types ? "✓" : "–"} · {Math.round(snapshot.stats.durationMs)}ms
-        </Text>
-      </Flex>
     </Panel>
   );
 }
