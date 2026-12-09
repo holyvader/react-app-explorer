@@ -13,6 +13,7 @@ import { useExplorer, useRelationFilter } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
 import { CodeActions } from "./ViewParts.tsx";
 import { pinEntry, usesMenuEntries, viewMenuEntries } from "./viewMenu.tsx";
+import { ElementMenuTitle } from "../menus/ElementMenuTitle.tsx";
 import { pinsOf } from "../../lib/treeTabs.ts";
 import { StartTabs } from "./StartTabs.tsx";
 import "./views.css";
@@ -342,12 +343,18 @@ export function RenderTreeView() {
   const branches = [...elements.filter((r) => r.branch).map((r) => r.key), ...all.filter((r) => r.kind === "section").map((r) => r.key)];
   const rowMenu = (e: MouseEvent, r: ElRow) => {
     e.preventDefault();
+    // DevTools' Elements: Expand / Collapse, Expand recursively, Collapse children
+    const under = (k: string) => k === r.key || k.startsWith(`${r.key}.`);
     const branch: MenuEntry[] = r.branch
-      ? [{ type: "item", value: "toggle", label: openKeys.has(r.key) ? "Close the branch" : "Open the branch", onSelect: () => toggle(r.key) }]
+      ? [
+          { type: "item", value: "toggle", label: openKeys.has(r.key) ? "Collapse" : "Expand", hint: openKeys.has(r.key) ? "←" : "→", onSelect: () => toggle(r.key) },
+          { type: "item", value: "expand-all", label: "Expand all below", icon: <IconExpandAll size={14} />, onSelect: () => (setKeys(new Set([...openKeys, ...branches.filter(under)])), setFolded(new Set([...folded].filter((k) => !under(k))))) },
+          { type: "item", value: "collapse-all", label: "Collapse all below", icon: <IconCollapseAll size={14} />, onSelect: () => setKeys(new Set([...openKeys].filter((k) => !under(k)))) },
+        ]
       : [];
     // a component, route or file: pinned as a start (a tab), or unpinned
     const pin = pinEntry(r.node.id);
-    setMenu({ at: { x: e.clientX, y: e.clientY }, entries: viewMenuEntries(r.node.id, [...(pin ? [pin] : []), ...branch]) });
+    setMenu({ at: { x: e.clientX, y: e.clientY }, entries: viewMenuEntries(r.node.id, [...(pin ? [pin] : []), ...branch]), title: <ElementMenuTitle id={r.node.id} /> });
   };
   const usesMenu = (e: MouseEvent, kind: StackBadge["kind"], ids: string[]) => {
     e.stopPropagation();

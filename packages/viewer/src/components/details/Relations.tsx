@@ -8,6 +8,7 @@ import { relationToken, relationWord } from "../../lib/relationWords.ts";
 import { useExplorer } from "../../store.ts";
 import { openLinked } from "../views/follow.ts";
 import { displayName } from "../../lib/displayName.ts";
+import { openElementMenu } from "../menus/elementMenuHost.ts";
 
 /* The details panel's relations: Uses / Used by, grouped by kind, and the chips that add or focus an element. */
 
@@ -21,6 +22,7 @@ export function NodeChip({ id, anchor, suffix }: { id: string; anchor: string; s
       color={`kind.${n.kind}.solid`}
       title={n.filePath}
       onClick={() => openLinked(id, { anchor })}
+      onContextMenu={(e) => openElementMenu(e, id)}
     >
       <NodeIcon node={n} size={12} strokeWidth={2.4} />
       {displayName(n)}
@@ -119,6 +121,7 @@ function RelationRow({ e, side, selectedId }: { e: Edge; side: "from" | "to"; se
       transition="background 150ms ease"
       _hover={{ bg: "bg.subtle" }}
       onClick={() => openLinked(other.id, { anchor: selectedId })}
+      onContextMenu={(e) => openElementMenu(e, other.id)}
     >
       <KindTile kind={other.kind} size={26}>
         <NodeIcon node={other} size={13} strokeWidth={2.4} />

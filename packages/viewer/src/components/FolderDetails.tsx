@@ -22,6 +22,7 @@ import { DetailsStrip } from "./DetailsStrip.tsx";
 import { useExplorer, SIDEBAR_WIDTH } from "../store.ts";
 import { openLinked } from "./views/follow.ts";
 import { Section } from "./Section.tsx";
+import { openElementMenu } from "./menus/elementMenuHost.ts";
 
 /** Rows listed before "+N more" (the rest stays reachable via "Show the files inside"). */
 const MAX_FILES = 120;
@@ -132,6 +133,7 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
                 color="kind.module.solid"
                 title={!diagram ? f.path : drawn.has(`${FOLDER_PREFIX}${f.path}`) ? `${f.path} is on the diagram` : `Add ${f.path} to the diagram`}
                 onClick={() => (diagram ? addNodes([`${FOLDER_PREFIX}${f.path}`], { anchor: id, select: `${FOLDER_PREFIX}${f.path}` }) : openLinked(`${FOLDER_PREFIX}${f.path}`))}
+                onContextMenu={(e) => openElementMenu(e, `${FOLDER_PREFIX}${f.path}`)}
               >
                 <IconFolder size={12} strokeWidth={2.4} />
                 {f.name}
@@ -163,6 +165,7 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
                 transition="background 150ms ease"
                 _hover={{ bg: "bg.subtle" }}
                 onClick={() => openLinked(f.id, { anchor: id })}
+                onContextMenu={(e) => openElementMenu(e, f.id)}
               >
                 <KindTile kind="module" size={26}>
                   <Icon size={13} strokeWidth={2.4} />

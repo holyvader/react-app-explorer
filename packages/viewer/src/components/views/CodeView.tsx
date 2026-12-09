@@ -1,5 +1,8 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
-import { IconBack, IconClose, IconCopy, IconFolderTree, IconForward, IconSelect, IconSplit } from "@rae/design-system/icons";
+import { IconBack, IconClose, IconCopy, IconForward, IconPin, IconRevealFile, IconSelect, IconSplit } from "@rae/design-system/icons";
+import { keyHint } from "../../lib/keymap.ts";
+import { canRevealFiles, REVEAL_LABEL, revealFile } from "../../lib/revealFile.ts";
+import { copySubmenu, copyText, groups as menuGroups, showInSubmenu } from "../menus/elementMenu.tsx";
 import type { Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -13,6 +16,8 @@ import {
   closeResults,
   closeTab,
   closeTabsToTheRight,
+  closeSavedTabs,
+  togglePinTab,
   type CodeResults,
   codeBack,
   codeForward,
@@ -140,7 +145,9 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
   const canForward = useCodeEditor((s) => s.future.length > 0);
   const busy = useCodeEditor((s) => s.busy);
   const dirty = useCodeEditor((s) => s.dirty);
+  const pinned = useCodeEditor((s) => s.pinned);
   const [tabMenu, setTabMenu] = useState<{ at: { x: number; y: number }; file: string }>();
+  const [pathMenu, setPathMenu] = useState<{ x: number; y: number }>();
   // acting on a tab of the other group: it's focused first (every action works on the focused one)
   const here = () => focusGroup(side);
 
@@ -176,6 +183,7 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
                 onContextMenu={(e) => (e.preventDefault(), here(), setTabMenu({ at: { x: e.clientX, y: e.clientY }, file }))}
               >
                 <button type="button" className="rae-rtree__tab-open" title={`${file} — middle click closes`} onClick={() => (here(), showTab(file))}>
+                  {pinned.includes(file) && <IconPin size={11} className="rae-codev__tab-pin" aria-label="Pinned" />}
                   <span className="rae-codev__tab-name">{baseName(file)}</span>
                   {labels.get(file) && <span className="rae-codev__tab-dir">{labels.get(file)}</span>}
                   {change && <span className="rae-codev__tab-change">{LETTER[change]}</span>}
@@ -210,7 +218,10 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
       {active && (
         <>
           <div className="rae-codev__path">
-            <span className="rae-codev__crumbs">{active}</span>
+            <span className="rae-codev__crumbs" data-menu="" tabIndex={-1} onContextMenu={(e) => (e.preventDefault(), setPathMenu({ x: e.clientX, y: e.clientY }))}>
+              {active}
+            </span>
+            <ContextMenu at={pathMenu ?? null} onClose={() => setPathMenu(undefined)} title={active} entries={pathMenu ? pathMenuEntries(snapshot, active) : []} />
             <span className="rae-codev__source">{source.label}</span>
             {!exact && <ReadOnlyBadge why={readOnlyWhy(snapshot, source.label)} />}
             <ProblemsCount file={active} />
@@ -245,39 +256,53 @@ function caretName(): string {
   return (active && caret[active]?.name) || "";
 }
 
-/** A tab's right-click menu: copy its path, find it in the tree, open it in your editor, close tabs. */
+/** A tab's right-click menu (VS Code's): close tabs, pin, split, then Copy ▸ / Show in ▸ / Reveal in Finder. */
 function tabMenuEntries(snapshot: Snapshot, file: string, tabs: string[], split: boolean): MenuEntry[] {
-  const st = useExplorer.getState();
-  const abs = `${snapshot.rootDir.replace(/\/$/, "")}/${file}`;
-  const fileNode = Object.values(snapshot.nodes).find((n) => n.kind === "module" && n.filePath === file);
   const at = tabs.indexOf(file);
-  const closed = useCodeEditor.getState().closed.length;
+  const { closed, pinned, dirty } = useCodeEditor.getState();
+  const isPinned = pinned.includes(file);
+  // VS Code's tab menu: closing, then pinning and groups, then copy and reveal
+  return menuGroups(
+    [
+      { type: "item", value: "close", label: "Close", onSelect: () => closeTab(file) },
+      { type: "item", value: "others", label: "Close others", disabled: tabs.length < 2, onSelect: () => closeOtherTabs(file) },
+      { type: "item", value: "right", label: "Close to the right", disabled: at === tabs.length - 1, onSelect: () => closeTabsToTheRight(file) },
+      { type: "item", value: "saved", label: "Close saved", disabled: !tabs.some((t) => !dirty[t] && !pinned.includes(t)), onSelect: closeSavedTabs },
+      { type: "item", value: "all", label: "Close all", onSelect: closeAllTabs },
+      { type: "item", value: "reopen", label: "Reopen closed tab", hint: keyHint("reopenTab"), disabled: !closed.length, onSelect: reopenClosedTab },
+    ],
+    [
+      { type: "item", value: "pin", label: isPinned ? "Unpin tab" : "Pin tab", icon: <IconPin size={14} />, onSelect: () => togglePinTab(file) },
+      { type: "item", value: "split", label: split ? "Open in the other group" : "Split right", icon: <IconSplit size={14} />, hint: split ? undefined : keyHint("split"), onSelect: () => splitEditor(file) },
+      { type: "item", value: "move", label: split ? "Move to the other group" : "Move into a new group", disabled: !split && tabs.length < 2, onSelect: () => moveToOtherGroup(file) },
+      ...(split ? [{ type: "item" as const, value: "close-group", label: "Close this group", onSelect: closeGroup }] : []),
+    ],
+    pathMenuEntries(snapshot, file),
+  );
+}
+
+/** A file's Copy ▸, Show in ▸ and Reveal in Finder: the tab menu's last group, and the path bar's menu. */
+function pathMenuEntries(snapshot: Snapshot, file: string): MenuEntry[] {
+  const fileNode = Object.values(snapshot.nodes).find((n) => n.kind === "module" && n.filePath === file);
+  const abs = `${snapshot.rootDir.replace(/\/$/, "")}/${file}`;
+  const copy: MenuEntry = fileNode
+    ? copySubmenu([fileNode.id])!
+    : {
+        type: "submenu",
+        value: "copy",
+        label: "Copy",
+        icon: <IconCopy size={14} />,
+        entries: [
+          { type: "item", value: "copy:name", label: "Name", onSelect: () => copyText(baseName(file), "name") },
+          { type: "item", value: "copy:rel", label: "Relative path", onSelect: () => copyText(file, "relative path") },
+          { type: "item", value: "copy:abs", label: "Absolute path", onSelect: () => copyText(abs, "path") },
+        ],
+      };
+  const showIn = fileNode ? showInSubmenu(fileNode.id) : undefined;
   return [
-    { type: "item", value: "close", label: "Close", onSelect: () => closeTab(file) },
-    { type: "item", value: "others", label: "Close others", disabled: tabs.length < 2, onSelect: () => closeOtherTabs(file) },
-    { type: "item", value: "right", label: "Close to the right", disabled: at === tabs.length - 1, onSelect: () => closeTabsToTheRight(file) },
-    { type: "item", value: "all", label: "Close all", onSelect: closeAllTabs },
-    { type: "item", value: "reopen", label: "Reopen closed tab", hint: `${MOD}⇧T`, disabled: !closed, onSelect: reopenClosedTab },
-    { type: "separator" },
-    { type: "item", value: "split", label: split ? "Open in the other group" : "Split right", icon: <IconSplit size={14} />, hint: split ? undefined : `${MOD}\\`, onSelect: () => splitEditor(file) },
-    { type: "item", value: "move", label: split ? "Move to the other group" : "Move into a new group", disabled: !split && tabs.length < 2, onSelect: () => moveToOtherGroup(file) },
-    ...(split ? [{ type: "item" as const, value: "close-group", label: "Close this group", onSelect: closeGroup }] : []),
-    { type: "separator" },
-    { type: "item", value: "copy-rel", label: "Copy relative path", icon: <IconCopy size={14} />, onSelect: () => void navigator.clipboard?.writeText(file) },
-    { type: "item", value: "copy-abs", label: "Copy path", icon: <IconCopy size={14} />, onSelect: () => void navigator.clipboard?.writeText(abs) },
-    {
-      type: "item",
-      value: "reveal",
-      label: "Reveal in Project tree",
-      icon: <IconFolderTree size={14} />,
-      disabled: !fileNode,
-      onSelect: () => {
-        st.setTreeView("project");
-        st.setTreeOpen(true);
-        st.select(undefined);
-        st.inspect(fileNode!.id);
-      },
-    },
+    copy,
+    ...(showIn ? [showIn] : []),
+    ...(canRevealFiles() ? [{ type: "item" as const, value: "reveal-os", label: REVEAL_LABEL, icon: <IconRevealFile size={14} />, onSelect: () => void revealFile(abs).catch((e: Error) => useExplorer.getState().notify(e.message)) }] : []),
   ];
 }
 
@@ -478,6 +503,51 @@ function ResultsPanel({ results }: { results: CodeResults }) {
     return [...m];
   }, [results.locations]);
   const count = results.locations?.length ?? 0;
+  // a hit's or a file's right-click menu (VS Code's search results): open, copy, dismiss
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; file: string; hit?: NonNullable<CodeResults["locations"]>[number] }>();
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  const dismiss = (keep: (l: NonNullable<CodeResults["locations"]>[number]) => boolean) => {
+    const r = useCodeEditor.getState().results;
+    if (r?.locations) useCodeEditor.setState({ results: { ...r, locations: r.locations.filter(keep) } });
+  };
+  const posOf = (l: NonNullable<CodeResults["locations"]>[number]) => ({ file: l.file, line: l.line, col: l.endCol > l.col ? l.col : undefined, endCol: l.endCol > l.col ? l.endCol : undefined, name: l.endCol > l.col ? results.name : undefined });
+  const lineOf = (l: NonNullable<CodeResults["locations"]>[number]) => `${l.file}:${l.line}: ${l.text.trim()}`;
+  const menuEntries = (m: NonNullable<typeof menu>): MenuEntry[] => {
+    const all = results.locations ?? [];
+    const copyAll: MenuEntry = { type: "item", value: "copy-all", label: "Copy all results", icon: <IconCopy size={14} />, onSelect: () => copyText(all.map(lineOf).join("\n"), `${all.length} results`) };
+    if (m.hit) {
+      const l = m.hit;
+      return menuGroups(
+        [
+          { type: "item", value: "open", label: "Open", disabled: l.outside, onSelect: () => openCode(posOf(l)) },
+          {
+            type: "item",
+            value: "side",
+            label: "Open to the side",
+            icon: <IconSplit size={14} />,
+            disabled: l.outside,
+            onSelect: () => {
+              const st = useCodeEditor.getState();
+              if (st.other) focusGroup(st.side === "left" ? "right" : "left");
+              else splitEditor(l.file);
+              openCode(posOf(l));
+            },
+          },
+        ],
+        [
+          { type: "item", value: "copy-text", label: "Copy line", icon: <IconCopy size={14} />, onSelect: () => copyText(l.text.trim(), "line") },
+          { type: "item", value: "copy-where", label: "Copy path:line", icon: <IconCopy size={14} />, hint: `:${l.line}`, onSelect: () => copyText(`${l.file}:${l.line}`, "path and line") },
+          copyAll,
+        ],
+        [{ type: "item", value: "dismiss", label: "Dismiss", icon: <IconClose size={14} />, onSelect: () => dismiss((x) => x !== l) }],
+      );
+    }
+    return menuGroups(
+      [{ type: "item", value: "toggle", label: collapsed.has(m.file) ? "Expand" : "Collapse", onSelect: () => setCollapsed((c) => (c.has(m.file) ? new Set([...c].filter((f) => f !== m.file)) : new Set([...c, m.file]))) }],
+      [{ type: "item", value: "copy-path", label: "Copy relative path", icon: <IconCopy size={14} />, onSelect: () => copyText(m.file, "relative path") }, copyAll],
+      [{ type: "item", value: "dismiss-file", label: "Dismiss all in file", icon: <IconClose size={14} />, onSelect: () => dismiss((x) => x.file !== m.file) }],
+    );
+  };
   const what = { usages: "Usages", types: "Type definitions", implementations: "Implementations", declarations: "Declarations", search: "Find in files", problems: "Problems" }[results.kind];
   return (
     <section className="rae-codev__results" aria-label={`${what} of ${results.name}`}>
@@ -506,11 +576,19 @@ function ResultsPanel({ results }: { results: CodeResults }) {
         )}
         {groups.map(([file, locs]) => (
           <div key={file} className="rae-codev__group">
-            <div className="rae-codev__group-file" title={file}>
+            <div
+              className="rae-codev__group-file"
+              title={file}
+              data-menu=""
+              tabIndex={-1}
+              onClick={() => setCollapsed((c) => (c.has(file) ? new Set([...c].filter((f) => f !== file)) : new Set([...c, file])))}
+              onContextMenu={(e) => (e.preventDefault(), setMenu({ at: { x: e.clientX, y: e.clientY }, file }))}
+            >
               <span>{baseName(file)}</span> <span className="rae-codev__tab-dir">{dirName(file)}</span> <span className="rae-codev__results-count">{locs.length}</span>
             </div>
-            {locs.map((l, i) => (
+            {!collapsed.has(file) && locs.map((l, i) => (
               <button
+                onContextMenu={(e) => (e.preventDefault(), setMenu({ at: { x: e.clientX, y: e.clientY }, file, hit: l }))}
                 type="button"
                 key={`${l.line}:${l.col}:${i}`}
                 className="rae-codev__hit"
@@ -537,6 +615,7 @@ function ResultsPanel({ results }: { results: CodeResults }) {
           </div>
         ))}
       </div>
+      <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu ? menuEntries(menu) : []} />
     </section>
   );
 }

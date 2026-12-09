@@ -193,6 +193,8 @@ interface AgentState extends Conversation {
   focusToken: number;
   /** Attaches elements to the next message and opens the panel on it. */
   attach: (ids: string[]) => void;
+  /** Attaches lines of a file (the Code view's "Ask Claude about selection"). */
+  attachLines: (file: string, from: number, to: number) => void;
   detach: (id: string) => void;
   /** Keep Claude's changes: they stay, and the next turn compares with the project as it is then. */
   keep: () => void;
@@ -335,6 +337,14 @@ export const useAgent = create<AgentState>((set, get) => ({
     set((s) => ({ refs: [...s.refs, ...add], focusToken: s.focusToken + 1 }));
     if (!get().open) get().setOpen(true);
     if (!add.length && !get().refs.length) useExplorer.getState().notify("Claude can't open that (a library, or a deleted file)");
+  },
+
+  attachLines: (file, from, to) => {
+    const id = `code:${file}:${from}-${to}`;
+    const name = file.split("/").pop() ?? file;
+    const ref: AgentRef = { id, kind: "code", label: from === to ? `${name}:${from}` : `${name}:${from}-${to}`, path: file, lines: [from, to] };
+    set((s) => ({ refs: s.refs.some((r) => r.id === id) ? s.refs : [...s.refs, ref], focusToken: s.focusToken + 1 }));
+    if (!get().open) get().setOpen(true);
   },
 
   detach: (id) => set((s) => ({ refs: s.refs.filter((r) => r.id !== id) })),

@@ -9,3 +9,6 @@ export async function openRequestPage(url: string): Promise<void> {
   const res = await fetch("/api/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url }) });
   if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? `Couldn't open the page (${res.status})`);
 }
+
+/** A page of the app being previewed (a local dev server) in the default browser. */
+export const openLocalPage = openRequestPage;

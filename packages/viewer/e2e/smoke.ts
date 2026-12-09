@@ -144,12 +144,40 @@ if ((await page.locator(".react-flow__node.rae-related").count()) === 0) fail("s
 
 // Right-click: actions and relations (e.g. "Components rendering it"), each listing related
 // elements, with "Show all" first (it asks before adding many).
+// Relations sit under Uses ▸ / Used by ▸. The menu has the shared groups: Show details first,
+// Copy ▸ and Show in ▸, Remove last.
 await card.click({ button: "right" });
+{
+  const items = await page.getByRole("menuitem").allInnerTexts();
+  if (!/^Show details/.test(items[0] ?? "")) fail(`the element menu should start with Show details, got ${items[0]}`);
+  if (!/Remove/.test(items.at(-1) ?? "")) fail(`the element menu should end with Remove, got ${items.at(-1)}`);
+  if (!items.some((t) => /^Copy/.test(t)) || !items.some((t) => /^Show in/.test(t))) fail("the element menu should have Copy ▸ and Show in ▸");
+}
+await page.getByRole("menuitem", { name: /^Used by/ }).hover();
+await page.waitForTimeout(300);
 await page.getByRole("menuitem", { name: /^Components rendering it/ }).hover();
 await page.waitForTimeout(300);
 if ((await page.getByRole("menuitem", { name: /^Show all|^All shown/ }).count()) === 0) fail("relation menus should offer Show all");
 await page.keyboard.press("Escape");
 await page.keyboard.press("Escape");
+await page.keyboard.press("Escape");
+
+// ⇧F10 opens the selected element's menu from the keyboard
+await page.locator(".react-flow__pane").click({ position: { x: 5, y: 5 }, force: true }).catch(() => {});
+await card.click();
+await page.keyboard.press("Shift+F10");
+await page.waitForTimeout(200);
+if ((await page.getByRole("menuitem", { name: /^Show details/ }).count()) === 0) fail("⇧F10 should open the selected element's menu");
+await page.keyboard.press("Escape");
+
+// The empty diagram has a menu of its own (fit, re-layout, select all…)
+{
+  const pane = await page.locator(".react-flow__pane").boundingBox();
+  if (pane) await page.mouse.click(pane.x + pane.width - 30, pane.y + pane.height / 2, { button: "right" });
+  await page.waitForTimeout(200);
+  if ((await page.getByRole("menuitem", { name: /^Fit everything/ }).count()) === 0) fail("a right-click on the empty diagram should open its menu");
+  await page.keyboard.press("Escape");
+}
 
 // Dragging inside a frame's empty room pans the diagram.
 const room = page.locator('.react-flow__node-frame[data-id="components/TodoItem.tsx"] .rae-frame__room').first();

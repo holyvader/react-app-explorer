@@ -1,7 +1,7 @@
 import type { GraphNode } from "@rae/schema";
-import { ActionIconButton, BoundaryChip, Box, Button, Code, CodeChip, CodeToken, Flex, HStack, KindChip, KindTile, Panel, PanelBar, PanelHeader, Stack, TagChip, Text, textPx, Wrap } from "@rae/design-system";
+import { ActionIconButton, BoundaryChip, ContextMenu, Box, Button, Code, CodeChip, CodeToken, Flex, HStack, KindChip, KindTile, Panel, PanelBar, PanelHeader, Stack, TagChip, Text, textPx, Wrap } from "@rae/design-system";
 import { IconArrowDown, IconArrowUp, IconClose, IconCopy, IconDetailsClose, IconFocus, IconInvokes, IconPlus, IconRenderedBy, IconRenders, IconRouteChain } from "@rae/design-system/icons";
-import { type ReactNode, useMemo } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import { childEdges, downKinds, INVOKES, parentEdges } from "../graph/relations.ts";
 import { CHANGE_WORD } from "../lib/diff.ts";
 import { KIND_META, fileNote, routeCaption } from "../lib/kinds.tsx";
@@ -26,6 +26,8 @@ import { boundaryOf } from "../lib/boundary.ts";
 import { DECLARES_SECTION } from "../lib/features.ts";
 import { displayName, indexFolderOf } from "../lib/displayName.ts";
 import { contextsProvided, contextsRead, contextUses } from "../lib/contexts.ts";
+import { openElementMenu } from "./menus/elementMenuHost.ts";
+import { copySubmenu } from "./menus/elementMenu.tsx";
 
 /**
  * Details of the selected element. Shares its visual language with the canvas and the node
@@ -44,6 +46,7 @@ export function DetailsPanel() {
   const multiSelected = useExplorer((s) => !s.inspectedId && s.selection.length > 1);
   const filter = useRelationFilter();
   const diffOverlay = useExplorer((s) => s.diffOverlay);
+  const [copyAt, setCopyAt] = useState<{ x: number; y: number }>();
   const { select, expand, addNodes, inspect } = useExplorer.getState();
   // closing a file-tree inspection goes back to the diagram's selection (if any)
   const closeDetails = () => (useExplorer.getState().inspectedId ? inspect(undefined) : select(undefined));
@@ -137,7 +140,7 @@ export function DetailsPanel() {
         <ActionIconButton label="Close" icon={<IconClose />} size="2xs" color="fg.subtle" onClick={closeDetails} />
       </PanelBar>
       <PanelHeader>
-        <Flex gap="2.5" align="center" minW="0">
+        <Flex gap="2.5" align="center" minW="0" onContextMenu={(e) => openElementMenu(e, node.id)}>
           <KindTile kind={node.kind} size={20}>
             <Icon size={20} />
           </KindTile>
@@ -174,8 +177,19 @@ export function DetailsPanel() {
             )}
           </Text>
           {node.absPath && (
-            <ActionIconButton label="Copy path" icon={<IconCopy />} size="2xs" color="fg.subtle" onClick={() => navigator.clipboard.writeText(`${node.absPath}:${node.loc?.line ?? 1}`)} />
+            <ActionIconButton
+              label="Copy"
+              icon={<IconCopy />}
+              size="2xs"
+              color="fg.subtle"
+              aria-haspopup="menu"
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setCopyAt({ x: r.left, y: r.bottom + 2 });
+              }}
+            />
           )}
+          <ContextMenu at={copyAt ?? null} onClose={() => setCopyAt(undefined)} title="Copy" entries={copyAt ? (((m) => (m?.type === "submenu" ? m.entries : []))(copySubmenu([node.id]))) : []} />
         </Flex>
 
         {change && snapshot.diff && <DiffBanner node={node} change={change} />}

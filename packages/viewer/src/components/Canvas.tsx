@@ -22,7 +22,6 @@ import { collapseFrames } from "../graph/collapse.ts";
 import { layoutOffThread } from "../graph/layoutOffThread.ts";
 import type { PlacedElement } from "../graph/layout.ts";
 import { absoluteRect } from "../graph/placement.ts";
-import { KIND_META } from "../lib/kinds.tsx";
 import { diagramKey, relationFilterOf, useExplorer, useRelationFilter } from "../store.ts";
 import { withContents } from "../graph/folder.ts";
 import "./canvas.css";
@@ -37,10 +36,11 @@ import { useMarquee } from "./canvas/useMarquee.ts";
 import { atStart, glideOf, GLIDE_MS, useGlide } from "./canvas/useGlide.ts";
 import { useNodeDrag } from "./canvas/useNodeDrag.ts";
 import { useNodeTooltip } from "./canvas/useNodeTooltip.ts";
-import { ConditionEdge } from "./ConditionEdge.tsx";
+import { ConditionEdge, type ConditionFlowEdge } from "./ConditionEdge.tsx";
 import { NodeCodeDialog } from "./NodeCodeDialog.tsx";
 import { collapseLevelOf, type Lod, LodContext, lodOf, nextLod } from "./lod.ts";
-import { nodeMenuEntries } from "./nodeMenu.tsx";
+import { edgeMenuEntries, nodeMenuEntries, paneMenuEntries } from "./nodeMenu.tsx";
+import { ElementMenuTitle } from "./menus/ElementMenuTitle.tsx";
 import { ExplorationPicker } from "./picker/ExplorationPicker.tsx";
 import { NodeTooltip } from "./NodeTooltip.tsx";
 import { CardNode } from "./nodes/CardNode.tsx";
@@ -324,8 +324,16 @@ export function Canvas() {
 
   const colorMode = useColorMode();
   const [minimap, setMinimap] = useMinimap();
-  const menuNode = menu ? snapshot?.nodes[menu.id] : undefined;
-  const menuEntries = useMemo(() => (menu ? nodeMenuEntries(menu.id) : []), [menu]);
+  const menuEntries = useMemo(() => {
+    if (!menu) return [];
+    if (menu.mode === "pane") return paneMenuEntries({ fit: () => void flow.fitView({ padding: FIT_PADDING, maxZoom: 1, duration: 300 }), minimap, setMinimap });
+    if (menu.mode === "edge") {
+      const e = flow.getEdge(menu.id) as ConditionFlowEdge | undefined;
+      return e?.data?.edge ? edgeMenuEntries(e.data.edge) : [];
+    }
+    return nodeMenuEntries(menu.id);
+  }, [menu, flow, minimap, setMinimap]);
+  const menuSelection = useExplorer((s) => (menu && s.selection.length > 1 && s.selection.includes(menu.id) ? s.selection.length : 0));
 
   return (
     <div className="rae-canvas-shell" ref={shellRef}>
@@ -410,8 +418,13 @@ export function Canvas() {
               e.preventDefault();
               const s = useExplorer.getState();
               // Quick add: a small picker right there; what's picked lands at that point.
-              // the picker, right there: what's ticked in it lands at that point
               if (CANVAS_ADD && s.snapshot) s.setSearchOpen(true, flow.screenToFlowPosition({ x: e.clientX, y: e.clientY }), { x: e.clientX, y: e.clientY });
+              // else the diagram's own menu (fit, re-layout, select all, routes, undo…)
+              else if (s.snapshot) setMenu({ x: e.clientX, y: e.clientY, id: "", mode: "pane" });
+            }}
+            onEdgeContextMenu={(e, edge) => {
+              e.preventDefault();
+              if (edge.data?.edge) setMenu({ x: e.clientX, y: e.clientY, id: edge.id, mode: "edge" });
             }}
             onNodeDragStart={drag.onNodeDragStart}
             onNodeDrag={drag.onNodeDrag}
@@ -445,14 +458,7 @@ export function Canvas() {
           at={menu && { x: menu.x, y: menu.y }}
           onClose={() => setMenu(null)}
           entries={menuEntries}
-          title={
-            menu && (
-              <div>
-                <div style={{ fontWeight: 600, fontSize: 13 }}>{menuNode?.name ?? menu.id.replace(FOLDER_PREFIX, "")}</div>
-                <div style={{ fontSize: 11, opacity: 0.7 }}>{menuNode ? `${KIND_META[menuNode.kind].label} · ${menuNode.filePath}` : "Folder"}</div>
-              </div>
-            )
-          }
+          title={menu?.mode === "node" ? <ElementMenuTitle id={menu.id} count={menuSelection} /> : undefined}
         />
       </div>
       {viewMode === "diagram" && <CanvasStatusBar shortcuts={SHORTCUTS} minimap={minimap} onMinimap={setMinimap} fitPadding={FIT_PADDING} />}

@@ -1,5 +1,7 @@
 import type { GraphNode, Snapshot } from "@rae/schema";
-import type { ReactNode } from "react";
+import { ContextMenu, type MenuEntry } from "@rae/design-system";
+import { type ReactNode, useState } from "react";
+import { copySubmenu, groups, showInSubmenu } from "../menus/elementMenu.tsx";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
 import { useExplorer } from "../../store.ts";
@@ -18,6 +20,18 @@ function startLabel(el: GraphNode): string {
  */
 export function StartTabs({ snapshot, pins, active, allLabel = "All", tools }: { snapshot: Snapshot; pins: string[]; active?: string; allLabel?: string; tools?: ReactNode }) {
   const diffOverlay = useExplorer((s) => s.diffOverlay);
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; id: string }>();
+  const unpin = (ids: string[]) => ids.forEach((x) => snapshot.rootDir && useExplorer.getState().unpinTreeStart(snapshot.rootDir, x));
+  // the Code view's tab menu, for a start: closing, then Copy ▸ / Show in ▸
+  const menuEntries = (id: string): MenuEntry[] =>
+    groups(
+      [
+        { type: "item", value: "close", label: "Close", onSelect: () => unpin([id]) },
+        { type: "item", value: "others", label: "Close others", disabled: pins.length < 2, onSelect: () => unpin(pins.filter((x) => x !== id)) },
+        { type: "item", value: "all", label: "Close all", onSelect: () => unpin(pins) },
+      ],
+      [copySubmenu([id]), showInSubmenu(id)].filter((x): x is MenuEntry => !!x),
+    );
   return (
     <div className="rae-rtree__tabs">
       <div className="rae-rtree__tablist" role="tablist" aria-label="Starts">
@@ -38,6 +52,10 @@ export function StartTabs({ snapshot, pins, active, allLabel = "All", tools }: {
               data-change={change}
               onMouseDown={(e) => e.button === 1 && e.preventDefault()}
               onAuxClick={(e) => e.button === 1 && close()}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu({ at: { x: e.clientX, y: e.clientY }, id });
+              }}
             >
               <button type="button" className="rae-rtree__tab-open" title={`${label} — middle click closes`} onClick={() => useExplorer.getState().setTreeTab(id)}>
                 <span className="rae-rtree__tab-name">{label}</span>
@@ -55,6 +73,7 @@ export function StartTabs({ snapshot, pins, active, allLabel = "All", tools }: {
         })}
       </div>
       {tools && <div className="rae-rtree__tools">{tools}</div>}
+      <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu ? menuEntries(menu.id) : []} />
     </div>
   );
 }
