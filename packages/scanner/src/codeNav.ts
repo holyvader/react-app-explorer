@@ -1140,13 +1140,13 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
   }
   if (op === "formatter" || op === "format") {
     // the project's formatter: which one and its indentation (GET); a text formatted with it (POST)
-    const b = (op === "format" ? (body ?? {}) : { path: root, file: q.get("file") }) as { path?: unknown; file?: unknown; text?: unknown };
+    const b = (op === "format" ? (body ?? {}) : { path: root, file: q.get("file") }) as { path?: unknown; file?: unknown; text?: unknown; allow?: unknown };
     if (op === "format" && method !== "POST") return { status: 405, body: { error: "POST only" } };
     if (typeof b.path !== "string" || typeof b.file !== "string" || !b.file || b.file.split(/[\\/]/).includes("..") || isAbsolute(b.file)) return { status: 400, body: { error: "path and a file inside it are required" } };
     const abs = join(resolve(b.path), b.file);
-    if (op === "formatter") return { status: 200, body: formatterFor(abs) };
+    if (op === "formatter") return { status: 200, body: formatterFor(b.path, abs) };
     if (typeof b.text !== "string") return { status: 400, body: { error: "text is required" } };
-    return { status: 200, body: await formatText(abs, b.text) };
+    return { status: 200, body: await formatText(b.path, abs, b.text, typeof b.allow === "string" ? b.allow : undefined) };
   }
   if (op === "rename") {
     // a preview is a GET; writing the files only a POST

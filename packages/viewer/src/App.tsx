@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentPanel } from "./components/agent/AgentPanel.tsx";
 import { Canvas } from "./components/Canvas.tsx";
 import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
+import { FormatterTrust } from "./components/views/FormatterTrust.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
 import { SettingsModal } from "./components/settings/SettingsModal.tsx";
 import { CallTreeView } from "./components/views/CallTreeView.tsx";
@@ -271,6 +272,7 @@ export function App() {
       <ScanModal open={scanOpen} onOpenChange={setScanOpen} onScanned={(file) => void refreshList(file)} />
       <ProjectsModal open={snapshotsOpen} onOpenChange={setSnapshotsOpen} list={list} current={snapshot?.rootDir} onDeleted={(removed) => void afterDelete(removed)} />
       <ConfirmExpansion />
+      <FormatterTrust />
     </ReactFlowProvider>
   );
 }

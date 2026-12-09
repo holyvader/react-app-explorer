@@ -336,6 +336,8 @@ export interface FormatterInfo {
   config?: string;
   /** Configured but not installed. */
   missing?: boolean;
+  /** The launcher that would run: allowed by the user once per project (it's the project's code). */
+  bin?: string;
   indent: { tabs: boolean; width: number };
 }
 
@@ -345,7 +347,7 @@ export async function fetchFormatter(dir: string, file: string): Promise<Formatt
 }
 
 /** A text formatted with the project's formatter (the file's path picks its config and parser). */
-export async function formatCode(dir: string, file: string, text: string): Promise<{ text?: string; formatter?: string; error?: string }> {
-  const res = await fetch("/api/code/format", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text }) });
-  return (await res.json()) as { text?: string; formatter?: string; error?: string };
+export async function formatCode(dir: string, file: string, text: string, allow: string): Promise<{ text?: string; formatter?: string; error?: string; notAllowed?: boolean }> {
+  const res = await fetch("/api/code/format", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text, allow }) });
+  return (await res.json()) as { text?: string; formatter?: string; error?: string; notAllowed?: boolean };
 }

@@ -37,7 +37,7 @@ import { useExplorer } from "../../store.ts";
 import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
 import type { FormatterInfo } from "../../lib/api.ts";
-import { formatterLabel, loadFormatter } from "../../lib/formatter.ts";
+import { formatterLabel, isAllowed, loadFormatter, useFormatterAsk } from "../../lib/formatter.ts";
 import { Editor } from "./CodeEditor.tsx";
 import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 import { CodePalette } from "./CodePalette.tsx";
@@ -324,6 +324,8 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
   }, [snapshot.rootDir, active]);
   const info = fmt?.key === fmtKey ? fmt.info : undefined;
   const fmtName = formatterLabel(info);
+  useFormatterAsk((s) => s.allowed);
+  const allowed = isAllowed(snapshot.rootDir, info);
   return (
     <>
       <StatusSlot side="left">
@@ -344,10 +346,18 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
           {info && (
             <span
               className="rae-status__text"
-              title={fmtName ? (info.missing ? `${fmtName} is configured (${info.config}) but not installed` : `Formatted with ${fmtName} (${info.config}): ⌥${MOD}L reformats, and saving does (Settings → Editor)`) : "No formatter configured: the editor's indentation"}
+              title={
+                !fmtName
+                  ? "No formatter configured: the editor's indentation"
+                  : info.missing
+                    ? `${fmtName} is configured (${info.config}) but not installed in this repository`
+                    : allowed
+                      ? `Formatted with ${fmtName} (${info.config}): ⌥${MOD}L reformats, and saving does (Settings → Editor)`
+                      : `${fmtName} (${info.config}) runs the project's own code: ⌥${MOD}L asks to allow it; until then saving doesn't format`
+              }
             >
               {info.indent.tabs ? "Tab" : `${info.indent.width} spaces`}
-              {fmtName ? ` · ${fmtName}${info.missing ? " (not installed)" : ""}` : ""}
+              {fmtName ? ` · ${fmtName}${info.missing ? " (not installed)" : allowed ? "" : " (not allowed)"}` : ""}
             </span>
           )}
           <span className="rae-status__text">{LANGUAGES[ext] ?? (ext.toUpperCase() || "Text")}</span>

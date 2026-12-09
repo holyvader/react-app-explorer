@@ -6,8 +6,8 @@
  * neither Node nor Bun has to be on PATH (the desktop app's sidecar runs as `bun`: BUN_BE_BUN).
  */
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join, resolve, sep } from "node:path";
 
 export type FormatterName = "oxfmt" | "biome" | "prettier" | "dprint";
 
@@ -18,6 +18,8 @@ export interface FormatterInfo {
   config?: string;
   /** Configured but not installed (no node_modules/.bin/<it>): formatting can't run. */
   missing?: boolean;
+  /** The launcher that would run (node_modules/.bin/<it>): the user allows this path, once. */
+  bin?: string;
   /** Indentation: the formatter's, else .editorconfig's, else 2 spaces. */
   indent: { tabs: boolean; width: number };
 }
@@ -29,16 +31,41 @@ const CONFIGS: [FormatterName, string[]][] = [
   ["dprint", ["dprint.json", ".dprint.json", "dprint.jsonc", ".dprint.jsonc"]],
 ];
 
-/** Each directory from `dir` up, to the filesystem's root. */
-function* upFrom(dir: string): Generator<string> {
+/** Each directory from `dir` up to `stop` (included; never above it: nothing outside the repo counts). */
+function* upFrom(dir: string, stop: string): Generator<string> {
   let d = resolve(dir);
+  if (d !== stop && !d.startsWith(stop + sep)) return;
   for (;;) {
     yield d;
+    if (d === stop) return;
     const up = dirname(d);
     if (up === d) return;
     d = up;
   }
 }
+
+/**
+ * How far up configs and formatters are looked for: the git repository the project is in (a
+ * monorepo's config sits at its root, above the package opened), else the project's folder.
+ */
+function boundaryOf(root: string): string {
+  const r = resolve(root);
+  let d = r;
+  for (;;) {
+    if (existsSync(join(d, ".git"))) return d;
+    const up = dirname(d);
+    if (up === d) return r;
+    d = up;
+  }
+}
+
+const real = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return undefined;
+  }
+};
 
 /** JSON with comments and trailing commas (configs are JSONC), or undefined. */
 function readJsonc(path: string): Record<string, unknown> | undefined {
@@ -54,8 +81,8 @@ function readJsonc(path: string): Record<string, unknown> | undefined {
 }
 
 /** The nearest formatter config above a file (a package.json's "prettier" key counts). */
-function findConfig(file: string): { name: FormatterName; config: string } | undefined {
-  for (const d of upFrom(dirname(file))) {
+function findConfig(file: string, stop: string): { name: FormatterName; config: string } | undefined {
+  for (const d of upFrom(dirname(file), stop)) {
     for (const [name, files] of CONFIGS) for (const f of files) if (existsSync(join(d, f))) return { name, config: join(d, f) };
     const pkg = join(d, "package.json");
     if (existsSync(pkg) && readJsonc(pkg)?.prettier !== undefined) return { name: "prettier", config: pkg };
@@ -63,11 +90,14 @@ function findConfig(file: string): { name: FormatterName; config: string } | und
   return undefined;
 }
 
-/** The formatter's launcher in the nearest node_modules/.bin above the file. */
-function findBin(file: string, name: FormatterName): string | undefined {
-  for (const d of upFrom(dirname(file))) {
+/** The formatter's launcher in the nearest node_modules/.bin above the file; one leading out of the repo (a link elsewhere) doesn't count. */
+function findBin(file: string, name: FormatterName, stop: string): string | undefined {
+  const top = real(stop) ?? stop;
+  for (const d of upFrom(dirname(file), stop)) {
     const bin = join(d, "node_modules", ".bin", name);
-    if (existsSync(bin)) return bin;
+    if (!existsSync(bin)) continue;
+    const to = real(bin);
+    return to && to.startsWith(top + sep) ? bin : undefined;
   }
   return undefined;
 }
@@ -89,8 +119,8 @@ function indentOf(name: FormatterName, config: string): { tabs?: boolean; width?
 }
 
 /** .editorconfig's indentation for a TS/JS file: its `[*]` section, then any naming ts / js. */
-function editorconfigIndent(file: string): { tabs?: boolean; width?: number } {
-  for (const d of upFrom(dirname(file))) {
+function editorconfigIndent(file: string, stop: string): { tabs?: boolean; width?: number } {
+  for (const d of upFrom(dirname(file), stop)) {
     const p = join(d, ".editorconfig");
     if (!existsSync(p)) continue;
     const out: { tabs?: boolean; width?: number } = {};
@@ -114,16 +144,18 @@ function editorconfigIndent(file: string): { tabs?: boolean; width?: number } {
 
 const infos = new Map<string, FormatterInfo>();
 
-/** The formatter a file falls under, and its indentation (cached per directory). */
-export function formatterFor(file: string): FormatterInfo {
-  const key = dirname(resolve(file));
+/** The formatter a file of the project at `root` falls under, and its indentation (cached per directory). */
+export function formatterFor(root: string, file: string): FormatterInfo {
+  const key = `${resolve(root)}\u0000${dirname(resolve(file))}`;
   const known = infos.get(key);
   if (known) return known;
-  const found = findConfig(file);
+  const stop = boundaryOf(root);
+  const found = findConfig(file, stop);
   const fmt = found ? indentOf(found.name, found.config) : {};
-  const ec = editorconfigIndent(file);
+  const ec = editorconfigIndent(file, stop);
+  const bin = found && findBin(file, found.name, stop);
   const info: FormatterInfo = {
-    ...(found ? { name: found.name, config: found.config, ...(findBin(file, found.name) ? {} : { missing: true }) } : {}),
+    ...(found ? { name: found.name, config: found.config, ...(bin ? { bin } : { missing: true }) } : {}),
     indent: { tabs: fmt.tabs ?? ec.tabs ?? false, width: fmt.width ?? ec.width ?? 2 },
   };
   infos.set(key, info);
@@ -143,12 +175,17 @@ function argsFor(name: FormatterName, file: string): string[] {
 
 const FORMAT_TIMEOUT_MS = 15_000;
 
-/** A text formatted as the project's formatter writes it; `text` undefined when it couldn't. */
-export function formatText(file: string, text: string): Promise<{ text?: string; formatter?: FormatterName; error?: string }> {
-  const info = formatterFor(file);
+/**
+ * A text formatted as the project's formatter writes it; `text` undefined when it couldn't. It runs
+ * the project's own code, so only the launcher the user allowed: `allow` must be its path (another
+ * one there since, e.g. a pull, is asked about again).
+ */
+export function formatText(root: string, file: string, text: string, allow?: string): Promise<{ text?: string; formatter?: FormatterName; error?: string; notAllowed?: boolean }> {
+  const info = formatterFor(root, file);
   if (!info.name) return Promise.resolve({ error: "No formatter is configured for this file (oxfmt, Biome, Prettier or dprint)." });
-  const bin = findBin(file, info.name);
-  if (!bin) return Promise.resolve({ formatter: info.name, error: `${info.name} is configured (${info.config}) but not installed: node_modules/.bin/${info.name} is missing.` });
+  const bin = info.bin;
+  if (!bin) return Promise.resolve({ formatter: info.name, error: `${info.name} is configured (${info.config}) but not installed in this repository: node_modules/.bin/${info.name} is missing.` });
+  if (allow !== bin) return Promise.resolve({ formatter: info.name, notAllowed: true, error: `Running ${bin} wasn't allowed.` });
   const name = info.name;
   // dprint is a native binary; the others' launchers are JS, run with this runtime
   const native = name === "dprint" && !readFileSync(bin, "utf8").startsWith("#!");

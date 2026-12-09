@@ -99,19 +99,31 @@ const onName =
     return true;
   };
 
+/** Projects told this session that saving doesn't format until their formatter is allowed. */
+const toldNotAllowed = new Set<string>();
+
 /**
- * ⌥⌘L / ⇧⌥F: the file reformatted with the project's formatter (one undo step). `quiet`: on save,
- * where no formatter configured isn't worth saying. The text typed on meanwhile: left alone.
+ * ⌥⌘L / ⇧⌥F: the file reformatted with the project's formatter (one undo step); its formatter not
+ * allowed yet: asked first. `onSave`: never asks (said once instead), and no formatter configured
+ * isn't worth saying. The text typed on meanwhile: left alone.
  */
-export async function reformatCurrent(quiet = false): Promise<boolean> {
+export async function reformatCurrent(onSave = false): Promise<boolean> {
   const c = session.current;
   const f = c && files.get(c.key);
   if (!c || !f || c.view.state.readOnly) return false;
   const doc = c.view.state.doc;
   const text = doc.toString();
-  const r = await formatWithProject(f.root, f.file, text);
+  const r = await formatWithProject(f.root, f.file, text, !onSave);
+  if (!onSave) c.view.focus();
+  if (r.skipped) {
+    if (onSave && !toldNotAllowed.has(f.root)) {
+      toldNotAllowed.add(f.root);
+      useExplorer.getState().notify(`Saved without formatting: ${r.name} runs the project's own code, so it runs once you allow it (${isMac ? "⌥⌘L" : "Ctrl+Alt+L"})`);
+    }
+    return false;
+  }
   if (r.text === undefined) {
-    if (!quiet || r.name) useExplorer.getState().notify(r.name ? `${r.name} couldn't format ${f.file.split("/").pop()}: ${r.error}` : `${r.error}`);
+    if (!onSave || r.name) useExplorer.getState().notify(r.name ? `${r.name} couldn't format ${f.file.split("/").pop()}: ${r.error}` : `${r.error}`);
     return false;
   }
   if (r.text === text || session.current?.view !== c.view || !c.view.state.doc.eq(doc)) return r.text === text;
