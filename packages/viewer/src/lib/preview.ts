@@ -173,3 +173,143 @@ export function marksOf(s: Snapshot, matched: Map<number, string>): PreviewMark[
   }
   return out;
 }
+
+/*
+ * The route on screen and the breadcrumb over the live preview: the route's segments (root first),
+ * then the components from the outermost on screen down to the element shown in the details (only the
+ * project's; the page's component when nothing on screen is shown). Each crumb opens its details.
+ */
+
+/** How specific a pattern is, segment by segment: static over dynamic over catch-all over optional catch-all. */
+function specificity(pattern: string): number[] {
+  return pattern
+    .split("/")
+    .filter(Boolean)
+    .map((w) => (/^\[\[\.\.\..+\]\]$/.test(w) ? 0 : /^\[\.\.\..+\]$/.test(w) || w === "$" ? 1 : /^\[.+\]$/.test(w) || w.startsWith("$") ? 2 : 3));
+}
+
+function moreSpecific(a: number[], b: number[]): boolean {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) if (a[i] !== b[i]) return a[i]! > b[i]!;
+  return a.length > b.length;
+}
+
+/** The page route serving a pathname: the most specific of those matching it (as the routers pick). */
+export function routeAt(s: Snapshot, pathname: string): GraphNode | undefined {
+  let best: GraphNode | undefined;
+  let bestSpec: number[] = [];
+  for (const n of Object.values(s.nodes)) {
+    if (n.kind !== "route" || n.route?.kind !== "page" || s.diff?.nodes[n.id] === "removed" || !routeMatches(n.route.url, pathname)) continue;
+    const spec = specificity(n.route.url);
+    // a parallel route's slot (`@modal`) serves the same URL: the main one first
+    const slot = n.route.segmentKind === "slot";
+    if (!best || moreSpecific(spec, bestSpec) || (spec.join() === bestSpec.join() && best.route?.segmentKind === "slot" && !slot)) {
+      best = n;
+      bestSpec = spec;
+    }
+  }
+  return best;
+}
+
+/** A route and the routes around it, the root first. */
+export function routeChain(s: Snapshot, route: GraphNode): GraphNode[] {
+  const out: GraphNode[] = [];
+  const seen = new Set<string>();
+  for (let r: GraphNode | undefined = route; r?.route && !seen.has(r.id); r = r.route.parent ? s.nodes[r.route.parent] : undefined) {
+    seen.add(r.id);
+    out.unshift(r);
+  }
+  return out;
+}
+
+/** A pattern's parameters with their values in a pathname (`/blog/[slug]`, `/blog/hi` → slug = hi). */
+export function routeParams(pattern: string, pathname: string): [string, string][] {
+  const want = pattern.split("/").filter(Boolean);
+  const have = pathname.split("/").filter(Boolean).map((p) => {
+    try {
+      return decodeURIComponent(p);
+    } catch {
+      return p;
+    }
+  });
+  const out: [string, string][] = [];
+  for (let i = 0; i < want.length; i++) {
+    const w = want[i]!;
+    const rest = /^\[\[?\.\.\.(.+?)\]\]?$/.exec(w);
+    if (rest || w === "$") {
+      out.push([rest ? rest[1]! : "_splat", have.slice(i).join("/")]);
+      break;
+    }
+    const one = /^\[(.+)\]$/.exec(w) ?? /^\$(.+)$/.exec(w);
+    if (one && have[i] !== undefined) out.push([one[1]!, have[i]!]);
+  }
+  return out;
+}
+
+/** A route's page as a component: TanStack names the component, Next the page file (its default export). */
+export function pageComponent(s: Snapshot, route: GraphNode): GraphNode | undefined {
+  const id = route.route?.files.page;
+  const n = id ? s.nodes[id] : undefined;
+  if (!n || n.kind !== "module") return n;
+  const inFile = Object.values(s.nodes).filter((d) => d.moduleId === n.id && d.kind === "component");
+  return inFile.find((d) => d.exportNames?.includes("default")) ?? (inFile.length === 1 ? inFile[0] : n);
+}
+
+/**
+ * A route's crumb: its folders below the enclosing route's as written (`(shop)/products/[id]`: folders
+ * without special files are no routes of their own), the root as `/`; TanStack: its id below the parent's.
+ */
+export function routeLabel(s: Snapshot, route: GraphNode): string {
+  const r = route.route;
+  if (!r) return route.name;
+  if (r.segmentKind === "root") return "/";
+  const parent = r.parent ? s.nodes[r.parent] : undefined;
+  if (r.router === "tanstack") {
+    const own = route.name.replace(/\/$/, "");
+    const above = parent && parent.name !== "__root" ? parent.name.replace(/\/$/, "") : "";
+    const rest = own.startsWith(above) ? own.slice(above.length).replace(/^\/+/, "") : own;
+    return rest || (route.name.endsWith("/") ? "index" : route.name);
+  }
+  if (parent && route.filePath.startsWith(`${parent.filePath}/`)) return route.filePath.slice(parent.filePath.length + 1);
+  return r.segment || route.name;
+}
+
+export interface Crumb {
+  id: string;
+  label: string;
+  kind: "route" | "element";
+}
+
+/**
+ * The breadcrumb: the route's segments, then the project's components on screen from the outermost
+ * down to `shown` (its first instance; a file shown: its first component on screen). Nothing of it on
+ * screen: down to the page's component, else the route alone. Repeats in a row (a component rendering
+ * itself through a library) are one crumb.
+ */
+export function crumbsOf(s: Snapshot, items: PreviewItem[], matched: Map<number, string>, href: string, shown?: string): Crumb[] {
+  let pathname = "/";
+  try {
+    pathname = new URL(href).pathname;
+  } catch {
+    /* "/" */
+  }
+  const route = routeAt(s, pathname);
+  const out: Crumb[] = route ? routeChain(s, route).map((r) => ({ id: r.id, label: routeLabel(s, r), kind: "route" as const })) : [];
+  const page = route ? pageComponent(s, route) : undefined;
+  const byId = new Map(items.map((it) => [it.id, it]));
+  const holds = (nodeId: string, want: string) => nodeId === want || s.nodes[nodeId]?.moduleId === want;
+  const pick = (want: string | undefined) => (want ? items.find((it) => matched.has(it.id) && holds(matched.get(it.id)!, want)) : undefined);
+  const start = pick(shown) ?? pick(page?.id);
+  if (!start) {
+    if (page) out.push({ id: page.id, label: page.name, kind: "element" });
+    return out;
+  }
+  const chain: string[] = [];
+  const seen = new Set<number>();
+  for (let it: PreviewItem | undefined = start; it && !seen.has(it.id); it = it.parent === undefined ? undefined : byId.get(it.parent)) {
+    seen.add(it.id);
+    const n = matched.get(it.id);
+    if (n && chain[0] !== n) chain.unshift(n);
+  }
+  for (const id of chain) out.push({ id, label: s.nodes[id]?.name ?? id, kind: "element" });
+  return out;
+}

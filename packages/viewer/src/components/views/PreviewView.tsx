@@ -4,7 +4,8 @@ import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkerAnswers } from "../../lib/codeEditor.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf, sourceOf } from "../../lib/diff.ts";
-import { marksOf, matchItems } from "../../lib/preview.ts";
+import { crumbsOf, marksOf, matchItems } from "../../lib/preview.ts";
+import { PreviewCrumbs } from "./PreviewCrumbs.tsx";
 import { useScripts } from "../../lib/scripts.ts";
 import { readSetting, usePersistentState, writeSetting } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
@@ -25,7 +26,8 @@ import "./preview.css";
  * in inspect mode, where a click selects it (the details open on it, the file tree reveals it, its
  * instances stay outlined); a right-click on one is its menu (Select in inspector, its code, Open in
  * another view; ⇧ keeps the page's own menu). A selection elsewhere (the file tree, Find) flashes
- * its instances. Any dev server and bundler: nothing in the app is changed.
+ * its instances. Under the bar, the route on screen and a breadcrumb (PreviewCrumbs): route segments,
+ * then the components on screen down to the one shown; a crumb opens its details. Any dev server and bundler: nothing in the app is changed.
  */
 
 const originOf = (u: string) => {
@@ -200,14 +202,16 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
     return { added: of("added"), changed: of("changed"), removed };
   }, [snapshot, matched, removed]);
   const onScreen = new Set(matched.values()).size;
-  const path = (() => {
+  const { path, pathname } = (() => {
     try {
       const u = new URL(page.href);
-      return u.pathname + u.search;
+      return { path: u.pathname + u.search, pathname: u.pathname };
     } catch {
-      return "/";
+      return { path: "/", pathname: "/" };
     }
   })();
+  // the route bar's breadcrumb: the route's segments, then the components on screen down to the one shown
+  const crumbs = useMemo(() => crumbsOf(snapshot, page.items, matched, page.href, shown ?? undefined), [snapshot, page, matched, shown]);
   const go = (p: string) => setStart((s) => ({ path: p.startsWith("/") ? p : `/${p}`, n: s.n + 1 }));
   const devScript = info ? DEV_SCRIPTS.find((s) => info.scripts[s]) : undefined;
 
@@ -286,6 +290,7 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
           />
         )}
       </div>
+      {proxyUrl && page.href && <PreviewCrumbs snapshot={snapshot} pathname={pathname} crumbs={crumbs} shown={shown ?? undefined} onOpen={selectInInspector} />}
       {!target ? (
         <div className="rae-preview__empty">
           <p>Start the app's dev server to see it here, or type its address above.</p>
