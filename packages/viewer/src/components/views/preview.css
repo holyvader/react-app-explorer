@@ -12,3 +12,24 @@
 
 /* the diagram's tooltip over a component while picking: it never takes the pointer (picking goes on) */
 .rae-preview__tip .rae-tip { pointer-events: none; }
+
+/* the route bar (PreviewCrumbs.tsx): the route on screen, then the breadcrumb down to the element shown */
+.rae-crumbs { display: flex; align-items: center; gap: 8px; height: calc(28px * var(--rae-text-scale, 1)); padding: 0 12px; border-bottom: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg); flex-shrink: 0; min-width: 0; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--fg); }
+.rae-crumbs__route { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 6px; border-radius: 4px; flex-shrink: 0; max-width: 45%; overflow: hidden; white-space: nowrap; cursor: pointer; color: var(--fg); }
+.rae-crumbs__route[data-none] { cursor: default; color: var(--fg-muted); }
+.rae-crumbs__route:not([data-none]):hover, .rae-crumbs__item:hover { background: var(--chakra-colors-bg-muted); }
+.rae-crumbs__route:focus-visible, .rae-crumbs__item:focus-visible { outline: 2px solid var(--sel); outline-offset: -2px; }
+.rae-crumbs__url { font-family: var(--chakra-fonts-mono); font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
+.rae-crumbs__param, .rae-crumbs__note { font-family: var(--chakra-fonts-mono); font-size: calc(11px * var(--rae-text-scale, 1)); padding: 1px 5px; border-radius: 3px; background: var(--chakra-colors-bg-muted); color: var(--fg-muted); }
+.rae-crumbs__list { display: flex; align-items: center; gap: 2px; margin: 0; padding: 0; list-style: none; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.rae-crumbs__list > li { display: flex; flex-shrink: 0; }
+.rae-crumbs__chevron { color: var(--fg-muted); opacity: .7; }
+.rae-crumbs__item { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 6px; border-radius: 4px; white-space: nowrap; cursor: pointer; color: var(--fg-muted); }
+.rae-crumbs__item[data-kind="route"] { font-family: var(--chakra-fonts-mono); }
+.rae-crumbs__item[data-kind="element"] { color: var(--fg); }
+.rae-crumbs__item[aria-current="true"] { background: var(--chakra-colors-bg-muted); color: var(--fg); font-weight: 600; }
+.rae-crumbs__item[data-change="added"] .rae-crumbs__label, .rae-crumbs__item[data-change="added"] .rae-crumbs__change { color: var(--chakra-colors-diff-added-fg); }
+.rae-crumbs__item[data-change="changed"] .rae-crumbs__label, .rae-crumbs__item[data-change="changed"] .rae-crumbs__change { color: var(--chakra-colors-diff-changed-fg); }
+.rae-crumbs__change { font-size: calc(10px * var(--rae-text-scale, 1)); font-weight: 700; }
+/* crumbs scrolled out on the left fade there (the deepest stays in sight) */
+.rae-crumbs__list[data-cut] { mask-image: linear-gradient(to right, transparent, #000 24px); }
