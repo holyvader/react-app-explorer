@@ -1,6 +1,7 @@
 import { chakra } from "@rae/design-system";
 import type { ReactNode } from "react";
 import { showOnDiagram } from "../../lib/agent.ts";
+import { openElementMenu } from "../menus/elementMenuHost.ts";
 
 /** A file or element the panel mentions, as a link: a click shows it on the diagram, centred. */
 export function Mention({ id, children }: { id: string; children: ReactNode }) {
@@ -8,6 +9,7 @@ export function Mention({ id, children }: { id: string; children: ReactNode }) {
     <chakra.button
       type="button"
       onClick={() => showOnDiagram(id)}
+      onContextMenu={(e) => openElementMenu(e, id)}
       title="Show on the diagram"
       display="inline"
       p="0"

@@ -2,7 +2,8 @@ import { forceLinting } from "@codemirror/lint";
 import { EditorSelection, EditorState, Transaction } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
-import { IconClose, IconCopy, IconInvokes, IconRelations, IconSearch, IconType } from "@rae/design-system/icons";
+import { IconAgent, IconCallHierarchy, IconClose, IconCopy, IconCut, IconFormat, IconPaste, IconRelations, IconSearch, IconType } from "@rae/design-system/icons";
+import { selectAll } from "@codemirror/commands";
 import type { Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -13,6 +14,7 @@ import {
   type CodePeek,
   type CodePos,
   elementAt,
+  fileNodeId,
   type GroupSide,
   findUsages,
   goToDeclaration,
@@ -22,10 +24,14 @@ import {
   openPalette,
   openSearch,
   peekDeclaration,
+  showCallHierarchy,
   startRename,
   useCodeEditor,
 } from "../../lib/codeEditor.ts";
-import { editorHooks, FROM_DISK, keyOf, minimalChange, session, stateKey } from "../../lib/codeEditorSession.ts";
+import { editorHooks, FROM_DISK, keyOf, minimalChange, reformatCurrent, session, stateKey } from "../../lib/codeEditorSession.ts";
+import { useAgent } from "../../lib/agent.ts";
+import { keyHint } from "../../lib/keymap.ts";
+import { copyText, groups, importStatement, showInSubmenu } from "../menus/elementMenu.tsx";
 import { codeExtensions, type DiffMark, indentConf, indentExtensions, offsetOf, setDiffMarks, setPeek } from "../../lib/codeMirror.ts";
 import { DEFAULT_FORMATTER, formatterKnown, loadFormatter } from "../../lib/formatter.ts";
 import { isComparison, sourceOf } from "../../lib/diff.ts";
@@ -34,9 +40,6 @@ import { lexSource } from "../../lib/syntax.ts";
 import { useExplorer } from "../../store.ts";
 import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 
-const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-const MOD = isMac ? "⌘" : "Ctrl+";
-const ALT = isMac ? "⌥" : "Alt+";
 
 type Source = { key: string; text?: string; truncated?: boolean; missing?: boolean; error?: string };
 
@@ -62,7 +65,7 @@ function useSource(snapshot: Snapshot, file: string | undefined, rev: string | u
 
 const TOO_LONG: ReadOnlyWhy = {
   why: "The file is over 2 MB: only its first 2 MB are shown, and saving them would cut off the rest.",
-  fix: "To edit it, open it in your own editor (Open in editor, in its tab's right-click menu).",
+  fix: "To edit it, use another editor.",
 };
 
 /**
@@ -199,22 +202,94 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
   }, [peekHere, peekDom, loaded, skey]);
 
-  const menuEntries = (pos: CodePos): MenuEntry[] => [
-    { type: "item", value: "decl", label: "Go to declaration", icon: <IconRelations size={14} />, hint: `F12 · ${MOD}B`, disabled: !pos.name, onSelect: () => void goToDeclaration(pos, pos.name!) },
-    { type: "item", value: "peek", label: "Peek declaration", hint: `${ALT}F12`, disabled: !pos.name, onSelect: () => void peekDeclaration(pos, pos.name!) },
-    { type: "item", value: "impl", label: "Go to implementation", hint: `${MOD}${ALT}B · ${MOD}F12`, disabled: !pos.name, onSelect: () => void goToImplementation(pos, pos.name!) },
-    { type: "item", value: "type", label: "Go to type definition", icon: <IconType size={14} />, hint: `${MOD}⇧B`, disabled: !pos.name, onSelect: () => void goToTypeDefinition(pos, pos.name!) },
-    { type: "item", value: "uses", label: "Find usages", icon: <IconSearch size={14} />, hint: `⇧F12 · ${ALT}F7`, disabled: !pos.name, onSelect: () => void findUsages(pos, pos.name!) },
-    ...callTreeEntry(pos),
-    { type: "separator" },
-    { type: "item", value: "rename", label: "Rename…", hint: "F2 · ⇧F6", disabled: !pos.name || !editable, onSelect: () => startRename(pos, pos.name!) },
-    { type: "separator" },
-    { type: "item", value: "search", label: pos.name ? `Find "${pos.name}" in files` : "Find in files…", icon: <IconSearch size={14} />, hint: `${MOD}⇧F`, onSelect: () => openSearch(pos.name ?? "") },
-    { type: "item", value: "symbol", label: "Go to symbol in file…", hint: `${MOD}⇧O`, onSelect: () => openPalette("symbols") },
-    { type: "item", value: "line", label: "Go to line…", hint: "⌃G", onSelect: () => openPalette("line") },
-    { type: "separator" },
-    { type: "item", value: "copy", label: "Copy path with line", icon: <IconCopy size={14} />, onSelect: () => void navigator.clipboard?.writeText(`${file}:${pos.line}`) },
-  ];
+  // the menu replaces the browser's, so the clipboard is ours to offer (VS Code's and IntelliJ's editor menus end with it)
+  const writable = editable && !loaded?.truncated;
+  const clip = {
+    selected: () => {
+      const v = viewRef.current;
+      const r = v?.state.selection.main;
+      return v && r && !r.empty ? v.state.sliceDoc(r.from, r.to) : "";
+    },
+    copy: () => void navigator.clipboard?.writeText(clip.selected()),
+    cut: () => {
+      const v = viewRef.current;
+      const text = clip.selected();
+      if (!v || !text) return;
+      void navigator.clipboard?.writeText(text).then(() => v.dispatch(v.state.replaceSelection(""), { userEvent: "delete.cut", scrollIntoView: true }));
+    },
+    paste: () => {
+      const v = viewRef.current;
+      void navigator.clipboard
+        ?.readText()
+        .then((text) => v && text && v.dispatch(v.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true }))
+        .catch(() => useExplorer.getState().notify(`Pasting needs clipboard access: ${keyHint("paste")} works without it`));
+    },
+    selectAll: () => {
+      const v = viewRef.current;
+      if (!v) return;
+      v.focus();
+      selectAll(v);
+    },
+  };
+
+  const menuEntries = (pos: CodePos): MenuEntry[] => {
+    const el = elementAt(pos.file, pos.line);
+    const hasSelection = !!clip.selected();
+    const sel = viewRef.current?.state.selection.main;
+    const doc = viewRef.current?.state.doc;
+    const lines = sel && doc && !sel.empty ? ([doc.lineAt(sel.from).number, doc.lineAt(sel.to).number] as const) : el?.loc && el.endLine ? ([el.loc.line, el.endLine] as const) : ([pos.line, pos.line] as const);
+    const abs = `${snapshot.rootDir.replace(/\/$/, "")}/${file}`;
+    const copy: MenuEntry = {
+      type: "submenu",
+      value: "copy",
+      label: "Copy",
+      icon: <IconCopy size={14} />,
+      entries: [
+        ...(pos.name ? [{ type: "item" as const, value: "copy:name", label: "Name", hint: pos.name, onSelect: () => copyText(pos.name!, "name") }] : []),
+        { type: "item", value: "copy:rel", label: "Relative path", onSelect: () => copyText(file, "relative path") },
+        { type: "item", value: "copy:abs", label: "Absolute path", onSelect: () => copyText(abs, "path") },
+        { type: "item", value: "copy:line", label: "Path:line", hint: `:${pos.line}`, onSelect: () => copyText(`${file}:${pos.line}`, "path and line") },
+        ...((imp) => (imp ? [{ type: "item" as const, value: "copy:import", label: "Import statement", hint: el!.name, onSelect: () => copyText(imp, "import") }] : []))(el ? importStatement(el) : undefined),
+      ],
+    };
+    const target = el?.id ?? fileNodeId(snapshot, file);
+    const showIn = target ? showInSubmenu(target) : undefined;
+    return groups(
+      [
+        { type: "item", value: "decl", label: "Go to declaration", icon: <IconRelations size={14} />, hint: keyHint("declaration"), disabled: !pos.name, onSelect: () => void goToDeclaration(pos, pos.name!) },
+        { type: "item", value: "peek", label: "Peek declaration", hint: keyHint("peek"), disabled: !pos.name, onSelect: () => void peekDeclaration(pos, pos.name!) },
+        { type: "item", value: "impl", label: "Go to implementation", hint: keyHint("implementation"), disabled: !pos.name, onSelect: () => void goToImplementation(pos, pos.name!) },
+        { type: "item", value: "type", label: "Go to type definition", icon: <IconType size={14} />, hint: keyHint("typeDefinition"), disabled: !pos.name, onSelect: () => void goToTypeDefinition(pos, pos.name!) },
+        { type: "item", value: "uses", label: "Find usages", icon: <IconSearch size={14} />, hint: keyHint("usages"), disabled: !pos.name, onSelect: () => void findUsages(pos, pos.name!) },
+        { type: "item", value: "calls", label: "Show call hierarchy", icon: <IconCallHierarchy size={14} />, hint: keyHint("callHierarchy"), disabled: !el || el.kind === "type", onSelect: () => void showCallHierarchy(pos.file, pos.line) },
+      ],
+      [
+        { type: "item", value: "rename", label: "Rename…", hint: keyHint("rename"), disabled: !pos.name || !editable, onSelect: () => startRename(pos, pos.name!) },
+        { type: "item", value: "format", label: "Format document", icon: <IconFormat size={14} />, hint: keyHint("format"), disabled: !writable, onSelect: () => void reformatCurrent() },
+      ],
+      [
+        { type: "item", value: "search", label: pos.name ? `Find "${pos.name}" in files` : "Find in files…", icon: <IconSearch size={14} />, hint: keyHint("findInFiles"), onSelect: () => openSearch(pos.name ?? "") },
+        { type: "item", value: "symbol", label: "Go to symbol in file…", hint: keyHint("symbolInFile"), onSelect: () => openPalette("symbols") },
+        { type: "item", value: "line", label: "Go to line…", hint: keyHint("line"), onSelect: () => openPalette("line") },
+      ],
+      [
+        { type: "item", value: "cut", label: "Cut", icon: <IconCut size={14} />, hint: keyHint("cut"), disabled: !hasSelection || !writable, onSelect: clip.cut },
+        { type: "item", value: "clip-copy", label: "Copy", icon: <IconCopy size={14} />, hint: keyHint("copy"), disabled: !hasSelection, onSelect: clip.copy },
+        { type: "item", value: "paste", label: "Paste", icon: <IconPaste size={14} />, hint: keyHint("paste"), disabled: !writable, onSelect: clip.paste },
+        { type: "item", value: "select-all", label: "Select all", hint: keyHint("selectAll"), onSelect: clip.selectAll },
+      ],
+      [copy, ...(showIn ? [showIn] : [])],
+      [
+        {
+          type: "item",
+          value: "ask",
+          label: hasSelection ? "Ask Claude about selection" : el ? `Ask Claude about ${el.name}` : "Ask Claude about this line",
+          icon: <IconAgent size={14} />,
+          onSelect: () => (!hasSelection && el ? useAgent.getState().attach([el.id]) : useAgent.getState().attachLines(file, lines[0], lines[1])),
+        },
+      ],
+    );
+  };
 
   const note = !session.files.has(skey) && !session.files.has(stateKey(side === "left" ? "right" : "left", key))
     ? !loaded
@@ -240,25 +315,6 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
   );
 }
 
-/** "Show in call tree" for the element declared around the line (the call hierarchy is the Call tree view's). */
-function callTreeEntry(pos: CodePos): MenuEntry[] {
-  const el = elementAt(pos.file, pos.line);
-  if (!el || el.kind === "type") return [];
-  return [
-    {
-      type: "item",
-      value: "calls",
-      label: `Show ${el.name} in the call tree`,
-      icon: <IconInvokes size={14} />,
-      onSelect: () => {
-        const st = useExplorer.getState();
-        st.select(undefined);
-        st.inspect(el.id);
-        st.setViewMode("calls");
-      },
-    },
-  ];
-}
 
 /** While comparing: each head line's change against the base (the file's version compared against). */
 function useDiffMarks(snapshot: Snapshot, file: string, text: string | undefined): Map<number, DiffMark> | undefined {

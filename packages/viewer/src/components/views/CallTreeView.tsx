@@ -1,7 +1,7 @@
 import { ActionIconButton, ContextMenu, type MenuEntry } from "@rae/design-system";
-import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconSelect } from "@rae/design-system/icons";
+import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconFocus, IconSelect } from "@rae/design-system/icons";
 import type { GraphNode, Snapshot } from "@rae/schema";
-import { type MouseEvent, useEffect, useMemo, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import { type CallRow, callersOf, callTree, signatureOf } from "../../graph/callTree.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
@@ -14,6 +14,7 @@ import { StartTabs } from "./StartTabs.tsx";
 import { showDetails } from "./showDetails.ts";
 import { TypeText } from "../TypeText.tsx";
 import { pinEntry, viewMenuEntries } from "./viewMenu.tsx";
+import { ElementMenuTitle } from "../menus/ElementMenuTitle.tsx";
 import "./views.css";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
 
@@ -53,7 +54,7 @@ export function CallTreeView() {
     setLinked(t.id);
     showDetails(t.id);
   };
-  const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[] }>();
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[]; title?: ReactNode }>();
   // the tabs, shared with the Render tree: a tab's call tree starts at it (a route: its page), and
   // whatever its render tree draws is looked at inside it
   const allPins = useExplorer((s) => s.treePins);
@@ -243,7 +244,8 @@ export function CallTreeView() {
   };
   const rowMenu = (e: MouseEvent, id: string) => {
     e.preventDefault();
-    setMenu({ at: { x: e.clientX, y: e.clientY }, entries: viewMenuEntries(id, [{ type: "item", value: "start", label: "Start the call tree here", onSelect: () => setRoot(id) }, ...((p) => (p ? [p] : []))(pinEntry(id))]) });
+    const pin = pinEntry(id);
+    setMenu({ at: { x: e.clientX, y: e.clientY }, entries: viewMenuEntries(id, [{ type: "item", value: "start", label: "Focus call tree here", icon: <IconFocus size={14} />, onSelect: () => setRoot(id) }, ...(pin ? [pin] : [])]), title: <ElementMenuTitle id={id} /> });
   };
   // where a call is: `:111`, a click opens that code at that line (in the caller's file)
   const siteLink = (from: string | undefined, line: number | undefined) => {
@@ -439,7 +441,7 @@ export function CallTreeView() {
           {tree?.truncated ? " · cut at 3000 rows" : ""}
         </StatusText>
       </StatusSlot>
-      <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu?.entries ?? []} />
+      <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu?.entries ?? []} title={menu?.title} />
     </div>
   );
 }

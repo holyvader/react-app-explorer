@@ -185,7 +185,7 @@ interface ExplorerState {
   /** Right-click on the canvas: the picker opens there (client coordinates); else above the canvas's foot. */
   searchAt?: { x: number; y: number };
   /** Open context menu: a node's actions, or what a file contains (its "+" button). */
-  menu: { id: string; x: number; y: number; mode: "node" } | null;
+  menu: { id: string; x: number; y: number; mode: "node" | "pane" | "edge" } | null;
   pending?: PendingExpansion;
   focusId?: string;
   fitIds?: string[];

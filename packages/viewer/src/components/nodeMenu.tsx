@@ -2,13 +2,20 @@ import type { Edge, EdgeKind, Snapshot } from "@rae/schema";
 import type { MenuEntry } from "@rae/design-system";
 import type { ReactNode } from "react";
 import {
-  IconAgent,
   IconArrowDown,
+  IconClear,
+  IconCode,
+  IconFilter,
+  IconFit,
+  IconHide,
+  IconMinimap,
+  IconRedo,
+  IconSelect,
+  IconUndo,
   IconArrowUp,
   IconChevronsDown,
   IconChevronsUp,
   IconRenderedBy,
-  IconCopy,
   IconFocus,
   IconFolder,
   IconFile,
@@ -21,18 +28,20 @@ import {
   IconRemove,
   IconLayout,
   IconRelations,
-  IconSelect,
   IconUnwrap,
 } from "@rae/design-system/icons";
 import { FOLDER_PREFIX, isFolder, routeChain, routeOf } from "../graph/drawn.ts";
 import { folderContents, folderExpansion, folderPath, foldersAbove, parentFolders } from "../graph/folder.ts";
 import { isFiltered } from "../graph/packages.ts";
-import { downKinds, hasUndrawn, INVOKES, reachable, type EdgeKinds } from "../graph/relations.ts";
+import { downKinds, EDGE_GROUP_OF, EDGE_GROUPS, hasUndrawn, INVOKES, reachable, type EdgeKinds } from "../graph/relations.ts";
+import { hasCode } from "../lib/nodeDiff.ts";
+import { routesEntry } from "./treeMenu.tsx";
 import { fileOf } from "../lib/diff.ts";
 import { nodeIcon } from "../lib/kinds.tsx";
 import { displayName } from "../lib/displayName.ts";
 import { relationFilterOf, useExplorer } from "../store.ts";
-import { useAgent } from "../lib/agent.ts";
+import { keyHint } from "../lib/keymap.ts";
+import { askClaude, copySubmenu, elementMenu, groups } from "./menus/elementMenu.tsx";
 
 /** Each relation, read both ways: what the node points at, and what points at it. */
 const RELATIONS: { kinds: EdgeKind[]; out: string; in: string }[] = [
@@ -51,11 +60,7 @@ const RELATIONS: { kinds: EdgeKind[]; out: string; in: string }[] = [
   { kinds: ["routeChild"], out: "Nested routes", in: "Parent route" },
 ];
 
-/** "Ask Claude about this": the element (or the whole selection it's part of) attached to the next message. */
-export function askClaude(id: string, selection: string[]): MenuEntry {
-  const ids = selection.length > 1 && selection.includes(id) ? selection : [id];
-  return { type: "item", value: "ask-claude", label: ids.length > 1 ? `Ask Claude about ${ids.length} selected` : "Ask Claude about this", icon: <IconAgent size={I} />, onSelect: () => useAgent.getState().attach(ids) };
-}
+export { askClaude };
 
 /** Items listed per submenu before "Show all" is the way to get the rest. */
 const MAX_ITEMS = 60;
@@ -100,176 +105,182 @@ function relationMenu(label: string, edges: Edge[], side: "from" | "to", anchor:
   };
 }
 
-/** Everything that can be done to a node, for its right-click menu. */
+/** The diagram's right-click menu for an element, a folder, or the selection it's part of. */
 export function nodeMenuEntries(id: string): MenuEntry[] {
   const st = useExplorer.getState();
-  const { snapshot: s, index } = st;
-  if (!s || !index) return [];
-  const { expand, hideNode, hideNodes, arrange, addNodes } = st;
-  const node = s.nodes[id];
+  if (!st.snapshot || !st.index) return [];
+  if (st.selection.length > 1 && st.selection.includes(id)) return multiMenuEntries(st.selection);
   const holds = st.graph.elements.some((e) => e.parent === id);
-  const entries: MenuEntry[] = [];
+  const remove: MenuEntry = { type: "item", value: "hide", label: holds ? "Remove with contents" : "Remove from diagram", icon: <IconRemove size={I} />, hint: keyHint("remove"), onSelect: () => st.hideNode(id) };
+  const unwrap: MenuEntry[] = holds && (isFolder(id) || st.snapshot.nodes[id]?.kind === "module") ? [{ type: "item", value: "hide-only", label: "Unwrap (keep contents)", icon: <IconUnwrap size={I} />, onSelect: () => st.hideNode(id, { keepContents: true }) }] : [];
+  // a file's rows have their fixed order: nothing to tidy
+  const tidy: MenuEntry[] = holds && st.snapshot.nodes[id]?.kind !== "module" ? [{ type: "item", value: "tidy", label: "Tidy up inside", icon: <IconLayout size={I} />, onSelect: () => void st.arrange(id) }] : [];
+  if (isFolder(id)) return elementMenu(id, { own: folderOwn(id, true), arrange: [...tidy, ...unwrap], destructive: [remove], selection: st.selection });
+  return elementMenu(id, { own: diagramOwn(id, true), relations: relationsGroup(id), arrange: [...tidy, ...unwrap], destructive: [remove], selection: st.selection });
+}
 
-  if (isFolder(id)) {
-    const path = folderPath(id);
-    const drawnNow = new Set(st.graph.elements.map((e) => e.id));
-    return [
-      { type: "item", value: "select", label: "Select", icon: <IconSelect size={I} />, onSelect: () => st.selectMany([id]) },
-      { type: "item", value: "center", label: "Center on canvas", icon: <IconFocus size={I} />, onSelect: () => addNodes([], { focus: id }) },
-      askClaude(id, st.selection),
-      { type: "separator" },
-      {
-        type: "item",
-        value: "parent",
-        label: "Show the parent folder",
-        icon: <IconFolderUp size={I} />,
-        disabled: !parentFolders(id, false).some((x) => !drawnNow.has(x)),
-        onSelect: () => st.showParentFolders(id, false),
-      },
-      {
-        type: "item",
-        value: "parents",
-        label: "Show all parent folders up to the root",
-        icon: <IconFolderTree size={I} />,
-        disabled: parentFolders(id, true).filter((x) => !drawnNow.has(x)).length < 2,
-        onSelect: () => st.showParentFolders(id, true),
-      },
-      countedItem("files", "Show the files inside", <IconArrowDown size={I} />, folderExpansion(s, path, false), drawnNow, () => st.expandFolder(id, false)),
-      countedItem("all", "Show everything inside", <IconChevronsDown size={I} />, folderExpansion(s, path, true), drawnNow, () => st.expandFolder(id, true)),
-      ...subfolderMenu(id, path, drawnNow),
-      { type: "separator" },
-      { type: "item", value: "tidy", label: "Tidy up inside", icon: <IconLayout size={I} />, onSelect: () => void arrange(id) },
-      ...(holds
-        ? [{ type: "item", value: "hide-only", label: "Remove only this folder, keep what it holds", icon: <IconUnwrap size={I} />, onSelect: () => hideNode(id, { keepContents: true }) } satisfies MenuEntry]
-        : []),
-      { type: "item", value: "hide", label: holds ? "Remove with everything inside" : "Remove from the diagram", icon: <IconRemove size={I} />, hint: "⌫", onSelect: () => hideNode(id) },
-    ];
-  }
-  if (!node) return [];
+/**
+ * Right-click inside a selection of several (VS Code's Explorer, JetBrains' Project view): what
+ * applies to all of them at once.
+ */
+export function multiMenuEntries(ids: string[]): MenuEntry[] {
+  const st = useExplorer.getState();
+  const s = st.snapshot;
+  if (!s) return [];
+  const real = ids.filter((x) => s.nodes[x]);
+  const each = (f: (x: string) => void) => () => real.forEach(f);
+  return groups(
+    [{ type: "item", value: "center", label: "Fit selection", icon: <IconFocus size={I} />, onSelect: () => st.addNodes([], { fit: true, fitTo: ids }) }],
+    real.length
+      ? [
+          { type: "item", value: "parents", label: "Show parents of each", icon: <IconArrowUp size={I} />, onSelect: each((x) => st.expand(x, "parents", false)) },
+          { type: "item", value: "children", label: "Show children of each", icon: <IconArrowDown size={I} />, onSelect: each((x) => st.expand(x, "children", false, downKinds(s.nodes[x]?.kind))) },
+        ]
+      : [],
+    [copySubmenu(ids)].filter((x): x is MenuEntry => !!x),
+    [askClaude(ids[0]!, ids)],
+    [{ type: "item", value: "hide-selected", label: `Remove ${ids.length} from diagram`, icon: <IconRemove size={I} />, hint: keyHint("remove"), onSelect: () => st.hideNodes(ids) }],
+  );
+}
 
-  const multi = st.selection.length > 1 && st.selection.includes(id);
-  entries.push({ type: "item", value: "select", label: "Select", icon: <IconSelect size={I} />, onSelect: () => st.selectMany([id]) });
-  if (node.absPath) {
-    entries.push({
-      type: "item",
-      value: "copy",
-      label: "Copy path",
-      icon: <IconCopy size={I} />,
-      onSelect: () => void navigator.clipboard.writeText(`${node.absPath}:${node.loc?.line ?? 1}`),
-    });
-  }
-  entries.push({ type: "item", value: "center", label: "Center on canvas", icon: <IconFocus size={I} />, onSelect: () => addNodes([id], { focus: id }) });
-  if (node.kind !== "external") entries.push(askClaude(id, st.selection));
-
-  // Expand actions that would add nothing (no parents/children, or all drawn) are disabled.
+/** A folder's own actions: centre it, its parents, what it holds. */
+export function folderOwn(id: string, onDiagram: boolean): MenuEntry[] {
+  const st = useExplorer.getState();
+  const s = st.snapshot;
+  if (!s) return [];
+  const path = folderPath(id);
   const drawnNow = new Set(st.graph.elements.map((e) => e.id));
+  return [
+    ...(onDiagram ? [{ type: "item", value: "center", label: "Center", icon: <IconFocus size={I} />, onSelect: () => st.addNodes([], { focus: id }) } satisfies MenuEntry] : []),
+    {
+      type: "item",
+      value: "parent",
+      label: "Show parent folder",
+      icon: <IconFolderUp size={I} />,
+      disabled: !parentFolders(id, false).some((x) => !drawnNow.has(x)),
+      onSelect: () => st.showParentFolders(id, false),
+    },
+    {
+      type: "item",
+      value: "parents",
+      label: "Show parent folders up to the root",
+      icon: <IconFolderTree size={I} />,
+      disabled: parentFolders(id, true).filter((x) => !drawnNow.has(x)).length < 2,
+      onSelect: () => st.showParentFolders(id, true),
+    },
+    countedItem("files", "Show files inside", <IconArrowDown size={I} />, folderExpansion(s, path, false), drawnNow, () => st.expandFolder(id, false)),
+    countedItem("all", "Show everything inside", <IconChevronsDown size={I} />, folderExpansion(s, path, true), drawnNow, () => st.expandFolder(id, true)),
+    ...subfolderMenu(id, path, drawnNow),
+  ];
+}
+
+/**
+ * The diagram's own actions for an element: centre it (when it's there), its route chain, parents and
+ * children (one level, or all the way), its file and folders, what it invokes.
+ */
+export function diagramOwn(id: string, onDiagram: boolean): MenuEntry[] {
+  const st = useExplorer.getState();
+  const { snapshot: s, index } = st;
+  const node = s?.nodes[id];
+  if (!s || !index || !node) return [];
+  const { expand, addNodes } = st;
+  const entries: MenuEntry[] = [];
+  const drawnNow = new Set(st.graph.elements.map((e) => e.id));
+  if (onDiagram) entries.push({ type: "item", value: "center", label: "Center", icon: <IconFocus size={I} />, onSelect: () => addNodes([id], { focus: id }) });
   const rf = relationFilterOf(st);
   const can = (dir: "parents" | "children", deep: boolean, only?: EdgeKinds) => hasUndrawn(s, index, id, dir, deep, rf, drawnNow, only);
-  const isComponent = node?.kind === "component";
-  const down = downKinds(node?.kind);
-  entries.push({ type: "separator" });
-  {
-    const route = routeOf(s, id);
-    if (route) {
-      const drawnIds = new Set(st.graph.elements.map((e) => e.id));
-      entries.push({
-        type: "item",
-        value: "routeChain",
-        label: "Show route chain",
-        icon: <IconRouteChain size={I} />,
-        hint: s.nodes[route]!.route!.url,
-        disabled: !routeChain(s, route).some((x) => !drawnIds.has(x)),
-        onSelect: () => st.showRouteChain(id),
-      });
-    }
-  }
-  entries.push({ type: "item", value: "parents", label: node?.kind === "component" ? "Rendered by" : "Show parents", icon: node?.kind === "component" ? <IconRenderedBy size={I} /> : <IconArrowUp size={I} />, disabled: !can("parents", false), onSelect: () => expand(id, "parents", false) });
+  const isComponent = node.kind === "component";
+  const down = downKinds(node.kind);
+  const route = routeOf(s, id);
+  if (route)
+    entries.push({
+      type: "item",
+      value: "routeChain",
+      label: "Show route chain",
+      icon: <IconRouteChain size={I} />,
+      hint: s.nodes[route]!.route!.url,
+      disabled: !routeChain(s, route).some((x) => !drawnNow.has(x)),
+      onSelect: () => st.showRouteChain(id),
+    });
+  entries.push({ type: "item", value: "parents", label: isComponent ? "Rendered by" : "Show parents", icon: isComponent ? <IconRenderedBy size={I} /> : <IconArrowUp size={I} />, disabled: !can("parents", false), onSelect: () => expand(id, "parents", false) });
   entries.push(
-    countedItem("parents-all", isComponent ? "Rendered by, up to the route" : "Show all parents up to the root", <IconChevronsUp size={I} />, reachable(s, index, id, "parents", true, rf), drawnNow, () =>
-      expand(id, "parents", true),
-    ),
+    countedItem("parents-all", isComponent ? "Rendered by, up to the route" : "Show parents up to the root", <IconChevronsUp size={I} />, reachable(s, index, id, "parents", true, rf), drawnNow, () => expand(id, "parents", true)),
   );
-  entries.push({
-    type: "item",
-    value: "children",
-    label: isComponent ? "Renders" : "Show children",
-    icon: isComponent ? <IconRenders size={I} /> : <IconArrowDown size={I} />,
-    disabled: !can("children", false, down),
-    onSelect: () => expand(id, "children", false, down),
-  });
+  entries.push({ type: "item", value: "children", label: isComponent ? "Renders" : "Show children", icon: isComponent ? <IconRenders size={I} /> : <IconArrowDown size={I} />, disabled: !can("children", false, down), onSelect: () => expand(id, "children", false, down) });
   entries.push(
     countedItem(
       "children-all",
-      isComponent ? "Show the render tree" : "Show all children down to the leaves",
+      isComponent ? "Show render tree" : "Show children down to the leaves",
       isComponent ? <IconRenderTree size={I} /> : <IconChevronsDown size={I} />,
       reachable(s, index, id, "children", true, rf, down),
       drawnNow,
       () => expand(id, "children", true, down),
     ),
   );
-  {
-    const file = fileOf(s, id);
-    if (file)
-      entries.push({ type: "item", value: "file", label: "Show its file", icon: <IconFile size={I} />, hint: s.nodes[file]!.name, disabled: drawnNow.has(file), onSelect: () => addNodes([file, id], { anchor: id, select: id, focus: file }) });
-  }
-  if (node.kind === "module") {
-    const drawnIds = new Set(st.graph.elements.map((e) => e.id));
-    const own = foldersAbove(s, id, false)[0];
-    const above = foldersAbove(s, id, true).filter((x) => !drawnIds.has(x));
-    if (own) {
-      entries.push({ type: "item", value: "folder", label: "Show its folder", icon: <IconFolderUp size={I} />, hint: folderPath(own), disabled: drawnIds.has(own), onSelect: () => st.showParentFolders(id, false) });
-      entries.push({ type: "item", value: "folders-all", label: "Show all its folders up to the root", icon: <IconFolderTree size={I} />, disabled: above.length < 2, onSelect: () => st.showParentFolders(id, true) });
-    }
-  }
   if (isComponent && (index.out.get(id) ?? []).some((e) => INVOKES.includes(e.kind)))
     entries.push({ type: "item", value: "invokes", label: "Invokes", icon: <IconInvokes size={I} />, disabled: !can("children", false, INVOKES), onSelect: () => expand(id, "children", false, INVOKES) });
+  const file = fileOf(s, id);
+  if (file)
+    entries.push(
+      drawnNow.has(file)
+        ? { type: "item", value: "file", label: "Go to its file", icon: <IconFile size={I} />, hint: s.nodes[file]!.name, onSelect: () => addNodes([], { focus: file }) }
+        : { type: "item", value: "file", label: "Show its file", icon: <IconFile size={I} />, hint: s.nodes[file]!.name, onSelect: () => addNodes([file, id], { anchor: id, select: id, focus: file }) },
+    );
+  if (node.kind === "module") {
+    const own = foldersAbove(s, id, false)[0];
+    const above = foldersAbove(s, id, true).filter((x) => !drawnNow.has(x));
+    if (own) {
+      entries.push(
+        drawnNow.has(own)
+          ? { type: "item", value: "folder", label: "Go to its folder", icon: <IconFolderUp size={I} />, hint: folderPath(own), onSelect: () => addNodes([], { focus: own }) }
+          : { type: "item", value: "folder", label: "Show its folder", icon: <IconFolderUp size={I} />, hint: folderPath(own), onSelect: () => st.showParentFolders(id, false) },
+      );
+      entries.push({ type: "item", value: "folders-all", label: "Show its folders up to the root", icon: <IconFolderTree size={I} />, disabled: above.length < 2, onSelect: () => st.showParentFolders(id, true) });
+    }
+  }
+  return entries;
+}
 
-  // Relations, both ways, with "show all" or one by one. Libraries hidden by the filter stay hidden.
+/**
+ * Uses ▸ / Used by ▸: each relation, read both ways, a submenu per kind (show all, or one by one).
+ * Libraries hidden by the filter stay hidden.
+ */
+export function relationsGroup(id: string): MenuEntry[] {
+  const st = useExplorer.getState();
+  const { snapshot: s, index } = st;
+  const node = s?.nodes[id];
+  if (!s || !index || !node) return [];
   const { libraries } = relationFilterOf(st);
   const onCanvas = new Set(st.graph.elements.map((e) => e.id));
   const keep = (other: string) => !isFiltered(s.nodes[other], libraries);
-  const relations: MenuEntry[] = [];
+  const uses: MenuEntry[] = [];
+  const usedBy: MenuEntry[] = [];
+  // Declarations don't import themselves: their file does. Show the file's imports, and who imports
+  // this declaration specifically (importers naming its export, or the whole module via `* as`).
+  if (node.kind !== "module" && node.kind !== "external" && node.moduleId) {
+    const names = node.exportNames ?? [];
+    const namesIt = (e: { specifiers?: string[] }) => (e.specifiers ?? []).some((sp) => sp.startsWith("* as ") || names.some((n) => sp === n || sp.startsWith(`${n} as `)));
+    const fileImports = (index.out.get(node.moduleId) ?? []).filter((e) => e.kind === "imports" && keep(e.to));
+    const importedBy = names.length ? (index.in.get(node.moduleId) ?? []).filter((e) => e.kind === "imports" && keep(e.from) && namesIt(e)) : [];
+    const a = relationMenu("Imports (its file)", fileImports, "to", id, s, onCanvas);
+    const b = relationMenu("Imported by", importedBy, "from", id, s, onCanvas);
+    if (a) uses.push(a);
+    if (b) usedBy.push(b);
+  }
   for (const r of RELATIONS) {
     const out = (index.out.get(id) ?? []).filter((e) => r.kinds.includes(e.kind) && keep(e.to));
     const inc = (index.in.get(id) ?? []).filter((e) => r.kinds.includes(e.kind) && keep(e.from));
     const a = relationMenu(r.out, out, "to", id, s, onCanvas);
     const b = relationMenu(r.in, inc, "from", id, s, onCanvas);
-    if (a) relations.push(a);
-    if (b) relations.push(b);
+    if (a) uses.push(a);
+    if (b) usedBy.push(b);
   }
-  // Declarations don't import themselves: their file does. Show the file's imports, and who imports
-  // this declaration specifically (importers naming its export, or the whole module via `* as`).
-  if (node.kind !== "module" && node.kind !== "external" && node.moduleId) {
-    const names = node.exportNames ?? [];
-    const namesIt = (e: { specifiers?: string[] }) =>
-      (e.specifiers ?? []).some((sp) => sp.startsWith("* as ") || names.some((n) => sp === n || sp.startsWith(`${n} as `)));
-    const fileImports = (index.out.get(node.moduleId) ?? []).filter((e) => e.kind === "imports" && keep(e.to));
-    const importedBy = names.length ? (index.in.get(node.moduleId) ?? []).filter((e) => e.kind === "imports" && keep(e.from) && namesIt(e)) : [];
-    const a = relationMenu("Imports (its file)", fileImports, "to", id, s, onCanvas);
-    const b = relationMenu("Imported by", importedBy, "from", id, s, onCanvas);
-    relations.unshift(...[a, b].filter((x): x is MenuEntry => !!x));
-  }
-  if (relations.length) {
-    entries.push({ type: "separator" });
-    entries.push({ type: "label", label: "Relations" });
-    entries.push(...relations);
-  }
-
-  entries.push({ type: "separator" });
-  if (holds) {
-    // a file's rows have their fixed order: nothing to tidy
-    if (node.kind !== "module") entries.push({ type: "item", value: "tidy", label: "Tidy up inside", icon: <IconLayout size={I} />, onSelect: () => void arrange(id) });
-    if (node.kind === "module") {
-      entries.push({ type: "item", value: "hide-only", label: "Remove only this file, keep what it holds", icon: <IconUnwrap size={I} />, onSelect: () => hideNode(id, { keepContents: true }) });
-    }
-  }
-  if (multi) {
-    entries.push({ type: "item", value: "hide-selected", label: `Remove ${st.selection.length} selected`, icon: <IconRemove size={I} />, hint: "⌫", onSelect: () => hideNodes(st.selection) });
-  }
-  entries.push({ type: "item", value: "hide", label: holds ? "Remove with everything inside" : "Remove from the diagram", icon: <IconRemove size={I} />, hint: multi ? undefined : "⌫", onSelect: () => hideNode(id) });
-  return entries;
+  const total = (list: MenuEntry[]) => list.reduce((n, e) => n + (e.type === "submenu" ? Number(e.hint) || 0 : 0), 0);
+  const out: MenuEntry[] = [];
+  if (uses.length) out.push({ type: "submenu", value: "uses", label: "Uses", icon: <IconRelations size={I} />, hint: `${total(uses)}`, entries: uses });
+  if (usedBy.length) out.push({ type: "submenu", value: "used-by", label: "Used by", icon: <IconRelations size={I} />, hint: `${total(usedBy)}`, entries: usedBy });
+  return out;
 }
-
 
 /** A folder's "Subfolders" submenu: add all of them, or any one (as folders on the diagram). */
 function subfolderMenu(id: string, path: string, drawn: ReadonlySet<string>): MenuEntry[] {
@@ -317,4 +328,55 @@ function countedItem(value: string, label: string, icon: ReactNode, ids: string[
   const fresh = ids.filter((x) => !drawn.has(x)).length;
   const asks = fresh > useExplorer.getState().confirmAbove;
   return { type: "item", value, label, icon, hint: fresh ? `${asks ? "⚠ " : ""}${fresh}` : undefined, disabled: !fresh, onSelect };
+}
+
+/**
+ * A right-click on the empty diagram (every IDE gives the container a menu): fit, re-layout, select
+ * all, the routes, undo / redo, the minimap, and clearing it last.
+ */
+export function paneMenuEntries(opts: { fit: () => void; minimap: boolean; setMinimap: (on: boolean) => void }): MenuEntry[] {
+  const st = useExplorer.getState();
+  const has = st.graph.elements.length > 0;
+  const routes = routesEntry(false);
+  return groups(
+    [
+      { type: "item", value: "fit", label: "Fit everything", icon: <IconFit size={I} />, disabled: !has, onSelect: opts.fit },
+      { type: "item", value: "relayout", label: "Re-layout everything", icon: <IconLayout size={I} />, disabled: !has, onSelect: () => st.relayout() },
+      { type: "item", value: "select-all", label: "Select all", icon: <IconSelect size={I} />, hint: keyHint("selectAll"), disabled: !has, onSelect: () => st.selectMany(st.graph.elements.map((e) => e.id)) },
+    ],
+    routes ? [routes] : [],
+    [
+      { type: "item", value: "undo", label: "Undo", icon: <IconUndo size={I} />, hint: keyHint("undo"), disabled: !st.past.length, onSelect: () => st.undo() },
+      { type: "item", value: "redo", label: "Redo", icon: <IconRedo size={I} />, hint: keyHint("redo"), disabled: !st.future.length, onSelect: () => st.redo() },
+    ],
+    [{ type: "item", value: "minimap", label: opts.minimap ? "Hide minimap" : "Show minimap", icon: <IconMinimap size={I} />, onSelect: () => opts.setMinimap(!opts.minimap) }],
+    [{ type: "item", value: "clear", label: "Clear diagram", icon: <IconClear size={I} />, disabled: !has, onSelect: () => st.clear() }],
+  );
+}
+
+/**
+ * A relation's line: where it happens in the code, its two ends, and its kind shown alone or hidden
+ * (the Relations filter, as the status bar's).
+ */
+export function edgeMenuEntries(e: Edge): MenuEntry[] {
+  const st = useExplorer.getState();
+  const s = st.snapshot;
+  if (!s) return [];
+  const from = s.nodes[e.from];
+  const to = s.nodes[e.to];
+  const group = EDGE_GROUP_OF[e.kind];
+  const label = EDGE_GROUPS.find((g) => g.group === group)?.label ?? group;
+  const others = EDGE_GROUPS.filter((g) => g.group !== group && st.enabled[g.group]);
+  return groups(
+    [
+      ...(e.line && from && hasCode(from) ? [{ type: "item", value: "line", label: "Show where it happens", icon: <IconCode size={I} />, hint: `:${e.line}`, onSelect: () => setTimeout(() => st.showCode(e.from, e.line), 0) } satisfies MenuEntry] : []),
+      { type: "item", value: "from", label: `Go to ${from ? displayName(from) : "source"}`, icon: <IconArrowUp size={I} />, onSelect: () => st.addNodes([], { focus: e.from }) },
+      { type: "item", value: "to", label: `Go to ${to ? displayName(to) : "target"}`, icon: <IconArrowDown size={I} />, onSelect: () => st.addNodes([], { focus: e.to }) },
+      { type: "item", value: "ends", label: "Select both ends", icon: <IconSelect size={I} />, onSelect: () => st.selectMany([e.from, e.to]) },
+    ],
+    [
+      { type: "item", value: "only", label: `Show only ${label}`, icon: <IconFilter size={I} />, disabled: !others.length, onSelect: () => others.forEach((g) => st.toggleGroup(g.group)) },
+      { type: "item", value: "hide-kind", label: `Hide ${label}`, icon: <IconHide size={I} />, onSelect: () => st.toggleGroup(group) },
+    ],
+  );
 }

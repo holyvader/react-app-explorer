@@ -1,70 +1,53 @@
 import type { MenuEntry } from "@rae/design-system";
-import { IconFocus, IconModule, IconPlus, IconRoute, IconTrash } from "@rae/design-system/icons";
-import { askDelete, canDelete } from "../lib/deleteFile.ts";
+import { IconFocus, IconModule, IconPlus, IconRoute } from "@rae/design-system/icons";
+import { isFolder } from "../graph/drawn.ts";
 import { impactOf } from "../graph/impact.ts";
 import type { TreeNode } from "../graph/tree.ts";
 import { useExplorer } from "../store.ts";
-import { nodeMenuEntries } from "./nodeMenu.tsx";
-import { openInViewEntries, pinEntry, viewMenuEntries } from "./views/viewMenu.tsx";
+import { diagramOwn, folderOwn, relationsGroup } from "./nodeMenu.tsx";
+import { elementMenu } from "./menus/elementMenu.tsx";
+import { pinEntry } from "./views/viewMenu.tsx";
 
 const I = 14;
-/** Node-menu entries that only make sense for an element on the diagram. */
-const ON_DIAGRAM_ONLY = new Set(["select", "center", "tidy", "hide", "hide-only", "hide-selected"]);
 
 /**
- * A file-tree row's right-click menu, by the main view. The diagram: add it (with its file), or go to
- * it; then what the canvas's menu offers for it (parents, children, relations…); last, the routes —
- * every route in the Files view, the ones the diff affects in the Changes view. The render stack or
- * tree: that view's own menu (viewMenu.tsx), the tree's "Open in new tab" first.
+ * A file-tree row's right-click menu: the shared element menu (menus/elementMenu.tsx), with the main
+ * view's own group. The diagram: add it (with its file) or go to it, its parents / children / folders,
+ * Uses ▸ / Used by ▸, and the routes (every route in the Files view, the ones the diff affects in the
+ * Changes view). Render tree / Call tree: "Open in new tab".
  */
 export function treeMenuEntries(n: TreeNode, changesView: boolean): MenuEntry[] {
-  const st = useExplorer.getState();
-  const s = st.snapshot;
-  if (!s) return [];
   const id = n.id ?? (n.kind === "folder" ? n.key : undefined);
-  // the render stack or tree as the main view: its actions, none of the diagram's (adding, expanding,
-  // the routes): the details, the code, the diff, the editor, Claude — and, in the tree, pinning a start
-  if (st.viewMode !== "diagram") {
-    if (!id || !s.nodes[id]) return [];
-    const pin = pinEntry(id);
-    return withDelete(id, viewMenuEntries(id, pin ? [pin] : []));
-  }
-  const drawn = new Set(st.graph.elements.map((e) => e.id));
-  const entries: MenuEntry[] = [];
-  if (id) {
-    const node = s.nodes[id];
-    const onDiagram = drawn.has(id);
-    if (onDiagram) {
-      entries.push({ type: "item", value: "reveal", label: "Show on the diagram", icon: <IconFocus size={I} />, onSelect: () => st.addNodes([id], { select: id, focus: id }) });
-    } else {
-      entries.push({ type: "item", value: "add", label: "Add to the diagram", icon: <IconPlus size={I} />, onSelect: () => st.addNodes([id], { select: id, focus: id }) });
-      // a declaration: with the file it's in, as a row of that file (already so with Settings → "Add with their file")
-      const file = node && node.kind !== "module" && !node.file && !st.addWithFile ? node.moduleId : undefined;
-      if (file && s.nodes[file])
-        entries.push({ type: "item", value: "add-file", label: "Add with its file", icon: <IconModule size={I} />, hint: s.nodes[file]!.name, onSelect: () => st.addNodes([file, id], { select: id, focus: id }) });
-    }
-    const more = nodeMenuEntries(id).filter((e) => onDiagram || !("value" in e) || !ON_DIAGRAM_ONLY.has(e.value));
-    // the node menu leads with Select / Center (on the diagram) or its editor actions: keep from its first separator on
-    const tail = more.slice(Math.max(0, more.findIndex((e) => e.type === "separator")));
-    const head = more.slice(0, more.length - tail.length).filter((e) => !("value" in e) || !ON_DIAGRAM_ONLY.has(e.value));
-    entries.push(...head, ...tail);
-  }
   const routes = routesEntry(changesView);
-  if (routes) entries.push(...(entries.length ? [{ type: "separator" } as const] : []), routes);
-  // no doubled or trailing separators
-  return withDelete(id, entries).filter((e, i, all) => e.type !== "separator" || (i > 0 && i < all.length - 1 && all[i - 1]!.type !== "separator"));
+  if (!id) return routes ? [routes] : [];
+  return elementMenuFor(id, routes);
 }
 
 /**
- * Last in a row's menu: "Show in Render tree" … (the other main views, as the details' Open in), then
- * a file's "Delete file…" (asks first, listing what uses it). Any main view.
+ * An element's menu wherever it's shown outside the diagram itself (a tree row, a link in the
+ * details, a breadcrumb, a mention), by the main view.
  */
-function withDelete(id: string | undefined, entries: MenuEntry[]): MenuEntry[] {
-  if (!id) return entries;
-  const views = openInViewEntries(id, "Show in");
-  const out = views.length ? [...entries, { type: "separator" } as const, ...views] : entries;
-  if (!canDelete(id)) return out;
-  return [...out, { type: "separator" }, { type: "item", value: "delete", label: "Delete file…", icon: <IconTrash size={I} />, onSelect: () => setTimeout(() => askDelete(id), 0) }];
+export function elementMenuFor(id: string, routes?: MenuEntry | null): MenuEntry[] {
+  const st = useExplorer.getState();
+  const s = st.snapshot;
+  if (!s) return [];
+  if (st.viewMode !== "diagram") {
+    if (!s.nodes[id] && !isFolder(id)) return [];
+    const pin = pinEntry(id);
+    return elementMenu(id, { own: pin ? [pin] : [] });
+  }
+  const onDiagram = st.graph.elements.some((e) => e.id === id);
+  const node = s.nodes[id];
+  const own: MenuEntry[] = [];
+  if (onDiagram) own.push({ type: "item", value: "reveal", label: "Go to on diagram", icon: <IconFocus size={I} />, onSelect: () => st.addNodes([id], { select: id, focus: id }) });
+  else {
+    own.push({ type: "item", value: "add", label: "Add to diagram", icon: <IconPlus size={I} />, onSelect: () => st.addNodes([id], { select: id, focus: id }) });
+    // a declaration: with the file it's in, as a row of that file (already so with Settings → "Add with their file")
+    const file = node && node.kind !== "module" && !node.file && !st.addWithFile ? node.moduleId : undefined;
+    if (file && s.nodes[file]) own.push({ type: "item", value: "add-file", label: "Add with its file", icon: <IconModule size={I} />, hint: s.nodes[file]!.name, onSelect: () => st.addNodes([file, id], { select: id, focus: id }) });
+  }
+  own.push(...(isFolder(id) ? folderOwn(id, false) : diagramOwn(id, false)));
+  return elementMenu(id, { own, relations: isFolder(id) ? undefined : relationsGroup(id), extra: routes ? [routes] : undefined });
 }
 
 /** "Show all routes" (Files view), or "Show the routes this diff affects" (Changes view); asks first when many. */

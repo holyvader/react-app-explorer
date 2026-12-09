@@ -224,7 +224,7 @@ async function api(req: Request, url: URL): Promise<Response> {
     return json(r.body, r.status);
   }
 
-  // Open a pull / merge request's page in the default browser: the app's web view stays on the sidecar.
+  // Open a pull / merge request's page (or the previewed app's local page) in the default browser: the app's web view stays on the sidecar.
   if (path === "/api/open") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
@@ -235,7 +235,9 @@ async function api(req: Request, url: URL): Promise<Response> {
       return json({ error: "Invalid URL" }, 400);
     }
     // pull / merge request pages only: never hand arbitrary URLs (file:, other apps' schemes) to the OS
-    if (!isRequestUrl(url.href)) return json({ error: "Not a pull / merge request link" }, 400);
+    // or the app's own dev server (Live preview's "Open in browser"): http(s) on this machine only
+    const local = (url.protocol === "http:" || url.protocol === "https:") && ["localhost", "127.0.0.1", "[::1]", "0.0.0.0"].includes(url.hostname);
+    if (!isRequestUrl(url.href) && !local) return json({ error: "Not a pull / merge request link" }, 400);
     // no control characters or quotes in what goes to the OS (the URL is otherwise percent-encoded)
     // oxlint-disable-next-line no-control-regex -- deliberately matching control characters
     if (/[\u0000-\u001f\u007f"]/.test(url.href)) return json({ error: "Invalid characters in the link" }, 400);
@@ -252,6 +254,23 @@ async function api(req: Request, url: URL): Promise<Response> {
       log(`open failed: ${err}`);
       return json({ error: `Couldn't open the page: ${err}` }, 500);
     }
+    return json({ ok: true });
+  }
+  // "Reveal in Finder" (a file or folder's menu): the OS file manager, the item selected. Desktop only.
+  if (path === "/api/reveal") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const target = ((await req.json().catch(() => ({}))) as { path?: unknown }).path;
+    if (typeof target !== "string" || (!target.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(target))) return json({ error: "An absolute path is needed" }, 400);
+    // oxlint-disable-next-line no-control-regex -- deliberately matching control characters
+    if (/[\u0000-\u001f\u007f"]/.test(target)) return json({ error: "Invalid characters in the path" }, 400);
+    const full = resolve(target);
+    if (!existsSync(full)) return json({ error: "Not found" }, 404);
+    // never through a shell; Linux file managers can't select an item: its folder opens
+    const cmd = process.platform === "darwin" ? ["open", "-R", full] : process.platform === "win32" ? ["explorer", `/select,${full}`] : ["xdg-open", statSync(full).isDirectory() ? full : dirname(full)];
+    const p = Bun.spawnSync(cmd, { stdout: "ignore", stderr: "pipe" });
+    // explorer.exe exits 1 even when it worked
+    if (p.exitCode !== 0 && process.platform !== "win32") return json({ error: `Couldn't reveal it: ${p.stderr.toString().trim() || `exit ${p.exitCode}`}` }, 500);
     return json({ ok: true });
   }
   if (path.startsWith("/api/snapshots/")) {

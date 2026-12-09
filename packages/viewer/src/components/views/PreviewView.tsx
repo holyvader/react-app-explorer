@@ -1,5 +1,5 @@
 import { ActionIconButton, Button, ContextMenu, type MenuEntry, SegmentedControl, Spinner } from "@rae/design-system";
-import { IconCode, IconInspect, IconPlay, IconRestart, IconViewPreview } from "@rae/design-system/icons";
+import { IconInspect, IconPlay, IconRestart, IconViewPreview } from "@rae/design-system/icons";
 import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkerAnswers } from "../../lib/codeEditor.ts";
@@ -12,10 +12,10 @@ import { useExplorer } from "../../store.ts";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
 import { ReadOnlyBadge } from "./ReadOnlyBadge.tsx";
 import { NodeTooltip, type TipState } from "../NodeTooltip.tsx";
-import { hasCode } from "../../lib/nodeDiff.ts";
 import { revealInTree } from "../../lib/treeReveal.ts";
 import { showDetails } from "./showDetails.ts";
-import { openInViewEntries } from "./viewMenu.tsx";
+import { elementMenu } from "../menus/elementMenu.tsx";
+import { ElementMenuTitle } from "../menus/ElementMenuTitle.tsx";
 import "./preview.css";
 
 /*
@@ -48,15 +48,18 @@ function selectInInspector(id: string) {
   revealInTree();
 }
 
-/** A component's right-click menu on the page. */
+/** The page's address on the app's own server (not the preview's proxy). */
+function pageUrlOf(target: string, path: string): string | undefined {
+  try {
+    return target ? new URL(path, target).href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A component's right-click menu on the page: the shared element menu, DevTools' Inspect first. */
 function previewMenu(id: string): MenuEntry[] {
-  const st = useExplorer.getState();
-  const node = st.snapshot?.nodes[id];
-  const entries: MenuEntry[] = [{ type: "item", value: "select", label: "Select in inspector", icon: <IconInspect size={14} />, onSelect: () => selectInInspector(id) }];
-  if (node && hasCode(node)) entries.push({ type: "item", value: "code", label: "Show the code", icon: <IconCode size={14} />, onSelect: () => setTimeout(() => st.showCode(id), 0) });
-  const views = openInViewEntries(id);
-  if (views.length) entries.push({ type: "separator" }, { type: "label", label: "Open in" }, ...views);
-  return entries;
+  return elementMenu(id, { own: [{ type: "item", value: "inspect", label: "Inspect", icon: <IconInspect size={14} />, onSelect: () => selectInInspector(id) }] });
 }
 
 /**
@@ -310,7 +313,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           />
         )}
       </div>
-      {proxyUrl && page.href && <PreviewCrumbs snapshot={snapshot} pathname={pathname} crumbs={crumbs} shown={shown ?? undefined} onOpen={selectInInspector} ctx={routeCtx} onHidden={setHidden} />}
+      {proxyUrl && page.href && <PreviewCrumbs snapshot={snapshot} pathname={pathname} crumbs={crumbs} shown={shown ?? undefined} onOpen={selectInInspector} ctx={routeCtx} onHidden={setHidden} pageUrl={pageUrlOf(target, path)} />}
       {!target ? (
         <div className="rae-preview__empty">
           <p>Start the app's dev server to see it here, or type its address above.</p>
@@ -341,7 +344,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       <div className="rae-preview__tip">
         <NodeTooltip tip={active ? tip : null} snapshot={snapshot} index={index ?? undefined} onOpenDiff={() => {}} onPointerEnter={() => {}} onPointerLeave={() => {}} />
       </div>
-      <ContextMenu at={active ? (menu?.at ?? null) : null} onClose={() => setMenu(undefined)} title={menu ? snapshot.nodes[menu.id]?.name : undefined} entries={menu ? previewMenu(menu.id) : []} />
+      <ContextMenu at={active ? (menu?.at ?? null) : null} onClose={() => setMenu(undefined)} title={menu ? <ElementMenuTitle id={menu.id} /> : undefined} entries={menu ? previewMenu(menu.id) : []} />
     </div>
   );
 }

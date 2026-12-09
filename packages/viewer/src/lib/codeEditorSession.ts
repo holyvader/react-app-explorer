@@ -25,6 +25,7 @@ import {
   saveBuffer,
   setCaret,
   setProblems,
+  showCallHierarchy,
   startRename,
   useCodeEditor,
 } from "./codeEditor.ts";
@@ -169,6 +170,9 @@ const KEYS: KeyBinding[] = [
   { key: "Alt-F12", run: onName(peekDeclaration) },
   { key: "Mod-F12", run: onName(goToImplementation) },
   { key: "Mod-Alt-b", run: onName(goToImplementation) },
+  // VS Code's Show Call Hierarchy, IntelliJ's Call Hierarchy: the Call tree view at the declaration
+  { key: "Alt-Shift-h", run: (view) => showCallHierarchy(currentFile(view), view.state.doc.lineAt(view.state.selection.main.head).number) },
+  { key: "Ctrl-Alt-h", run: (view) => showCallHierarchy(currentFile(view), view.state.doc.lineAt(view.state.selection.main.head).number) },
   { key: "F2", run: onName(startRename) },
   { key: "Shift-F6", run: onName(startRename) },
   { key: "Mod-s", run: () => (void saveCurrent(), true) },

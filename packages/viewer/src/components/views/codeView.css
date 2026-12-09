@@ -1,6 +1,7 @@
 /* The Code view (CodeView.tsx): tabs (the render tree's tab bar), the path, the code, usages under it. */
 .rae-codev { --rae-codev-text: calc(12.5px * var(--rae-text-scale, 1)); }
 .rae-codev__tab-name { font-weight: 500; }
+.rae-codev__tab-pin { margin-right: 4px; opacity: 0.7; flex-shrink: 0; vertical-align: -1px; }
 .rae-codev__tab-dir { color: var(--fg-subtle); font-weight: 400; }
 .rae-codev__tab-change { font: 600 calc(10.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--chakra-colors-diff-changed-fg); }
 .rae-rtree__tab[data-change="added"] .rae-codev__tab-name, .rae-rtree__tab[data-change="added"] .rae-codev__tab-change { color: var(--chakra-colors-diff-added-fg); }

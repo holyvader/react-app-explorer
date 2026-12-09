@@ -86,6 +86,8 @@ interface CodeEditorState {
    */
   other?: { tabs: string[]; active?: string };
   side: "left" | "right";
+  /** Pinned tabs (a tab's "Pin tab"): first in their group, kept by Close others / to the right / all / saved. */
+  pinned: string[];
 }
 
 export type GroupSide = "left" | "right";
@@ -179,23 +181,23 @@ const fetchCodeNav: typeof askCodeNav = async (...args) => {
 const tabsKey = (root: string) => `rae.codeTabs:${root}`;
 const HISTORY_MAX = 100;
 
-export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0, dirty: {}, side: "left" }));
+export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0, dirty: {}, side: "left", pinned: [] }));
 
 function persist() {
-  const { root, tabs, active, other, side } = useCodeEditor.getState();
-  if (root) writeSetting(tabsKey(root), { tabs, active, other, side });
+  const { root, tabs, active, other, side, pinned } = useCodeEditor.getState();
+  if (root) writeSetting(tabsKey(root), { tabs, active, other, side, pinned });
 }
 
 /** The project's tabs, read when another project is open. */
 function loadProject(root: string | undefined) {
   if (useCodeEditor.getState().root === root) return;
   pending.clear();
-  const saved = root ? readSetting<{ tabs?: string[]; active?: string; other?: { tabs?: string[]; active?: string }; side?: GroupSide }>(tabsKey(root), {}) : {};
+  const saved = root ? readSetting<{ tabs?: string[]; active?: string; other?: { tabs?: string[]; active?: string }; side?: GroupSide; pinned?: string[] }>(tabsKey(root), {}) : {};
   const strings = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is string => typeof t === "string") : []);
   const tabs = strings(saved.tabs);
   const otherTabs = strings(saved.other?.tabs);
   const other = tabs.length && otherTabs.length ? { tabs: otherTabs, active: otherTabs.includes(saved.other?.active ?? "") ? saved.other!.active : otherTabs[0] } : undefined;
-  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], other, side: other && saved.side === "right" ? "right" : "left", caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {}, rename: undefined, dirty: {}, conflict: undefined, closing: undefined });
+  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], other, side: other && saved.side === "right" ? "right" : "left", caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {}, rename: undefined, dirty: {}, conflict: undefined, closing: undefined, pinned: strings(saved.pinned) });
 }
 
 const here = (): CodePos | undefined => {
@@ -243,7 +245,8 @@ export function closeTab(file: string) {
   const active = s.active === file ? (tabs[at] ?? tabs[at - 1]) : s.active;
   const { [file]: _, ...rest } = s.caret;
   const caret = elsewhere ? s.caret : rest;
-  useCodeEditor.setState({ tabs, active, caret, reveal: s.reveal + 1, closed: [...s.closed.filter((c) => c !== file), file].slice(-HISTORY_MAX) });
+  const pinned = elsewhere ? s.pinned : s.pinned.filter((t) => t !== file);
+  useCodeEditor.setState({ tabs, active, caret, pinned, reveal: s.reveal + 1, closed: [...s.closed.filter((c) => c !== file), file].slice(-HISTORY_MAX) });
   if (!tabs.length && s.other) closeGroup();
   persist();
 }
@@ -321,8 +324,8 @@ export function closeGroup() {
 function closeWhere(file: string, keep: (t: string, i: number) => boolean) {
   const s = useCodeEditor.getState();
   // tabs with unsaved changes stay open
-  const tabs = s.tabs.filter((t, i) => keep(t, i) || s.dirty[t]);
-  const kept = s.tabs.filter((t, i) => !keep(t, i) && s.dirty[t]).length;
+  const tabs = s.tabs.filter((t, i) => keep(t, i) || s.dirty[t] || s.pinned.includes(t));
+  const kept = s.tabs.filter((t, i) => !keep(t, i) && s.dirty[t] && !s.pinned.includes(t)).length;
   if (kept) useExplorer.getState().notify(`Kept ${kept} ${kept === 1 ? "tab" : "tabs"} with unsaved changes open`);
   const gone = s.tabs.filter((t) => !tabs.includes(t));
   const caret = Object.fromEntries(Object.entries(s.caret).filter(([f]) => tabs.includes(f) || s.other?.tabs.includes(f)));
@@ -336,6 +339,17 @@ function closeWhere(file: string, keep: (t: string, i: number) => boolean) {
 export const closeOtherTabs = (file: string) => closeWhere(file, (t) => t === file);
 export const closeTabsToTheRight = (file: string) => closeWhere(file, (_t, i) => i <= useCodeEditor.getState().tabs.indexOf(file));
 export const closeAllTabs = () => closeWhere("", () => false);
+/** Every tab without unsaved changes (VS Code's Close Saved); pinned ones stay. */
+export const closeSavedTabs = () => closeWhere("", (t) => !!useCodeEditor.getState().dirty[t]);
+
+/** Pins a tab (moved after the other pinned ones, first in the group) or unpins it. */
+export function togglePinTab(file: string) {
+  const s = useCodeEditor.getState();
+  const pinned = s.pinned.includes(file) ? s.pinned.filter((t) => t !== file) : [...s.pinned, file];
+  const order = (tabs: string[]) => [...tabs.filter((t) => pinned.includes(t)).sort((a, b) => pinned.indexOf(a) - pinned.indexOf(b)), ...tabs.filter((t) => !pinned.includes(t))];
+  useCodeEditor.setState({ pinned, tabs: order(s.tabs), other: s.other && { ...s.other, tabs: order(s.other.tabs) } });
+  persist();
+}
 
 /** The tab closed last, open again (where its caret was is forgotten: from the top). */
 export function reopenClosedTab() {
@@ -639,6 +653,20 @@ export function elementAt(file: string, line: number): GraphNode | undefined {
     if (n.loc.line <= line && line <= n.endLine && (!best || n.loc.line >= best.loc!.line)) best = n;
   }
   return best;
+}
+
+/**
+ * Show call hierarchy (⌥⇧H / ⌃⌥H): the element declared around the line in the Call tree view, which
+ * is this app's call hierarchy. False when there's none there (a type, or outside any declaration).
+ */
+export function showCallHierarchy(file: string, line: number): boolean {
+  const el = elementAt(file, line);
+  if (!el || el.kind === "type") return false;
+  const st = useExplorer.getState();
+  st.select(undefined);
+  st.inspect(el.id);
+  st.setViewMode("calls");
+  return true;
 }
 
 /** Every usage of the name at `pos`, listed under the code. */

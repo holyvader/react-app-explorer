@@ -26,6 +26,7 @@ import { Fragment, type ReactNode, useRef, useState } from "react";
 import type { LayoutMode } from "../../graph/squareLayout.ts";
 import { FORMAT_ON_SAVE_KEY, forgetAllowedFormatters } from "../../lib/formatter.ts";
 import { usePersistentState } from "../../lib/settings.ts";
+import { type Keymap, KEYMAPS, useKeymap } from "../../lib/keymap.ts";
 import { useExplorer } from "../../store.ts";
 
 const LAYOUT_MODES = [
@@ -125,6 +126,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const { setShowAssets, setAnimateEdges, setConfirmAbove, setAddWithFile, setBigFile, setLayoutMode, clear, setSettingsOpen } = useExplorer.getState();
 
   const open = useExplorer((s) => s.settingsOpen);
+  const [keymap, setKeymap] = useKeymap();
 
   const settings: Setting[] = [
     {
@@ -235,6 +237,14 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       hint: "More components, hooks and functions than this: a red badge",
       keywords: "large file methods declarations count badge warning",
       control: <NumberSetting label="Big file: functions" value={bigFile.functions} min={1} onChange={(functions) => setBigFile({ functions })} />,
+    },
+    {
+      id: "keymap",
+      section: "Editor",
+      label: "Shortcuts shown in menus",
+      hint: "Both sets of keys work; menus show the one you're used to",
+      keywords: "keymap keyboard shortcuts keys bindings vscode jetbrains intellij webstorm hints menu",
+      control: <SegmentedControl label="Shortcuts shown in menus" value={keymap} onValueChange={(v) => setKeymap(v as Keymap)} options={KEYMAPS} />,
     },
     {
       id: "format-on-save",

@@ -35,6 +35,8 @@ import { useExplorer } from "./store.ts";
 import { ImpactModal } from "./components/ImpactModal.tsx";
 import { readSetting, writeSetting } from "./lib/settings.ts";
 import { useAgent } from "./lib/agent.ts";
+import { onMenuKey } from "./lib/menuKey.ts";
+import { ElementMenuHost } from "./components/menus/ElementMenuHost.tsx";
 
 const LAST_SNAPSHOT_KEY = "rae.lastSnapshot";
 /** The open project was read again once since the page loaded. */
@@ -98,6 +100,11 @@ export function App() {
   );
 
   // how lib/projects.ts lists and loads snapshots (opening a project: its cache, then a quiet refresh)
+  // ⇧F10 / the Menu key: the focused thing's right-click menu (lib/menuKey.ts)
+  useEffect(() => {
+    window.addEventListener("keydown", onMenuKey);
+    return () => window.removeEventListener("keydown", onMenuKey);
+  }, []);
   const listRef = useRef(list);
   useEffect(() => {
     listRef.current = list;
@@ -271,6 +278,7 @@ export function App() {
       <SettingsModal onLibraries={() => setLibrariesOpen(true)} />
       <LibrariesModal open={librariesOpen} onOpenChange={setLibrariesOpen} />
       <ImpactModal />
+      <ElementMenuHost />
       <ScanModal open={scanOpen} onOpenChange={setScanOpen} onScanned={(file) => void refreshList(file)} />
       <ProjectsModal open={snapshotsOpen} onOpenChange={setSnapshotsOpen} list={list} current={snapshot?.rootDir} onDeleted={(removed) => void afterDelete(removed)} />
       <ConfirmExpansion />

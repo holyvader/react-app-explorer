@@ -1,5 +1,5 @@
 import { Box, chakra, Text, type BoxProps } from "@chakra-ui/react";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import type { NodeKindToken } from "../theme.ts";
 
 import { tokenVar } from "../tokens.ts";
@@ -29,13 +29,14 @@ export function CodeToken({ kind, children }: { kind: CodeTokenKind; children: R
 }
 
 /** Tinted chip in any colour token (hooks, components, exports, relations). */
-export function TagChip({ color, children, mono, onClick, title }: { color: string; children: ReactNode; mono?: boolean; onClick?: () => void; title?: string }) {
+export function TagChip({ color, children, mono, onClick, onContextMenu, title }: { color: string; children: ReactNode; mono?: boolean; onClick?: () => void; onContextMenu?: (e: MouseEvent<HTMLElement>) => void; title?: string }) {
   const c = tokenVar(color);
   return (
     // A chip only becomes a button when it does something (it may sit inside another button).
     <chakra.span
       as={onClick ? "button" : "span"}
       {...(onClick ? { type: "button", onClick } : {})}
+      onContextMenu={onContextMenu}
       title={title}
       display="inline-flex"
       alignItems="center"

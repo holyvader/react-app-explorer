@@ -1,4 +1,8 @@
-import { IconChevronRight, IconRoute } from "@rae/design-system/icons";
+import { ContextMenu } from "@rae/design-system";
+import { IconChevronRight, IconCopy, IconExternal, IconRoute } from "@rae/design-system/icons";
+import { openLocalPage } from "../../lib/openPage.ts";
+import { copyText, groups, showInSubmenu } from "../menus/elementMenu.tsx";
+import { openElementMenu } from "../menus/elementMenuHost.ts";
 import type { Snapshot } from "@rae/schema";
 import { Fragment, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CHANGE_LETTER, changeOf } from "../../lib/diff.ts";
@@ -27,6 +31,7 @@ export function PreviewCrumbs({
   onOpen,
   ctx,
   onHidden,
+  pageUrl,
 }: {
   snapshot: Snapshot;
   pathname: string;
@@ -35,7 +40,10 @@ export function PreviewCrumbs({
   onOpen: (id: string) => void;
   ctx: RouteContext;
   onHidden: (hidden: Record<string, string>) => void;
+  /** The page's address on the app's own server (Copy URL, Open in browser). */
+  pageUrl?: string;
 }) {
+  const [routeMenu, setRouteMenu] = useState<{ x: number; y: number }>();
   const hit = useMemo(() => resolveRoute(snapshot, pathname, ctx), [snapshot, pathname, ctx]);
   const route = hit?.route;
   const params = hit?.params ?? [];
@@ -76,6 +84,7 @@ export function PreviewCrumbs({
         aria-current={c.id === shown ? "true" : undefined}
         title={`${node?.name ?? c.label}${where && where !== node?.name ? ` · ${where}` : ""} — show its details`}
         onClick={() => onOpen(c.id)}
+        onContextMenu={(e) => openElementMenu(e, c.id)}
       >
         <NodeIcon node={node} size={12} />
         <span className="rae-crumbs__label">{c.label}</span>
@@ -87,7 +96,16 @@ export function PreviewCrumbs({
   const all: (Crumb | "fold")[] = [...routes, ...shownElements];
   return (
     <>
-      <div className="rae-crumbs" data-bar="route" role="navigation" aria-label="Route">
+      <div
+        className="rae-crumbs"
+        data-bar="route"
+        role="navigation"
+        aria-label="Route"
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setRouteMenu({ x: e.clientX, y: e.clientY });
+        }}
+      >
         {route?.route ? (
           <>
             <button type="button" className="rae-crumbs__route" title={`Route ${route.route.url} — show its details`} onClick={() => onOpen(route.id)}>
@@ -132,6 +150,25 @@ export function PreviewCrumbs({
           />
         )}
       </div>
+      <ContextMenu
+        at={routeMenu ?? null}
+        onClose={() => setRouteMenu(undefined)}
+        title={route?.route?.url ?? pathname}
+        entries={
+          routeMenu
+            ? groups(
+                [
+                  ...(pageUrl ? [{ type: "item" as const, value: "copy-url", label: "Copy URL", icon: <IconCopy size={14} />, onSelect: () => copyText(pageUrl, "URL") }] : []),
+                  { type: "item", value: "copy-path", label: "Copy path", icon: <IconCopy size={14} />, hint: pathname, onSelect: () => copyText(pathname, "path") },
+                  ...(route?.route ? [{ type: "item" as const, value: "copy-pattern", label: "Copy route pattern", icon: <IconCopy size={14} />, hint: route.route.url, onSelect: () => copyText(route.route!.url, "route pattern") }] : []),
+                ],
+                route ? [{ type: "item", value: "details", label: "Show route details", icon: <IconRoute size={14} />, onSelect: () => onOpen(route.id) }, ...((m) => (m ? [m] : []))(showInSubmenu(route.id))] : [],
+                hasRoutes ? [{ type: "item", value: "hidden", label: "Edit hidden segments…", onSelect: () => setTimeout(() => setEditing({}), 0) }] : [],
+                pageUrl ? [{ type: "item", value: "browser", label: "Open in browser", icon: <IconExternal size={14} />, onSelect: () => void openLocalPage(pageUrl).catch(() => {}) }] : [],
+              )
+            : []
+        }
+      />
       {all.length > 0 && (
         <div className="rae-crumbs" data-bar="crumbs" role="navigation" aria-label="Breadcrumb">
           <ol className="rae-crumbs__list" ref={list} onScroll={(e) => e.currentTarget.toggleAttribute("data-cut", e.currentTarget.scrollLeft > 0)}>
