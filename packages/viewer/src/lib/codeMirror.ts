@@ -1,8 +1,10 @@
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, type CompletionResult, completionKeymap, completionStatus, startCompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { css } from "@codemirror/lang-css";
+import { css, cssCompletionSource } from "@codemirror/lang-css";
 import { javascript } from "@codemirror/lang-javascript";
 import { json, jsonParseLinter } from "@codemirror/lang-json";
+import { less, lessCompletionSource } from "@codemirror/lang-less";
+import { sass, sassCompletionSource } from "@codemirror/lang-sass";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { type Diagnostic, linter, lintKeymap } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
@@ -30,7 +32,8 @@ import { tags as t } from "@lezer/highlight";
 import type { CodeCompletion, CodeHover, CodeProblem } from "./api.ts";
 import { completionClass, completionParts, picking, type RaeCompletion, toOptions } from "./completion.ts";
 import { typeView } from "./typeView.ts";
-import { isJsonFile, isScriptFile } from "./codeFiles.ts";
+import { isJsonFile, isScriptFile, isStyleFile } from "./codeFiles.ts";
+import { type CssVariable, styleCompletion } from "./cssValues.ts";
 
 /*
  * The Code view's editor (CodeMirror 6): TypeScript / JSX colours in the app's syntax tokens, folding,
@@ -176,14 +179,17 @@ const theme = EditorView.theme({
   ".cm-raeDiff[data-diff=removed]": { height: "2px", backgroundColor: "var(--chakra-colors-diff-removed-solid, var(--chakra-colors-diff-removed-fg))" },
 });
 
-/** The language of a file by its extension: TypeScript / JavaScript (JSX where it can be), JSON, CSS. */
+/** The language of a file by its extension: TypeScript / JavaScript (JSX where it can be), JSON, CSS, SCSS / Sass, LESS. */
 function language(file: string): Extension {
   const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase();
   if (ext === "ts" || ext === "mts" || ext === "cts") return javascript({ typescript: true });
   if (ext === "tsx") return javascript({ typescript: true, jsx: true });
   if (ext === "js" || ext === "mjs" || ext === "cjs" || ext === "jsx") return javascript({ jsx: true });
   if (ext === "json" || ext === "jsonc") return json();
-  if (ext === "css" || ext === "scss" || ext === "less") return css();
+  if (ext === "css") return css();
+  if (ext === "scss") return sass();
+  if (ext === "sass") return sass({ indented: true });
+  if (ext === "less") return less();
   return [];
 }
 
@@ -330,6 +336,8 @@ export interface CodeHooks {
   /** The docs panel of a completion row. */
   completionDetail: (file: string, line: number, col: number, name: string) => Promise<(CodeHover & { source?: string }) | undefined>;
   problems: (file: string, doc: Text) => Promise<CodeProblem[] | undefined>;
+  /** The custom properties (`--name:`) the project's stylesheets declare, for completion. */
+  cssVariables?: () => Promise<CssVariable[]>;
   /** The IDE's keys and the ⌘-click, on the name at an offset. */
   keys: KeyBinding[];
   dom: Parameters<typeof EditorView.domEventHandlers>[0];
@@ -345,6 +353,7 @@ export function indentExtensions(indent: { tabs: boolean; width: number }): Exte
 
 export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks, indent: { tabs: boolean; width: number } = { tabs: false, width: 2 }): Extension[] {
   const script = isScriptFile(file);
+  const style = isStyleFile(file);
   // the last answer, narrowed here as you type (asked again when it was cut, or the word moved)
   let last: { from: number; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; line: number; col: number } | undefined;
   // ⌃Space again at the same word: globals and names to import match by humps too
@@ -464,9 +473,11 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     highlightActiveLine(),
     highlightSelectionMatches({ highlightWordAroundCursor: true, minSelectionLength: 2 }),
     search({ top: true }),
-    // the checker's (hover, completion, problems): scripts only; JSON's syntax checked here
+    // the checker's (hover, completion, problems): scripts only; stylesheets complete from their
+    // language (properties, values, selectors, $ / @ variables); JSON's syntax checked here
     script ? autocompletion({ override: [complete], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts, optionClass: completionClass }) : [],
-    script ? Prec.highest([ctrlSpace, keymap.of(completionKeys)]) : [],
+    style ? autocompletion({ override: [styleCompletion(/\.less$/i.test(file) ? lessCompletionSource : /\.s[ac]ss$/i.test(file) ? sassCompletionSource : cssCompletionSource, file, hooks.cssVariables)], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts }) : [],
+    script || style ? Prec.highest([ctrlSpace, keymap.of(completionKeys)]) : [],
     isJsonFile(file) && !readOnly ? linter(jsonParseLinter(), { delay: 250 }) : [],
     script ? linter(
       async (view) => {

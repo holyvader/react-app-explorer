@@ -9,6 +9,7 @@ import { COMPACT_BELOW, useLod } from "../lod.ts";
 import { ReviewBadge } from "../review/ReviewThreads.tsx";
 import { ContainsButton, NodeTab } from "./NodeActions.tsx";
 import { FRAME_HANDLE, type FrameFlowNode, HIDDEN_HANDLE } from "./types.ts";
+import { NodeIcon } from "../NodeIcon.tsx";
 
 /** How far a pointer may move between press and release and still be a click. */
 const CLICK_SLOP = 4;
@@ -80,7 +81,7 @@ function FrameNodeImpl({ id, data }: NodeProps<FrameFlowNode>) {
   const { node, element, refused } = data;
   const folder = element.kind === "folder";
   const route = element.kind === "route" ? node?.route : undefined;
-  const Icon = folder ? IconFolder : route ? KIND_META.route.icon : KIND_META.module.icon;
+  const Icon = folder ? IconFolder : route ? KIND_META.route.icon : undefined;
   const room = useRoomAsCanvas();
   const { fitView } = useReactFlow();
   // zoomed out: the title only (larger, canvas.css), no chips or actions
@@ -144,7 +145,7 @@ function FrameNodeImpl({ id, data }: NodeProps<FrameFlowNode>) {
         // a route: its URL in bold, its folder and what it serves dimmed below
         <div className={`rae-frame__header rae-route__header ${FRAME_HANDLE}`}>
           <span className="rae-icon">
-            <Icon size={15} />
+            {Icon ? <Icon size={15} /> : <NodeIcon node={node} size={15} />}
           </span>
           <div className="rae-file__titles">
             <div className="rae-route__name" title={route.url}>
@@ -163,7 +164,7 @@ function FrameNodeImpl({ id, data }: NodeProps<FrameFlowNode>) {
       ) : (
       <div className={`rae-frame__header ${FRAME_HANDLE}`}>
         <span className="rae-icon">
-          <Icon size={13} />
+          {Icon ? <Icon size={13} /> : <NodeIcon node={node} size={13} />}
         </span>
         <div className="rae-frame__title">
           {/* a folder by its name: one mono line */}

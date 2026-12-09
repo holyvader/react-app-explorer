@@ -7,7 +7,7 @@ import { boundaryOf } from "../../lib/boundary.ts";
 import { formatCondition } from "../../lib/conditions.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
-import { KIND_META } from "../../lib/kinds.tsx";
+import { KIND_META, nodeIcon } from "../../lib/kinds.tsx";
 import { goBack, goForward } from "../../lib/selectionHistory.ts";
 import { useExplorer, useRelationFilter } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
@@ -474,7 +474,7 @@ export function RenderTreeView() {
             const libTag = el?.kind === "external" || el?.kind === "module" ? r.node.tag : undefined;
             // a compound's part (`<AppShell.Main />`): its own tag, the component it belongs to
             const partTag = el?.kind === "component" ? r.node.tag : undefined;
-            const Icon = el ? KIND_META[el.kind].icon : undefined;
+            const Icon = el ? nodeIcon(el) : undefined;
             const isOpen = openKeys.has(r.key);
             const conds = r.node.via === "renders" ? r.node.conditions?.filter((c) => c.kind !== "prop") : undefined;
             // a TanStack route by its id as written (`/_shell/wiki`), its URL beside when it differs

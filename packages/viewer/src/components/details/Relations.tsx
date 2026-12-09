@@ -2,7 +2,8 @@ import type { Edge } from "@rae/schema";
 import { Box, Button, Eyebrow, Flex, KindTile, Stack, TagChip, Text } from "@rae/design-system";
 import { useState } from "react";
 import { formatCondition } from "../../lib/conditions.ts";
-import { KIND_META, fileNote } from "../../lib/kinds.tsx";
+import { fileNote } from "../../lib/kinds.tsx";
+import { NodeIcon } from "../NodeIcon.tsx";
 import { relationToken, relationWord } from "../../lib/relationWords.ts";
 import { useExplorer } from "../../store.ts";
 import { openLinked } from "../views/follow.ts";
@@ -15,14 +16,13 @@ export function NodeChip({ id, anchor, suffix }: { id: string; anchor: string; s
   const snapshot = useExplorer((s) => s.snapshot);
   const n = snapshot?.nodes[id];
   if (!n) return null;
-  const Icon = KIND_META[n.kind].icon;
   return (
     <TagChip
       color={`kind.${n.kind}.solid`}
       title={n.filePath}
       onClick={() => openLinked(id, { anchor })}
     >
-      <Icon size={12} strokeWidth={2.4} />
+      <NodeIcon node={n} size={12} strokeWidth={2.4} />
       {displayName(n)}
       {suffix && (
         <Text as="span" opacity={0.6} fontWeight="normal">
@@ -106,7 +106,6 @@ function RelationRow({ e, side, selectedId }: { e: Edge; side: "from" | "to"; se
   const selfName = useExplorer((s) => (side === "from" ? s.snapshot?.nodes[e.to]?.name : undefined));
   if (!other) return null;
   const specifiers = e.specifiers?.filter((n) => n !== selfName);
-  const Icon = KIND_META[other.kind].icon;
   return (
     <Flex
       as="button"
@@ -122,7 +121,7 @@ function RelationRow({ e, side, selectedId }: { e: Edge; side: "from" | "to"; se
       onClick={() => openLinked(other.id, { anchor: selectedId })}
     >
       <KindTile kind={other.kind} size={26}>
-        <Icon size={13} strokeWidth={2.4} />
+        <NodeIcon node={other} size={13} strokeWidth={2.4} />
       </KindTile>
       <Box flex="1" minW="0">
         <Flex align="center" gap="2" minW="0">

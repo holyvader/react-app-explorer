@@ -5,6 +5,8 @@ export interface ModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   title?: ReactNode;
+  /** A line under the title (a path, what it's about). */
+  description?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
   /** `cover`: nearly the whole window (code, diffs). */
@@ -16,7 +18,7 @@ export interface ModalProps {
   height?: string;
 }
 
-export function Modal({ open, onOpenChange, title, children, footer, size = "lg", initialFocusEl, flush, height }: ModalProps) {
+export function Modal({ open, onOpenChange, title, description, children, footer, size = "lg", initialFocusEl, flush, height }: ModalProps) {
   return (
     <Dialog.Root
       open={open}
@@ -33,8 +35,13 @@ export function Modal({ open, onOpenChange, title, children, footer, size = "lg"
         <Dialog.Positioner>
           <Dialog.Content rounded="panel" shadow="popover" h={height} overflow={flush ? "hidden" : undefined}>
             {title && (
-              <Dialog.Header>
+              <Dialog.Header flexDirection="column" alignItems="stretch" gap="1">
                 <Dialog.Title>{title}</Dialog.Title>
+                {description && (
+                  <Dialog.Description color="fg.muted" fontSize="sm" truncate>
+                    {description}
+                  </Dialog.Description>
+                )}
               </Dialog.Header>
             )}
             <Dialog.Body {...(flush ? { p: 0, display: "flex", minH: 0, overflow: "hidden" } : {})}>{children}</Dialog.Body>

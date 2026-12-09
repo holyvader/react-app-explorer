@@ -14,6 +14,7 @@ import { TagOutline } from "./TagOutline.tsx";
 import { type CardFlowNode, HIDDEN_HANDLE } from "./types.ts";
 import { boundaryOf } from "../../lib/boundary.ts";
 import { indexFolderOf } from "../../lib/displayName.ts";
+import { NodeIcon } from "../NodeIcon.tsx";
 
 /**
  * A single element: a flat card whose corners tell its kind (component rounded, hook pill, function
@@ -63,7 +64,6 @@ function PropsTypeLink({ id, name, keyword, owner }: { id: string; name: string;
  */
 function RowCard({ data, node }: { data: CardFlowNode["data"]; node: GraphNode }) {
   const full = useLod() === "full";
-  const Icon = KIND_META[node.kind].icon;
   const isComponent = node.kind === "component";
   const props = propsCount(node);
   const meta = node.kind === "type" ? (node.typeKind ?? "type") : node.isAsync ? "async" : undefined;
@@ -73,7 +73,7 @@ function RowCard({ data, node }: { data: CardFlowNode["data"]; node: GraphNode }
       {/* the row's state, as a bar at its left end: selected, related, its change in a diff */}
       <span className="rae-row__mark" aria-hidden />
       <span className="rae-row__icon" aria-hidden>
-        <Icon size={14} />
+        <NodeIcon node={node} size={14} />
       </span>
       <span className="rae-name">{isComponent ? <JsxName name={data.element.name} /> : data.element.name}</span>
       {full && meta && <span className="rae-row__meta">{meta}</span>}

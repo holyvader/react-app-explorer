@@ -4,7 +4,7 @@ import { buildTree, changesTree, openKeys, type TreeNode, visibleRows } from "..
 import { bigFileOf, fileSize } from "../../lib/bigFile.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import type { NodeKind } from "@rae/schema";
-import { KIND_META, renderingLabel } from "../../lib/kinds.tsx";
+import { KIND_META, nodeIcon, renderingLabel } from "../../lib/kinds.tsx";
 import { useExplorer, useRelationFilter } from "../../store.ts";
 import { setDragGhost, TREE_DRAG_TYPE } from "../../lib/treeDrag.ts";
 import "./picker.css";
@@ -290,7 +290,7 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
         {rows.map((r, i) => {
           const n = r.node;
           const node = n.id ? snapshot?.nodes[n.id] : undefined;
-          const Icon = n.kind === "folder" ? IconFolder : n.kind === "libraries" || n.kind === "package" ? IconLibrary : n.kind === "routes" ? KIND_META.route.icon : KIND_META[node?.kind ?? "module"].icon;
+          const Icon = n.kind === "folder" ? IconFolder : n.kind === "libraries" || n.kind === "package" ? IconLibrary : n.kind === "routes" ? KIND_META.route.icon : nodeIcon(node);
           const tick = mode === "toggle" ? tickOf?.(n) : null;
           const note = inactive?.(n);
           const change = diffShown && n.id ? changeOf(snapshot, n.id) : undefined;

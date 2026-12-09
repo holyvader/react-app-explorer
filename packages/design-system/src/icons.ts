@@ -51,6 +51,8 @@ export {
   FolderUp as IconFolderUp,
   RefreshCw as IconRescan,
   FileCode as IconFile,
+  FileBraces as IconJsonFile,
+  Palette as IconStyleFile,
   MessageSquareText as IconComment,
   CornerLeftUp as IconParentDir,
   ScanSearch as IconScan,

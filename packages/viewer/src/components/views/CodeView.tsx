@@ -36,7 +36,6 @@ import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
 import { useExplorer } from "../../store.ts";
 import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
-import { readOnlyFile } from "../../lib/codeFiles.ts";
 import type { FormatterInfo } from "../../lib/api.ts";
 import { formatterLabel, isAllowed, loadFormatter, useFormatterAsk } from "../../lib/formatter.ts";
 import { Editor } from "./CodeEditor.tsx";
@@ -215,7 +214,6 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
             <span className="rae-codev__crumbs">{active}</span>
             <span className="rae-codev__source">{source.label}</span>
             {!exact && <ReadOnlyBadge why={readOnlyWhy(snapshot, source.label)} />}
-            {exact && readOnlyFile(active) && <ReadOnlyBadge why={{ why: "Stylesheets open read only for now.", fix: "Edit it in your editor (Open in editor)." }} />}
             <ProblemsCount file={active} />
             {dirty[active] && <span className="rae-codev__unsaved">unsaved · {MOD}S</span>}
           </div>

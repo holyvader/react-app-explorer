@@ -145,25 +145,25 @@ function span(className: string, text: string, title?: string): HTMLElement {
   return el;
 }
 
-/** The row's parts beside CodeMirror's label: the kind square, parameters, type, source. */
+/** The row's parts beside CodeMirror's label: the kind square, parameters, type, source (a language's own rows, CSS's: the square only, from their `type`). */
 export const completionParts = [
   {
     position: 20,
     render: (c: Completion) => {
-      const kind = (c as RaeCompletion).item.kind;
+      const kind = (c as Partial<RaeCompletion>).item?.kind ?? c.type;
       const el = span("cm-raeKind", LETTERS[kind ?? ""] ?? "·");
       el.dataset.kind = kind ?? "";
       el.setAttribute("aria-hidden", "true");
       return el;
     },
   },
-  { position: 60, render: (c: Completion) => ((c as RaeCompletion).item.params ? span("cm-raeParams", (c as RaeCompletion).item.params!) : null) },
-  { position: 85, render: (c: Completion) => ((c as RaeCompletion).item.type ? span("cm-raeType", (c as RaeCompletion).item.type!) : null) },
+  { position: 60, render: (c: Completion) => ((c as Partial<RaeCompletion>).item?.params ? span("cm-raeParams", (c as RaeCompletion).item.params!) : null) },
+  { position: 85, render: (c: Completion) => ((c as Partial<RaeCompletion>).item?.type ? span("cm-raeType", (c as RaeCompletion).item.type!) : null) },
   {
     position: 90,
     render: (c: Completion) => {
-      const { item } = c as RaeCompletion;
-      if (!item.source) return null;
+      const { item } = c as Partial<RaeCompletion>;
+      if (!item?.source) return null;
       const el = span("cm-raeSource", shortSource(item.source), item.import ? `Picking it adds: import { ${item.label} } from "${item.import}"` : item.source);
       if (item.import) el.dataset.import = "";
       return el;

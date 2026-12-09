@@ -2,7 +2,7 @@ import type { MenuEntry } from "@rae/design-system";
 import { IconCode, IconCodeDiff, IconCopy, IconFile, IconNewTab, IconOpen, IconSelect } from "@rae/design-system/icons";
 import { changeOf, isComparison } from "../../lib/diff.ts";
 import { canOpenEditor, editorUrl, openInEditor } from "../../lib/editor.ts";
-import { KIND_META } from "../../lib/kinds.tsx";
+import { nodeIcon } from "../../lib/kinds.tsx";
 import { hasCode } from "../../lib/nodeDiff.ts";
 import { useExplorer } from "../../store.ts";
 import { askClaude } from "../nodeMenu.tsx";
@@ -78,7 +78,7 @@ export function usesMenuEntries(ids: string[]): MenuEntry[] {
   const s = useExplorer.getState().snapshot;
   return ids.map((id) => {
     const n = s?.nodes[id];
-    const Icon = n ? KIND_META[n.kind].icon : undefined;
+    const Icon = n ? nodeIcon(n) : undefined;
     return { type: "item", value: id, label: n?.name ?? id, icon: Icon ? <Icon size={I} /> : undefined, hint: n?.filePath.split("/").pop(), onSelect: () => reveal(id) };
   });
 }

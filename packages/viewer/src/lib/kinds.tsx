@@ -1,15 +1,25 @@
-import type { NodeKind } from "@rae/schema";
+import type { GraphNode, NodeKind } from "@rae/schema";
 import {
   IconComponent,
   IconExternal,
   IconFunction,
   IconHook,
+  IconJsonFile,
   IconModule,
   IconServerAction,
+  IconStyleFile,
   IconRoute,
   IconType,
   type Icon,
 } from "@rae/design-system/icons";
+import { isJsonFile, isStyleFile } from "./codeFiles.ts";
+
+/** A node's icon: its kind's, but a JSON file and a stylesheet each have their own. */
+export function nodeIcon(n: Pick<GraphNode, "kind" | "filePath"> | undefined): Icon {
+  if (n?.kind === "module" && isJsonFile(n.filePath)) return IconJsonFile;
+  if (n?.kind === "module" && isStyleFile(n.filePath)) return IconStyleFile;
+  return KIND_META[n?.kind ?? "module"].icon;
+}
 
 export const KIND_META: Record<NodeKind, { label: string; icon: Icon }> = {
   module: { label: "Module", icon: IconModule },

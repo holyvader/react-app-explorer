@@ -2,7 +2,9 @@ import { completionStatus } from "@codemirror/autocomplete";
 import { openSearchPanel } from "@codemirror/search";
 import { type EditorState, type Text, Transaction } from "@codemirror/state";
 import type { Command, EditorView, KeyBinding, ViewUpdate } from "@codemirror/view";
-import { type CodeHover, fetchCompletionDetail, fetchCompletions, fetchHover, fetchProblems } from "./api.ts";
+import { type CodeHover, fetchCompletionDetail, fetchCompletions, fetchHover, fetchProblems, searchInFiles } from "./api.ts";
+import { isStyleFile } from "./codeFiles.ts";
+import { type CssVariable, cssVariablesIn } from "./cssValues.ts";
 import {
   checkerAnswers,
   closePeek,
@@ -191,6 +193,9 @@ const KEYS: KeyBinding[] = [
 ];
 
 const hoverCache = new Map<string, CodeHover>();
+/** The project's custom properties (a search of its stylesheets), asked again after a while. */
+let cssVars: { root: string; at: number; list: Promise<CssVariable[]> } | undefined;
+const CSS_VARS_FOR = 15_000;
 const mod = (e: MouseEvent | KeyboardEvent) => (isMac ? e.metaKey : e.ctrlKey);
 
 export const editorHooks: CodeHooks = {
@@ -235,6 +240,18 @@ export const editorHooks: CodeHooks = {
     // (the text moved on meanwhile: the next run answers)
     if ([...files.values()].some((f) => f.file === file && f.state.doc === doc)) setProblems(file, r.problems);
     return r.problems;
+  },
+  cssVariables: () => {
+    const root = useExplorer.getState().snapshot?.rootDir;
+    if (!root) return Promise.resolve([]);
+    if (cssVars?.root === root && Date.now() - cssVars.at < CSS_VARS_FOR) return cssVars.list;
+    const list = searchInFiles(root, "--[A-Za-z0-9_-]+\\s*:", { regex: true }).then((r) => {
+      const out: CssVariable[] = [];
+      for (const l of r.locations ?? []) if (isStyleFile(l.file)) out.push(...cssVariablesIn(l.text, l.file));
+      return out;
+    });
+    cssVars = { root, at: Date.now(), list };
+    return list;
   },
   keys: KEYS,
   dom: {

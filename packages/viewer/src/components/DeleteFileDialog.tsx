@@ -7,6 +7,9 @@ import { useExplorer } from "../store.ts";
 /** How many users are listed before "and N more". */
 const LISTED = 12;
 
+/** The folder a file is in ("" at the root). */
+const folderOf = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "");
+
 /** "Delete repo.ts?": what uses the file (their imports break), and where it goes (the Trash). */
 export function DeleteFileDialog() {
   const id = useDeleteAsk((s) => s.id);
@@ -15,12 +18,12 @@ export function DeleteFileDialog() {
   const index = useExplorer((s) => s.index);
   const node = id ? snapshot?.nodes[id] : undefined;
   const users = useMemo(() => (snapshot && index && id ? usersOfFile(snapshot, index, id) : []), [snapshot, index, id]);
-  const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
   return (
     <Modal
       open={!!node}
       onOpenChange={(o) => !o && cancelDelete()}
       title={`Delete ${node?.name ?? "the file"}?`}
+      description={node && folderOf(node.filePath) ? <span title={node.filePath}>{folderOf(node.filePath)}</span> : undefined}
       size="md"
       footer={
         <HStack>
@@ -28,33 +31,30 @@ export function DeleteFileDialog() {
             Cancel
           </Button>
           <Button colorPalette="red" loading={busy} onClick={() => void confirmDelete()}>
-            {mac ? "Move to Trash" : "Delete"}
+            Delete
           </Button>
         </HStack>
       }
     >
       {node && (
         <VStack align="stretch" gap="3">
-          <Text fontFamily="mono" fontSize="sm" color="fg.muted" wordBreak="break-all">
-            {node.filePath}
-          </Text>
           {users.length ? (
             <>
               <Text>
                 <b>
                   {users.length} file{users.length === 1 ? "" : "s"}
                 </b>{" "}
-                use{users.length === 1 ? "s" : ""} it; {users.length === 1 ? "its imports" : "their imports"} of it will break:
+                use{users.length === 1 ? "s" : ""} it:
               </Text>
               <Box borderWidth="1px" borderColor="border.muted" rounded="l2" bg="bg.subtle" maxH="240px" overflow="auto" py="1">
                 {users.slice(0, LISTED).map((u) => (
-                  <Box key={u.file} px="3" py="1">
-                    <Text fontFamily="mono" fontSize="sm" wordBreak="break-all">
-                      {u.file}
+                  <Box key={u.file} px="3" py="1.5" minW="0">
+                    <Text fontFamily="mono" fontSize="sm" truncate>
+                      {u.file.slice(u.file.lastIndexOf("/") + 1)}
                     </Text>
-                    {u.names.length > 0 && (
-                      <Text fontSize="xs" color="fg.muted" truncate>
-                        uses {u.names.join(", ")}
+                    {folderOf(u.file) && (
+                      <Text fontSize="xs" color="fg.subtle" truncate title={u.file}>
+                        {folderOf(u.file)}
                       </Text>
                     )}
                   </Box>
@@ -69,9 +69,6 @@ export function DeleteFileDialog() {
           ) : (
             <Text>No other file in the project uses it.</Text>
           )}
-          <Text fontSize="sm" color="fg.muted">
-            {mac ? "It goes to the Trash." : "It's deleted from disk."}
-          </Text>
         </VStack>
       )}
     </Modal>

@@ -31,7 +31,7 @@ import { isFiltered } from "../graph/packages.ts";
 import { downKinds, hasUndrawn, INVOKES, reachable, type EdgeKinds } from "../graph/relations.ts";
 import { fileOf } from "../lib/diff.ts";
 import { canOpenEditor, editorUrl, openInEditor } from "../lib/editor.ts";
-import { KIND_META } from "../lib/kinds.tsx";
+import { nodeIcon } from "../lib/kinds.tsx";
 import { displayName } from "../lib/displayName.ts";
 import { relationFilterOf, useExplorer } from "../store.ts";
 import { useAgent } from "../lib/agent.ts";
@@ -71,7 +71,7 @@ function relationMenu(label: string, edges: Edge[], side: "from" | "to", anchor:
   ids.sort((a, b) => Number(onCanvas.has(a)) - Number(onCanvas.has(b)) || displayName(s.nodes[a]!).localeCompare(displayName(s.nodes[b]!)));
   const items: MenuEntry[] = ids.slice(0, MAX_ITEMS).map((id) => {
     const n = s.nodes[id]!;
-    const Icon = KIND_META[n.kind].icon;
+    const Icon = nodeIcon(n);
     return {
       type: "item",
       value: `${label}:${id}`,
