@@ -70,7 +70,7 @@ export function DeleteFileDialog() {
             <Text>No other file in the project uses it.</Text>
           )}
           <Text fontSize="sm" color="fg.muted">
-            {mac ? "It goes to the Trash: Finder's Put Back restores it." : "It's deleted from disk."}
+            {mac ? "It goes to the Trash." : "It's deleted from disk."}
           </Text>
         </VStack>
       )}

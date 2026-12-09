@@ -63,9 +63,6 @@ export function NodeCodeView({ node, snapshot, line: at }: { node: GraphNode; sn
           <Text as="span" fontSize="xs" color="fg.subtle">
             {source.label}
           </Text>
-          <Text fontSize="xs" color="fg.subtle" flex="1">
-            {links.size ? "Underlined names open what they refer to." : "Nothing in this code refers to other elements of the project."}
-          </Text>
         </HStack>
         {loaded?.error && <Alert status="error" title="Couldn't read the code">{loaded.error}</Alert>}
         {loaded?.missing && <Alert status="warning" title="The file isn't there">{node.filePath} is missing in the {source.label}.</Alert>}
