@@ -53,7 +53,7 @@ export function pinEntry(id: string): MenuEntry | undefined {
   const st = useExplorer.getState();
   const dir = st.snapshot?.rootDir;
   const kind = st.snapshot?.nodes[id]?.kind;
-  if (st.viewMode !== "tree" || !dir || (kind !== "component" && kind !== "route" && kind !== "module")) return undefined;
+  if ((st.viewMode !== "tree" && st.viewMode !== "calls") || !dir || (kind !== "component" && kind !== "route" && kind !== "module")) return undefined;
   const isPinned = (st.treePins[dir] ?? []).includes(id);
   return {
     type: "item",

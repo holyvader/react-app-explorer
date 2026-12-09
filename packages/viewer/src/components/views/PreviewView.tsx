@@ -4,7 +4,7 @@ import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkerAnswers } from "../../lib/codeEditor.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf, sourceOf } from "../../lib/diff.ts";
-import { crumbsOf, marksOf, matchItems } from "../../lib/preview.ts";
+import { crumbsOf, marksOf, matchItems, routeAt } from "../../lib/preview.ts";
 import { PreviewCrumbs } from "./PreviewCrumbs.tsx";
 import { useScripts } from "../../lib/scripts.ts";
 import { readSetting, usePersistentState, writeSetting } from "../../lib/settings.ts";
@@ -59,13 +59,17 @@ function previewMenu(id: string): MenuEntry[] {
   return entries;
 }
 
-export function PreviewView() {
+/**
+ * Kept mounted once opened (App.tsx), hidden while another view is shown, so the page in the frame
+ * keeps its state (where it is, what was typed, its scroll) across view switches. `active`: on screen.
+ */
+export function PreviewView({ active = true }: { active?: boolean }) {
   const snapshot = useExplorer((s) => s.snapshot);
   if (!snapshot) return null;
-  return <Preview key={snapshot.rootDir} snapshot={snapshot} />;
+  return <Preview key={snapshot.rootDir} snapshot={snapshot} active={active} />;
 }
 
-function Preview({ snapshot }: { snapshot: Snapshot }) {
+function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) {
   const root = snapshot.rootDir;
   const index = useExplorer((s) => s.index);
   const runs = useScripts((s) => s.runs);
@@ -95,7 +99,9 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
   // the component under the pointer while picking: the diagram's tooltip over it (window coordinates)
   const [tip, setTip] = useState<TipState | null>(null);
   // where the frame starts (a reload starts where the page is); the page's own navigation doesn't touch it
-  const [start, setStart] = useState({ path: "/", n: 0 });
+  // (the last page shown in this project, so a restart or another project and back opens there again)
+  const pathKey = `rae.previewPath:${root}`;
+  const [start, setStart] = useState(() => ({ path: readSetting<string>(pathKey, "/") || "/", n: 0 }));
   const frame = useRef<HTMLIFrameElement>(null);
   const marksMsg = useRef<PreviewToPage>(undefined);
   /** The matches as last rendered (for a pick, which comes in a message handler). */
@@ -211,13 +217,23 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
     }
   })();
   // the route bar's breadcrumb: the route's segments, then the components on screen down to the one shown
+  // the route on screen: the Render / Call tree open it in a tab when switched to from here
+  const route = useMemo(() => (page.href ? routeAt(snapshot, pathname) : undefined), [snapshot, page.href, pathname]);
+  useEffect(() => {
+    useExplorer.getState().setPreviewRoute(route?.id);
+    return () => useExplorer.getState().setPreviewRoute(undefined);
+  }, [route]);
+  useEffect(() => {
+    if (page.href) writeSetting(pathKey, path === "/" ? undefined : path);
+  }, [page.href, path, pathKey]);
   const crumbs = useMemo(() => crumbsOf(snapshot, page.items, matched, page.href, shown ?? undefined), [snapshot, page, matched, shown]);
   const go = (p: string) => setStart((s) => ({ path: p.startsWith("/") ? p : `/${p}`, n: s.n + 1 }));
   const devScript = info ? DEV_SCRIPTS.find((s) => info.scripts[s]) : undefined;
 
   return (
-    <div className="rae-view rae-preview">
+    <div className="rae-view rae-preview" style={active ? undefined : { display: "none" }} inert={!active} aria-hidden={!active || undefined}>
       {/* the view's part of the status bar: what's on screen, and its changes */}
+      {active && (
       <StatusSlot side="left">
         <StatusText icon={<IconViewPreview size={13} aria-hidden />}>
           {proxyUrl ? `${onScreen} project component${onScreen === 1 ? "" : "s"} on screen` : "Not connected to a dev server"}
@@ -231,6 +247,7 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
           ) : null,
         )}
       </StatusSlot>
+      )}
       <div className="rae-preview__bar">
         <input
           className="rae-preview__target"
@@ -319,9 +336,9 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
       )}
       {/* (it doesn't take the pointer: picking goes on under it) */}
       <div className="rae-preview__tip">
-        <NodeTooltip tip={tip} snapshot={snapshot} index={index ?? undefined} onOpenDiff={() => {}} onPointerEnter={() => {}} onPointerLeave={() => {}} />
+        <NodeTooltip tip={active ? tip : null} snapshot={snapshot} index={index ?? undefined} onOpenDiff={() => {}} onPointerEnter={() => {}} onPointerLeave={() => {}} />
       </div>
-      <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} title={menu ? snapshot.nodes[menu.id]?.name : undefined} entries={menu ? previewMenu(menu.id) : []} />
+      <ContextMenu at={active ? (menu?.at ?? null) : null} onClose={() => setMenu(undefined)} title={menu ? snapshot.nodes[menu.id]?.name : undefined} entries={menu ? previewMenu(menu.id) : []} />
     </div>
   );
 }

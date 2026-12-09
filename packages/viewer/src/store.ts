@@ -163,6 +163,9 @@ interface ExplorerState {
   setTreeTab: (id: string | undefined) => void;
   pinTreeStart: (dir: string, id: string) => void;
   unpinTreeStart: (dir: string, id: string) => void;
+  /** Live preview: the route serving the page on screen (its id), carried into the Render / Call tree as a tab. */
+  previewRoute?: string;
+  setPreviewRoute: (id: string | undefined) => void;
   /** Follow the open project's files: changes re-read it quietly (lib/watch.ts; remembered, on by default). */
   watchFiles: boolean;
   setWatchFiles: (on: boolean) => void;
@@ -409,6 +412,8 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     treePins: readSetting<Record<string, string[]>>(KEYS.treePins, {}),
     treeTab: undefined,
     setTreeTab: (treeTab) => set({ treeTab }),
+    previewRoute: undefined,
+    setPreviewRoute: (previewRoute) => get().previewRoute !== previewRoute && set({ previewRoute }),
     pinTreeStart: (dir, id) => {
       const mine = get().treePins[dir] ?? [];
       const treePins = { ...get().treePins, [dir]: mine.includes(id) ? mine : [...mine, id] };
@@ -720,8 +725,19 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     },
 
     setViewMode: (mode) => {
+      const from = get().viewMode;
       writeSetting(KEYS.viewMode, mode);
       set({ viewMode: mode });
+      // from the live preview into a tree: the route on screen opens as a tab (its entry point), and the
+      // element shown there is gone to in it (the Call tree starts at it)
+      if (from === "preview" && (mode === "tree" || mode === "calls")) {
+        const { previewRoute, snapshot } = get();
+        if (previewRoute && snapshot?.rootDir && snapshot.nodes[previewRoute]) {
+          get().pinTreeStart(snapshot.rootDir, previewRoute);
+          const shown = get().inspectedId ?? get().selectedId;
+          if (shown) set((s) => ({ viewFocus: { id: shown, n: (s.viewFocus?.n ?? 0) + 1 } }));
+        }
+      }
       // the stack's place now has the details open when it was opened
       if (isStackView(mode)) set((s) => ({ stackPlace: { ...s.stackPlace, shown: s.inspectedId ?? s.selectedId } }));
     },

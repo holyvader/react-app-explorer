@@ -231,3 +231,5 @@ html[data-palette="tinted"] .rae-stack .rae-stack__sliver { background-color: va
 .rae-calls__caller:hover { background: var(--chakra-colors-bg-subtle); }
 .rae-calls__caller-open { all: unset; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; min-width: 0; }
 .rae-calls__caller-open:focus-visible { outline: 1.5px solid var(--sel); }
+/* an empty view under a bar (the call tree's tabs): the note centred in what's left */
+.rae-view__empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; color: var(--chakra-colors-fg-muted); padding: 24px; text-align: center; }

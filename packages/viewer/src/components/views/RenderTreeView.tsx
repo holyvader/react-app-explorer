@@ -13,6 +13,8 @@ import { useExplorer, useRelationFilter } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
 import { CodeActions } from "./ViewParts.tsx";
 import { pinEntry, usesMenuEntries, viewMenuEntries } from "./viewMenu.tsx";
+import { pinsOf } from "../../lib/treeTabs.ts";
+import { StartTabs } from "./StartTabs.tsx";
 import "./views.css";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
 
@@ -129,7 +131,7 @@ export function RenderTreeView() {
   // pinned starts: tabs over the tree (per project); a pin's tab shows its tree alone
   const allPins = useExplorer((s) => s.treePins);
   const tab = useExplorer((s) => s.treeTab);
-  const pins = useMemo(() => (snapshot?.rootDir ? (allPins[snapshot.rootDir] ?? []).filter((id) => snapshot.nodes[id]) : []), [allPins, snapshot]);
+  const pins = useMemo(() => pinsOf(snapshot ?? undefined, allPins), [allPins, snapshot]);
   const pinned = useMemo(() => (snapshot && index && tab && pins.includes(tab) ? pinnedTree(snapshot, index, filter, tab) : undefined), [snapshot, index, filter, tab, pins]);
   // the components whose own render is shown around what they were handed ("renders itself"), per tab
   const [ownShown, setOwnShown] = useState<ReadonlySet<string>>(new Set());
@@ -360,43 +362,13 @@ export function RenderTreeView() {
         </div>
       )}
 
-      {/* tabs: All, then each start opened in a tab (its tree alone; its letter when it changed); a middle click closes one */}
-      <div className="rae-rtree__tabs">
-        <div className="rae-rtree__tablist" role="tablist" aria-label="Starts">
-          <button type="button" role="tab" aria-selected={!pinned} className="rae-rtree__tab" onClick={() => useExplorer.getState().setTreeTab(undefined)}>
-            All
-          </button>
-          {pins.map((id) => {
-            const el = snapshot.nodes[id]!;
-            const change = diffOverlay ? changeOf(snapshot, id) : undefined;
-            const label = el.kind === "component" ? `<${displayName(el)} />` : nameOf(el, id, true);
-            const close = () => snapshot.rootDir && useExplorer.getState().unpinTreeStart(snapshot.rootDir, id);
-            return (
-              <span
-                key={id}
-                role="tab"
-                aria-selected={pinned?.id === id}
-                className="rae-rtree__tab"
-                data-change={change}
-                onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-                onAuxClick={(e) => e.button === 1 && close()}
-              >
-                <button type="button" className="rae-rtree__tab-open" title={`${label} — middle click closes`} onClick={() => useExplorer.getState().setTreeTab(id)}>
-                  <span className="rae-rtree__tab-name">{label}</span>
-                  {change && (
-                    <span className="rae-stack__change" data-change={change} title={`${CHANGE_WORD[change]} in this diff`}>
-                      {CHANGE_LETTER[change]}
-                    </span>
-                  )}
-                </button>
-                <button type="button" className="rae-rtree__tab-close" aria-label={`Close ${label}`} title="Close" onClick={close}>
-                  ✕
-                </button>
-              </span>
-            );
-          })}
-        </div>
-        <div className="rae-rtree__tools">
+      {/* tabs: All, then each start opened in a tab (shared with the Call tree) */}
+      <StartTabs
+        snapshot={snapshot}
+        pins={pins}
+        active={pinned ? tab : undefined}
+        tools={
+          <>
           {/* comparing: only what changed, or everything */}
           {snapshot.diff && (
             <Switch size="xs" checked={changedOnlySetting} onCheckedChange={(on) => useExplorer.getState().setTreeChangedOnly(on)} label="Only entry points with changes">
@@ -416,8 +388,9 @@ export function RenderTreeView() {
             onClick={() => (setKeys(new Set(branches)), setFolded(NONE))}
           />
           <ActionIconButton label="Collapse all" icon={<IconCollapseAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set(pinned ? ["p"] : []))} />
-        </div>
-      </div>
+          </>
+        }
+      />
 
       <div className="rae-view__scroll">
         <div className="rae-rtree__list" role="tree" aria-label="Render tree" ref={list}>
