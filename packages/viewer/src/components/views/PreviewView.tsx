@@ -188,7 +188,7 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
         <input
           className="rae-preview__target"
           aria-label="Dev server address"
-          placeholder="http://localhost:3000"
+          placeholder="http://localhost:3000 or http://myapp.test:3000"
           defaultValue={target}
           key={target}
           list="rae-preview-targets"

@@ -1,22 +1,11 @@
-import { ActionIconButton, Box, BrandMark, ContextMenu, Flex, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
+import { ActionIconButton, Box, BrandMark, Flex, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
 import { GitControls } from "./git/GitControls.tsx";
-import {
-  IconAgent,
-  IconCheck,
-  IconRedo,
-  IconUndo,
-  IconViewDiagram,
-  IconViewOptions,
-  IconCode,
-  IconInvokes,
-  IconRenderTree,
-  IconViewPreview,
-} from "@rae/design-system/icons";
-import { useState } from "react";
+import { IconAgent, IconRedo, IconUndo, IconViewOptions } from "@rae/design-system/icons";
+import { ViewTabs } from "./ViewTabs.tsx";
 import type { SnapshotList } from "../lib/api.ts";
 import { useAgent } from "../lib/agent.ts";
-import { useExplorer, type ViewMode } from "../store.ts";
+import { useExplorer } from "../store.ts";
 
 
 export interface ToolbarProps {
@@ -46,7 +35,8 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
       <Divider />
 
       {/* the project (switch, refresh, open another), then git (branch, compare); a comparison's controls are on the Git bar under this one */}
-      <Flex flex="1" minW="0" align="center" gap="1.5">
+      {/* its own width first (the project's name whole), then what's left is shared with the right: the tabs centre when there's room */}
+      <Flex flex="1 1 auto" minW="0" align="center" gap="1.5">
         <FolderSwitcher list={list} onScanPath={onScanPath} onBrowse={onScan} onManage={onManageSnapshots} />
         <GitControls />
         {updating && (
@@ -58,13 +48,17 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
         )}
       </Flex>
 
-      <ToolGroup>
-        <BarIcon label="Undo (⌘Z)" icon={<IconUndo />} onClick={undo} disabled={!canUndo} />
-        <BarIcon label="Redo (⇧⌘Z)" icon={<IconRedo />} onClick={redo} disabled={!canRedo} />
-        <AgentButton />
-        <ViewButton />
-        <SettingsButton />
-      </ToolGroup>
+      {/* the main views, in the middle: always in sight */}
+      <ViewTabs />
+
+      <Flex flex="1 1 0" justify="flex-end" flexShrink={0}>
+        <ToolGroup>
+          <BarIcon label="Undo (⌘Z)" icon={<IconUndo />} onClick={undo} disabled={!canUndo} />
+          <BarIcon label="Redo (⇧⌘Z)" icon={<IconRedo />} onClick={redo} disabled={!canRedo} />
+          <AgentButton />
+          <SettingsButton />
+        </ToolGroup>
+      </Flex>
     </Flex>
   );
 }
@@ -119,61 +113,3 @@ function SettingsButton() {
   );
 }
 
-const VIEWS: { value: ViewMode; label: string; hint: string; icon: React.ReactNode }[] = [
-  { value: "diagram", label: "Diagram", hint: "Elements on a canvas", icon: <IconViewDiagram size={15} /> },
-  { value: "tree", label: "Render tree", hint: "What the app renders, from its entry points", icon: <IconRenderTree size={15} /> },
-  { value: "calls", label: "Call tree", hint: "What an element calls — hooks, functions, data — down to its API calls", icon: <IconInvokes size={15} /> },
-  { value: "code", label: "Code", hint: "Files in tabs: go to declaration, find usages", icon: <IconCode size={15} /> },
-  { value: "preview", label: "Live preview", hint: "The running app, its components named and changed ones marked", icon: <IconViewPreview size={15} /> },
-];
-
-/**
- * The main view (diagram, render stack, render tree): a button showing the current one's icon,
- * opening a menu of the three. The choice is kept (`rae.viewMode`).
- */
-function ViewButton() {
-  const mode = useExplorer((s) => s.viewMode);
-  const [at, setAt] = useState<{ x: number; y: number } | null>(null);
-  const current = VIEWS.find((v) => v.value === mode) ?? VIEWS[0]!;
-  return (
-    <>
-      <ActionIconButton
-        label={`View: ${current.label}`}
-        icon={current.icon}
-        size="xs"
-        w="30px"
-        h="30px"
-        minW="30px"
-        color="kind.module.fg"
-        bg={at ? "bg.muted" : undefined}
-        aria-haspopup="menu"
-        aria-expanded={!!at}
-        css={{ "& svg": { width: "15px", height: "15px" } }}
-        onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          setAt(at ? null : { x: r.left, y: r.bottom + 4 });
-        }}
-      />
-      <ContextMenu
-        at={at}
-        onClose={() => setAt(null)}
-        title={<Text fontSize="xs" fontWeight="semibold" color="fg.muted">View</Text>}
-        entries={VIEWS.map((v) => ({
-          type: "item" as const,
-          value: v.value,
-          icon: v.icon,
-          label: (
-            <Flex direction="column" lineHeight="1.25">
-              <span>{v.label}</span>
-              <Text as="span" fontSize="xs" color="fg.muted">
-                {v.hint}
-              </Text>
-            </Flex>
-          ),
-          hint: v.value === mode ? <IconCheck size={14} aria-label="current" /> : undefined,
-          onSelect: () => useExplorer.getState().setViewMode(v.value),
-        }))}
-      />
-    </>
-  );
-}

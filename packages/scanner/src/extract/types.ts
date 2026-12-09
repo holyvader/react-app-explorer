@@ -68,6 +68,8 @@ export interface RawFn {
   params: ParamDef[];
   returnType?: string;
   loc: Loc;
+  /** Class methods: their last line. */
+  endLine?: number;
   pos: number;
 }
 
@@ -77,6 +79,10 @@ export interface RawRef {
   conditions?: Condition[];
   /** Calls: the line of the first call (where the call tree points). */
   line?: number;
+  /** Calls made in a class: the method (or field) they're made from. */
+  in?: string;
+  /** A call through an instance (`repo.find()`, `this.repo.find()`): the variable or field it went through; `local` is then the class. */
+  via?: string;
 }
 
 export type DeclKind = "component" | "hook" | "serverAction" | "function" | "type";

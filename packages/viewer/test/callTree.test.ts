@@ -31,6 +31,31 @@ const FILES: Record<string, string> = {
     `export function Themed() { useTheme(); return null; }`,
     `export type User = { id: string };`,
   ].join("\n"),
+  "src/repo.ts": [
+    `import type { User } from './users';`,
+    `export class UserRepo {`,
+    `  find(id: string, opts?: { deep: boolean }): User | undefined {`,
+    `    return undefined;`,
+    `  }`,
+    `  save(user: User): Promise<void> {`,
+    `    return fetch('/api/users', { method: 'POST' }).then(() => undefined);`,
+    `  }`,
+    `}`,
+    `export class UserService {`,
+    `  constructor(private repo: UserRepo) {}`,
+    `  rename(id: string): void {`,
+    `    this.repo.find(id);`,
+    `  }`,
+    `  persist(user: User) {`,
+    `    return this.repo.save(user);`,
+    `  }`,
+    `}`,
+    `export function useUsers(service: UserService, repo: UserRepo) {`,
+    `  service.rename('1');`,
+    `  service.persist({ id: '1' });`,
+    `  repo.find('1');`,
+    `}`,
+  ].join("\n"),
 };
 
 let dir: string;
@@ -102,6 +127,16 @@ describe("call tree", () => {
     expect(hasCallTree(s, index, id("trimmed"))).toBe(false);
     expect(hasCallTree(s, index, id("useTheme"))).toBe(true);
     expect(hasCallTree(s, index, "src/users.tsx")).toBe(true);
+  });
+  test("a class's methods: one row each (through an instance too), and under one only what that method calls", () => {
+    const rows = callTree(s, buildIndex(s), "src/repo.ts#useUsers").rows as Extract<CallRow, { kind: "el" }>[];
+    const line = (r: CallRow): string => (r.kind === "el" ? `${s.nodes[r.id]!.name}.${r.member} :${r.site?.line}` : r.kind === "api" ? `${r.call.method} ${r.call.path}` : r.kind);
+    expect(rows.map(line)).toEqual(["UserService.rename :20", "UserService.persist :21", "UserRepo.find :22"]);
+    // rename calls the repo's find, persist its save (and save talks to the API); nothing else under them
+    expect(rows[0]!.kids.map(line)).toEqual(["UserRepo.find :13"]);
+    expect(rows[1]!.kids.map(line)).toEqual(["UserRepo.save :16"]);
+    expect((rows[1]!.kids[0] as Extract<CallRow, { kind: "el" }>).kids.map(line)).toEqual(["POST /api/users"]);
+    expect(rows[2]!.kids).toEqual([]);
   });
   test("who calls it", () => {
     expect(callersOf(s, buildIndex(s), id("userById")).map((x) => s.nodes[x]!.name).sort()).toEqual(["UserPage", "trim"]);

@@ -14,6 +14,7 @@ import { CodeView } from "./components/views/CodeView.tsx";
 import { PreviewView } from "./components/views/PreviewView.tsx";
 import { ScriptsConsole } from "./components/scripts/ScriptsConsole.tsx";
 import { StatusBar } from "./components/StatusBar.tsx";
+import { viewByKey } from "./lib/views.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
 import { startOutdatedCheck } from "./lib/outdated.ts";
@@ -154,6 +155,13 @@ export function App() {
         e.preventDefault();
         const st = useExplorer.getState();
         st.setSettingsOpen(!st.settingsOpen);
+        return;
+      }
+      // ⌘1 – ⌘5: the main views (the toolbar's tabs)
+      const view = viewByKey(e);
+      if (view) {
+        e.preventDefault();
+        useExplorer.getState().setViewMode(view);
         return;
       }
       // ⌘J opens and closes the Claude panel

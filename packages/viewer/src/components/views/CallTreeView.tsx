@@ -8,6 +8,7 @@ import { displayName } from "../../lib/displayName.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
 import { useExplorer } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
+import { TypeText } from "../TypeText.tsx";
 import { viewMenuEntries } from "./viewMenu.tsx";
 import "./views.css";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
@@ -36,6 +37,12 @@ export function CallTreeView() {
   const selectedId = useExplorer((s) => s.inspectedId ?? s.selectedId);
   const diffOverlay = useExplorer((s) => s.diffOverlay);
   const [root, setRoot] = useState<string>();
+  // a type opened from a signature: its details show, the tree stays
+  const [linked, setLinked] = useState<string>();
+  const openType = (t: GraphNode) => {
+    setLinked(t.id);
+    showDetails(t.id);
+  };
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[] }>();
 
   // a file: each of its declarations that calls something, a group under its name (in source order),
@@ -83,7 +90,7 @@ export function CallTreeView() {
     setSeenSelection(selectedId);
     const n = selectedId ? snapshot?.nodes[selectedId] : undefined;
     // (anything the project scanned: a callable, a file — its declarations' trees — or a type, which has none)
-    if (n && selectedId !== root && !inTree.has(selectedId!)) setRoot(selectedId);
+    if (n && selectedId !== root && !inTree.has(selectedId!) && selectedId !== linked) setRoot(selectedId);
   }
 
   const [open, setOpen] = useState<{ of?: unknown; keys: ReadonlySet<string> }>({ keys: new Set() });
@@ -157,8 +164,9 @@ export function CallTreeView() {
     const name = displayName(n);
     return n.kind === "component" ? `<${name} />` : n.kind === "hook" || n.kind === "function" || n.kind === "serverAction" ? `${name}()` : name;
   };
-  const badgeOf = (n: GraphNode | undefined, via?: string) => {
+  const badgeOf = (n: GraphNode | undefined, via?: string, member?: string) => {
     if (!n) return { text: "?", tone: "fn" };
+    if (member) return { text: "METHOD", tone: "fn" };
     if (n.queries?.some((q) => q.kind === "mutation")) return { text: "MUTATION", tone: "data" };
     if (n.queries?.some((q) => q.kind === "query")) return { text: "QUERY", tone: "data" };
     if (n.kind === "hook" || via === "hook") return { text: "HOOK", tone: "hook" };
@@ -167,13 +175,13 @@ export function CallTreeView() {
     if (n.kind === "module") return { text: "MODULE", tone: "fn" };
     return { text: "FN", tone: "fn" };
   };
-  const nameEl = (id: string) => {
+  const nameEl = (id: string, member?: string) => {
     const n = snapshot.nodes[id];
     const change = diffOverlay ? changeOf(snapshot, id) : undefined;
     return (
       <>
         <span className="rae-calls__name" data-change={change}>
-          {label(n, id)}
+          {member && n ? `${displayName(n)}.${member}` : label(n, id)}
         </span>
         {change && (
           <span className="rae-stack__change" data-change={change} title={`${CHANGE_WORD[change]} in this diff`}>
@@ -319,7 +327,7 @@ export function CallTreeView() {
                 </div>
               );
             const n = snapshot.nodes[row.id];
-            const badge = badgeOf(n, row.via);
+            const badge = badgeOf(n, row.via, row.member);
             const query = n?.queries?.find((q) => q.kind === "query" && q.key);
             return (
               <div
@@ -342,7 +350,8 @@ export function CallTreeView() {
                 <span className="rae-calls__badge" data-tone={badge.tone}>
                   {badge.text}
                 </span>
-                {nameEl(row.id)}
+                {nameEl(row.id, row.member)}
+                {row.member && n && <MethodSignature owner={n} member={row.member} onType={openType} />}
                 {query?.key && <span className="rae-calls__dim">{keyText(query.key)}</span>}
                 <span className="rae-calls__dim">{n?.filePath.split("/").pop()}</span>
                 {siteLink(row.site?.from, row.site?.line)}
@@ -383,3 +392,41 @@ export function CallTreeView() {
     </div>
   );
 }
+
+/**
+ * A class method's signature after its name: `(id: string, opts?: Query): User | undefined`, as the
+ * snapshot has it; the project's types named in it are links to their details.
+ */
+function MethodSignature({ owner, member, onType }: { owner: GraphNode; member: string; onType: (t: GraphNode) => void }) {
+  const fn = owner.functions?.find((f) => f.name === member);
+  if (!fn) return <span className="rae-calls__sig">()</span>;
+  const open = onType;
+  return (
+    <span className="rae-calls__sig" onClick={(e) => e.stopPropagation()}>
+      (
+      {fn.params.map((p, i) => (
+        <span key={p.name + i}>
+          {i > 0 && ", "}
+          <span className="rae-calls__param">
+            {p.name}
+            {p.optional ? "?" : ""}
+          </span>
+          {(p.type ?? p.written) && (
+            <>
+              {": "}
+              <TypeText text={p.type ?? p.written!} owner={owner} flat optional={p.optional} onLink={open} />
+            </>
+          )}
+        </span>
+      ))}
+      )
+      {fn.returnType && (
+        <>
+          {": "}
+          <TypeText text={fn.returnType} owner={owner} flat onLink={open} />
+        </>
+      )}
+    </span>
+  );
+}
+

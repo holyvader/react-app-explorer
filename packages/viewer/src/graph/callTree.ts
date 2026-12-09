@@ -17,7 +17,8 @@ export interface CallSite {
 }
 
 export type CallRow =
-  | { kind: "el"; id: string; via: "hook" | "call" | "action"; kids: CallRow[]; site?: CallSite }
+  /** `member`: the class's method called (`Foo.find(…)`); its rows are then that method's own calls. */
+  | { kind: "el"; id: string; via: "hook" | "call" | "action"; kids: CallRow[]; site?: CallSite; member?: string }
   | { kind: "api"; call: ApiCall; owner: string }
   | { kind: "invalidates"; key: string[]; owner: string; kids: CallRow[] }
   | { kind: "query"; id: string; key: string[]; readers: string[]; line: number }
@@ -61,18 +62,35 @@ export function hasCallTree(s: Snapshot, index: GraphIndex, id: string): boolean
   return CALLERS.has(n.kind) && own(n);
 }
 
-/** What it calls (the project's own: hooks, functions, server actions; not libraries, not types), in source order. */
-export function calleesOf(s: Snapshot, index: GraphIndex, id: string): { id: string; via: "hook" | "call" | "action"; line?: number }[] {
+/**
+ * What it calls (the project's own: hooks, functions, server actions; not libraries, not types), in
+ * source order: a class's methods each on their own (`member`). `inMember`: only the calls made from
+ * that method of it (a class).
+ */
+export function calleesOf(s: Snapshot, index: GraphIndex, id: string, inMember?: string): { id: string; via: "hook" | "call" | "action"; line?: number; member?: string }[] {
   const seen = new Set<string>();
-  const out: { id: string; via: "hook" | "call" | "action"; line?: number }[] = [];
+  const out: { id: string; via: "hook" | "call" | "action"; line?: number; member?: string }[] = [];
   for (const e of index.out.get(id) ?? []) {
     const via = CALLS[e.kind];
     const to = s.nodes[e.to];
-    if (!via || !to || seen.has(e.to) || to.kind === "external" || to.kind === "type" || to.kind === "module") continue;
-    seen.add(e.to);
-    out.push({ id: e.to, via, line: e.line });
+    if (!via || !to || to.kind === "external" || to.kind === "type" || to.kind === "module") continue;
+    // calls the snapshot tells apart (methods: theirs and the caller's); else the edge as one call
+    const calls = e.calls?.filter((c) => inMember === undefined || c.in === inMember) ?? (inMember === undefined || !e.calls ? [{ line: e.line ?? 0, member: undefined }] : []);
+    for (const c of calls) {
+      const key = `${e.to}.${c.member ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ id: e.to, via, line: c.line || e.line, member: c.member });
+    }
   }
-  return out;
+  return out.sort((a, b) => (a.line ?? Infinity) - (b.line ?? Infinity));
+}
+
+/** Within a class's method (its lines), or anywhere when no method is meant. */
+function inMethod(n: GraphNode, member: string | undefined): (line: number | undefined) => boolean {
+  const fn = member ? n.functions?.find((f) => f.name === member) : undefined;
+  if (!fn?.endLine) return () => true;
+  return (line) => line !== undefined && line >= fn.loc.line && line <= fn.endLine!;
 }
 
 /** Who calls it: the elements using it as a hook or invoking it. */
@@ -103,22 +121,25 @@ function refreshed(s: Snapshot, index: GraphIndex, key: string[]): CallRow[] {
 export function callTree(s: Snapshot, index: GraphIndex, rootId: string): { rows: CallRow[]; truncated: boolean } {
   let count = 0;
   let truncated = false;
-  const grow = (id: string, path: ReadonlySet<string>, depth: number): CallRow[] => {
+  const grow = (id: string, path: ReadonlySet<string>, depth: number, member?: string): CallRow[] => {
     const n = s.nodes[id];
     const rows: CallRow[] = [];
-    if (!n || path.has(id) || depth > MAX_DEPTH) return rows;
-    const next = new Set(path).add(id);
+    const self = `${id}.${member ?? ""}`;
+    if (!n || path.has(self) || depth > MAX_DEPTH) return rows;
+    const next = new Set(path).add(self);
+    // a class's method: only what's written in it
+    const here = inMethod(n, member);
     // what it reads itself: React contexts (a context read through a hook shows under that hook)
     const read = new Set<string>();
     for (const h of n.hooksUsed ?? []) {
       const name = contextOfCall(h);
-      if (!name || read.has(name)) continue;
+      if (!name || read.has(name) || !here(h.loc?.line)) continue;
       read.add(name);
       rows.push({ kind: "context", name, owner: id, providers: contextUses(s).get(name)?.providers ?? [], line: h.loc?.line });
     }
     // what it does with data itself: its API calls (leaves), what it invalidates
-    for (const call of n.apiCalls ?? []) rows.push({ kind: "api", call, owner: id });
-    for (const key of n.invalidatesQueries ?? []) rows.push({ kind: "invalidates", key, owner: id, kids: refreshed(s, index, key) });
+    for (const call of n.apiCalls ?? []) if (!member || here(call.line)) rows.push({ kind: "api", call, owner: id });
+    if (!member) for (const key of n.invalidatesQueries ?? []) rows.push({ kind: "invalidates", key, owner: id, kids: refreshed(s, index, key) });
     // libraries' hooks and functions it calls (leaves: a library isn't followed), React's own left out
     const libs = new Set<string>();
     const lib = (name: string, libId: string | undefined, via: "hook" | "call", line?: number) => {
@@ -128,16 +149,16 @@ export function callTree(s: Snapshot, index: GraphIndex, rootId: string): { rows
       rows.push({ kind: "lib", name, lib: libId, via, owner: id, line });
     };
     // (the project's own hooks are calls, rows of their own; a context read is a CONTEXT row)
-    for (const h of n.hooksUsed ?? []) if (isLibraryHook(s, h)) lib(h.hook, h.targetId, "hook", h.loc?.line);
-    for (const c of n.libraryCalls ?? []) lib(c.name, c.lib, "call", c.line);
-    const add = (to: string, via: "hook" | "call" | "action", site?: CallSite) => {
+    for (const h of n.hooksUsed ?? []) if (isLibraryHook(s, h) && here(h.loc?.line)) lib(h.hook, h.targetId, "hook", h.loc?.line);
+    for (const c of n.libraryCalls ?? []) if (here(c.line)) lib(c.name, c.lib, "call", c.line);
+    const add = (to: string, via: "hook" | "call" | "action", site?: CallSite, called?: string) => {
       if (++count > MAX_ROWS) {
         truncated = true;
         return;
       }
-      rows.push({ kind: "el", id: to, via, kids: grow(to, next, depth + 1), site });
+      rows.push({ kind: "el", id: to, via, kids: grow(to, next, depth + 1, called), site, member: called });
     };
-    for (const c of calleesOf(s, index, id)) add(c.id, c.via, c.line ? { from: id, line: c.line } : undefined);
+    for (const c of calleesOf(s, index, id, member)) add(c.id, c.via, c.line ? { from: id, line: c.line } : undefined, c.member);
     return rows;
   };
   const rows = grow(rootId, new Set(), 0);

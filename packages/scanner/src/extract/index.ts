@@ -770,6 +770,15 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
     };
     if (kind === "component" && c.fn?.params[0]) decl.props = propsOf(c.fn.params[0]);
     else if (factoryFn?.params?.[0]) decl.props = propsOf(factoryFn.params[0]);
+    if (c.cls) {
+      // its methods' parameter and return types (the call tree writes a method's signature with them)
+      const parts = (c.cls.body?.body ?? []).flatMap((m: N) => {
+        const fn = m.type === "MethodDefinition" ? m.value : m.type === "PropertyDefinition" && isFunction(m.value) ? m.value : undefined;
+        return fn ? [...fn.params, fn.returnType] : [];
+      });
+      const refs = typeRefsIn(parts);
+      if (refs.length) decl.typeRefs = refs;
+    }
     if (c.fn) {
       const refs = typeRefsIn([...c.fn.params, c.fn.returnType, c.fn.typeParameters]);
       if (refs.length) decl.typeRefs = refs;
@@ -778,7 +787,7 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
 
     const body = c.fn ? c.fn.body : (c.cls?.body ?? c.obj ?? c.factory);
     if (c.fn) decl.returnHash = returnHashOf(c.fn);
-    collectBody(body, decl);
+    collectBody(body, decl, c.fn?.params);
     const navs = navigationsIn(body);
     if (navs.length) decl.navigations = navs;
     const data = dataCallsIn(body);
@@ -875,13 +884,14 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
         params: fn.params.map(paramDef),
         returnType: fn.returnType ? src.slice(fn.returnType.typeAnnotation, 160) : undefined,
         loc: src.loc(m.key.start),
+        endLine: src.loc(m.end).line,
         pos: m.key.start,
       });
     }
     return fns;
   }
 
-  function collectBody(body: N, decl: DeclExtract) {
+  function collectBody(body: N, decl: DeclExtract, params?: N[]) {
     if (!body) return;
     const seenCalls = new Set<string>();
     // Inner functions: top-level statements of the body.
@@ -902,32 +912,57 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
       }
     }
 
+    // what instances are (syntactically: `x = new Foo()`, `x: Foo`, a class's `foo: Foo` / `foo = new
+    // Foo()` field or `constructor(private foo: Foo)`): a call through one (`x.m()`, `this.foo.m()`) is Foo's m
+    const instances = instancesIn(body, params);
+    // in a class: the method (or field) each call is made from
+    const inClass = body.type === "ClassBody";
+    const methodOf = (anc: N[]): string | undefined => {
+      if (!inClass) return undefined;
+      for (let i = anc.length - 1; i >= 0; i--) {
+        const a = anc[i];
+        if ((a.type === "MethodDefinition" || a.type === "PropertyDefinition") && anc[i - 1] === body) return memberName(a.key);
+      }
+      return undefined;
+    };
     walk(body, (n, anc) => {
       if (n.type === "NewExpression") {
         // new Foo() invokes the Foo declaration.
         const callee = unwrap(n.callee);
-        if (callee?.type === "Identifier" && !seenCalls.has(`${callee.name}.`)) {
-          seenCalls.add(`${callee.name}.`);
-          decl.calls.push({ local: callee.name, line: src.loc(n.start).line });
+        const at = methodOf(anc);
+        const key = `${callee?.name}.@${at ?? ""}`;
+        if (callee?.type === "Identifier" && !seenCalls.has(key)) {
+          seenCalls.add(key);
+          decl.calls.push({ local: callee.name, line: src.loc(n.start).line, in: at });
         }
       } else if (n.type === "CallExpression") {
         const callee = unwrap(n.callee);
         let local: string | undefined;
         let member: string | undefined;
+        let via: string | undefined;
         if (callee?.type === "Identifier") local = callee.name;
-        else if (callee?.type === "MemberExpression" && unwrap(callee.object)?.type === "Identifier" && !callee.computed) {
-          local = unwrap(callee.object).name;
+        else if (callee?.type === "MemberExpression" && !callee.computed && callee.property?.type === "Identifier") {
+          const obj = unwrap(callee.object);
           member = callee.property.name;
+          if (obj?.type === "Identifier") {
+            local = obj.name;
+            const cls = instances.get(obj.name);
+            if (cls) [local, via] = [cls, obj.name];
+          } else if (obj?.type === "MemberExpression" && unwrap(obj.object)?.type === "ThisExpression" && !obj.computed && obj.property?.type === "Identifier") {
+            const cls = instances.get(`this.${obj.property.name}`);
+            if (cls) [local, via] = [cls, `this.${obj.property.name}`];
+          }
         }
         if (!local) return;
         const fnName = member ?? local;
         if (HOOK_RE.test(fnName)) {
           decl.hooks.push(hookUsage(n, local, member, anc));
         } else {
-          const key = `${local}.${member ?? ""}`;
+          const at = methodOf(anc);
+          const key = `${local}.${member ?? ""}@${at ?? ""}`;
           if (!seenCalls.has(key)) {
             seenCalls.add(key);
-            decl.calls.push({ local, member, line: src.loc(n.start).line });
+            decl.calls.push({ local, member, line: src.loc(n.start).line, in: at, via });
           }
         }
       } else if (n.type === "Identifier" && !seenCalls.has(`${n.name}.`)) {
@@ -945,6 +980,50 @@ export function extractFile(absPath: string, text: string, stamp: string, resolv
         }
       }
     });
+  }
+
+  /**
+   * Instances in a body, syntactically: a variable or parameter → the class it is (`x = new Foo()`,
+   * `x: Foo`), a class's fields as `this.<name>` (`foo: Foo`, `foo = new Foo()`, `constructor(private
+   * foo: Foo)`). Only a plain type name counts (`Foo`, not `Foo[]` or `Foo | null`).
+   */
+  function instancesIn(body: N, params: N[] = []): Map<string, string> {
+    const out = new Map<string, string>();
+    const typeName = (ann: N | undefined): string | undefined => {
+      const t = ann?.typeAnnotation;
+      return t?.type === "TSTypeReference" && t.typeName?.type === "Identifier" && !t.typeArguments ? t.typeName.name : undefined;
+    };
+    const made = (init: N | undefined): string | undefined => {
+      const e = unwrap(init);
+      return e?.type === "NewExpression" && unwrap(e.callee)?.type === "Identifier" ? unwrap(e.callee).name : undefined;
+    };
+    const binding = (p: N): N | undefined => (p?.type === "AssignmentPattern" ? p.left : p);
+    // the declaration's own parameters (`function useIt(repo: Repo)`)
+    for (const raw of params) {
+      const p = binding(raw);
+      const cls = p?.type === "Identifier" ? typeName(p.typeAnnotation) : undefined;
+      if (cls) out.set(p.name, cls);
+    }
+    walk(body, (n) => {
+      if (n.type === "VariableDeclarator" && n.id?.type === "Identifier") {
+        const cls = typeName(n.id.typeAnnotation) ?? made(n.init);
+        if (cls) out.set(n.id.name, cls);
+      } else if (n.type === "PropertyDefinition" && !n.computed && n.key?.type === "Identifier") {
+        const cls = typeName(n.typeAnnotation) ?? made(n.value);
+        if (cls) out.set(`this.${n.key.name}`, cls);
+      } else if (n.type === "TSParameterProperty") {
+        const p = binding(n.parameter);
+        const cls = p?.type === "Identifier" ? typeName(p.typeAnnotation) : undefined;
+        if (cls) out.set(`this.${p.name}`, cls);
+      } else if (isFunction(n)) {
+        for (const raw of n.params ?? []) {
+          const p = binding(raw);
+          const cls = p?.type === "Identifier" ? typeName(p.typeAnnotation) : undefined;
+          if (cls && !out.has(p.name)) out.set(p.name, cls);
+        }
+      }
+    });
+    return out;
   }
 
   /** Calls / `new` made by module-level code (not inside functions, which are declarations or callbacks). */

@@ -1,6 +1,9 @@
-import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { connect } from "node:net";
-import { createResolver } from "./frames.ts";
+import { lookup } from "node:dns/promises";
+import { createServer, request as httpRequest, type IncomingMessage, type RequestOptions, type Server, type ServerResponse } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { connect, isIP } from "node:net";
+import { connect as tlsConnect } from "node:tls";
+import { createResolver, type GetText } from "./frames.ts";
 import { raePreviewHook } from "./hook.ts";
 
 /*
@@ -17,8 +20,59 @@ const HOOK_PATH = "/__rae_preview/hook.js";
 const RESOLVE_PATH = "/__rae_preview/resolve";
 const TAG = `<script src="${HOOK_PATH}"></script>`;
 
-/** Only dev servers on this machine. */
-export const LOCAL_TARGET = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::\d+)?\/?$/;
+/** A dev server's origin: http(s), a host name or address, a port; nothing else. */
+const ORIGIN = /^https?:\/\/(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])(?::\d+)?$/i;
+
+/**
+ * Addresses a dev server may be at: this machine (loopback) or a private network (a container, a VM,
+ * another machine of the LAN: RFC 1918, carrier-grade NAT, link-local, IPv6 unique-local). A public
+ * address is refused: the preview isn't a way to reach the internet.
+ */
+export function devAddress(ip: string): "loopback" | "private" | undefined {
+  const v4 = /^(?:::ffff:)?(\d+)\.(\d+)\.(\d+)\.(\d+)$/i.exec(ip);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    if (a === 127) return "loopback";
+    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254)) return "private";
+    return undefined;
+  }
+  const v6 = ip.toLowerCase();
+  if (v6 === "::1") return "loopback";
+  if (/^f[cd][0-9a-f]{2}:/.test(v6) || /^fe[89ab][0-9a-f]:/.test(v6)) return "private";
+  return undefined;
+}
+
+/**
+ * Where a dev server's host name points, checked once and kept: every connection then goes to that
+ * address (the name stays in `Host` and TLS), so a name that later resolves elsewhere changes nothing.
+ * Custom names from /etc/hosts (`myapp.test → 127.0.0.1`) work like localhost. Of a name's addresses
+ * (localhost: ::1 and 127.0.0.1) the one the dev server answers on is kept (Vite may listen on ::1 only).
+ */
+async function pin(host: string, port: number): Promise<{ address: string; kind: "loopback" | "private" } | { error: string }> {
+  const bare = host.replace(/^\[|\]$/g, "");
+  const name = bare === "0.0.0.0" ? "localhost" : bare;
+  const all = isIP(name) ? [{ address: name }] : await lookup(name, { all: true }).catch(() => []);
+  if (!all.length) return { error: `${host} doesn't resolve to an address (is it in /etc/hosts?)` };
+  const kinds = all.map((a) => devAddress(a.address));
+  if (kinds.some((k) => !k)) return { error: `${host} points outside this machine and its private network (${all.map((a) => a.address).join(", ")}): only a dev server can be previewed` };
+  const answers = await Promise.all(all.map((a) => reachable(a.address, port)));
+  const i = Math.max(0, answers.indexOf(true));
+  return { address: all[i]!.address, kind: kinds[i]! };
+}
+
+/** Whether something accepts connections at an address and port (within a second). */
+function reachable(address: string, port: number): Promise<boolean> {
+  return new Promise((ok) => {
+    const sock = connect({ host: address, port, timeout: 1000 });
+    const done = (yes: boolean) => {
+      sock.destroy();
+      ok(yes);
+    };
+    sock.once("connect", () => done(true));
+    sock.once("timeout", () => done(false));
+    sock.once("error", () => done(false));
+  });
+}
 
 interface Running {
   server: Server;
@@ -44,12 +98,15 @@ const proxies = (g[PROXIES] = new Map<string, Promise<Running>>());
  */
 export async function startPreview(target: string, root: string, viewer: string): Promise<{ url: string } | { error: string }> {
   if (!/^https?:\/\/[^/]+$/.test(viewer)) return { error: "Unknown viewer origin" };
-  const origin = target.replace(/\/$/, "").replace("://0.0.0.0", "://localhost");
-  if (!LOCAL_TARGET.test(origin)) return { error: "Only a dev server on this machine (http://localhost:…) can be previewed" };
+  const origin = target.replace(/\/$/, "").replace("://0.0.0.0", "://localhost").toLowerCase();
+  if (!ORIGIN.test(origin)) return { error: "Not a dev server's address (http(s)://host:port)" };
   const key = `${origin}|${root}`;
   let p = proxies.get(key);
   if (!p) {
-    p = listen(origin, root, new Set());
+    const u = new URL(origin);
+    const at = await pin(u.hostname, Number(u.port || (u.protocol === "https:" ? 443 : 80)));
+    if ("error" in at) return at;
+    p = listen(origin, root, new Set(), at);
     proxies.set(key, p);
     p.catch(() => proxies.delete(key));
   }
@@ -62,8 +119,38 @@ export async function startPreview(target: string, root: string, viewer: string)
   }
 }
 
-function listen(upstream: string, root: string, viewers: Set<string>): Promise<Running> {
+function listen(upstream: string, root: string, viewers: Set<string>, at: { address: string; kind: "loopback" | "private" }): Promise<Running> {
   const up = new URL(upstream);
+  const tls = up.protocol === "https:";
+  const port = Number(up.port || (tls ? 443 : 80));
+  const servername = isIP(up.hostname.replace(/^\[|\]$/g, "")) ? undefined : up.hostname;
+  // a dev server's certificate on this machine is often its own (self-signed, mkcert): accepted
+  // there; on another machine of the network it must be valid
+  const tlsOptions = { servername, rejectUnauthorized: at.kind !== "loopback" };
+  /** A request to the dev server, at the pinned address. */
+  const upstreamRequest = (opts: RequestOptions, cb: (res: IncomingMessage) => void) =>
+    tls ? httpsRequest({ ...opts, host: at.address, port, ...tlsOptions }, cb) : httpRequest({ ...opts, host: at.address, port }, cb);
+  /** Text of a dev server URL (source maps, scripts), through the same pinned address. */
+  const getText: GetText = (url) =>
+    new Promise((ok) => {
+      const u = new URL(url);
+      const out = upstreamRequest({ method: "GET", path: u.pathname + u.search, headers: { host: up.host, "accept-encoding": "identity" } }, (res) => {
+        if ((res.statusCode ?? 500) >= 400) {
+          res.resume();
+          return ok(undefined);
+        }
+        let s = "";
+        res.setEncoding("utf8");
+        res.on("data", (c: string) => {
+          s += c;
+          if (s.length > 50_000_000) res.destroy();
+        });
+        res.on("end", () => ok(s));
+        res.on("error", () => ok(undefined));
+      });
+      out.on("error", () => ok(undefined));
+      out.end();
+    });
   let self = "";
   let resolver: ReturnType<typeof createResolver>;
   const hookFn = raePreviewHook.toString();
@@ -119,7 +206,7 @@ function listen(upstream: string, root: string, viewers: Set<string>): Promise<R
     const headers = headersFor(req);
     // pages are rewritten: ask for them uncompressed
     headers["accept-encoding"] = "identity";
-    const out = httpRequest({ host: up.hostname, port: up.port || 80, method: req.method, path: req.url, headers }, (upRes) => {
+    const out = upstreamRequest({ method: req.method, path: req.url, headers }, (upRes) => {
       const h: Record<string, string | string[]> = {};
       for (const [k, v] of Object.entries(upRes.headers)) if (v !== undefined) h[k] = v;
       // framed by the viewer, and only by it: the page's own framing rules and CSP give way to that
@@ -127,7 +214,18 @@ function listen(upstream: string, root: string, viewers: Set<string>): Promise<R
       delete h["content-security-policy"];
       delete h["content-security-policy-report-only"];
       h["content-security-policy"] = `frame-ancestors 'self' ${[...viewers].join(" ")}`;
-      if (typeof h.location === "string" && h.location.startsWith(upstream)) h.location = self + h.location.slice(upstream.length);
+      // a redirect to the dev server's own address stays in the preview
+      if (typeof h.location === "string") {
+        try {
+          const loc = new URL(h.location);
+          if (loc.origin === up.origin) h.location = self + loc.pathname + loc.search + loc.hash;
+        } catch {
+          /* relative: as it is */
+        }
+      }
+      // the page is on the proxy's address: a cookie for the dev server's name would be refused there
+      const cookies = h["set-cookie"];
+      if (Array.isArray(cookies)) h["set-cookie"] = cookies.map((c) => c.replace(/;\s*domain=[^;]*/i, ""));
       const html = String(h["content-type"] ?? "").includes("text/html");
       if (!html) {
         res.writeHead(upRes.statusCode ?? 502, upRes.statusMessage, h);
@@ -176,7 +274,7 @@ function listen(upstream: string, root: string, viewers: Set<string>): Promise<R
       socket.destroy();
       return;
     }
-    const upstreamSocket = connect(Number(up.port || 80), up.hostname, () => {
+    const onOpen = () => {
       const headers = headersFor(req);
       const lines = [`${req.method} ${req.url} HTTP/1.1`];
       for (const [k, v] of Object.entries(headers)) for (const one of Array.isArray(v) ? v : [v]) lines.push(`${k}: ${one}`);
@@ -184,7 +282,8 @@ function listen(upstream: string, root: string, viewers: Set<string>): Promise<R
       if (head.length) upstreamSocket.write(head);
       upstreamSocket.pipe(socket);
       socket.pipe(upstreamSocket);
-    });
+    };
+    const upstreamSocket = tls ? tlsConnect({ host: at.address, port, ...tlsOptions }, onOpen) : connect(port, at.address, onOpen);
     const close = () => {
       upstreamSocket.destroy();
       socket.destroy();
@@ -201,7 +300,7 @@ function listen(upstream: string, root: string, viewers: Set<string>): Promise<R
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : 0;
       self = `http://127.0.0.1:${port}`;
-      resolver = createResolver(upstream, self, root);
+      resolver = createResolver(upstream, self, root, getText);
       ok({ server, url: self, root, viewers });
     });
   });

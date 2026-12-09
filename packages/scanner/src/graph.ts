@@ -236,6 +236,10 @@ export function buildGraph(files: Map<string, FileExtract>, info: ProjectInfo) {
       return;
     }
     if (e.specifiers) existing.specifiers = [...new Set([...(existing.specifiers ?? []), ...e.specifiers])];
+    if (e.calls) {
+      const calls = (existing.calls ??= []);
+      for (const c of e.calls) if (!calls.some((x) => x.member === c.member && x.in === c.in)) calls.push(c);
+    }
     if (e.kind === "renders") {
       existing.variants ??= [existing.conditions ?? []];
       existing.variants.push(e.conditions ?? []);
@@ -313,15 +317,20 @@ export function buildGraph(files: Map<string, FileExtract>, info: ProjectInfo) {
       for (const c of d.calls) {
         const t = resolveRef(f, c.local, c.member);
         const target = t && nodes[t.id];
+        // through an instance (`repo.find()`): only a class's method counts (an interface's isn't code)
+        if (c.via && target && target.kind !== "function" && target.kind !== "external") continue;
         if (t && target?.kind === "external") {
-          const name = t.importedName ?? (c.member ? `${c.local}.${c.member}` : c.local);
+          const name = c.via ? `${t.importedName ?? c.local}.${c.member}` : (t.importedName ?? (c.member ? `${c.local}.${c.member}` : c.local));
           if (!libraryCalls.some((l) => l.name === name && l.lib === target.id)) libraryCalls.push({ name, lib: target.id, line: c.line });
           continue;
         }
         if (!target || (target.kind === "module" && !usesExportOf(t, target, mid))) continue;
         // a component called (a helper returning JSX: `{markIconOf(x)}`) or passed as a value renders it
         const kind: EdgeKind = target.kind === "component" ? "renders" : target.kind === "serverAction" ? "invokesAction" : "invokes";
-        addEdge({ from: did, to: target.id, kind, line: kind === "renders" ? undefined : c.line });
+        // which method: the target's (when it has one by that name) and the caller's (in a class)
+        const member = c.member && target.functions?.some((fn) => fn.name === c.member) ? c.member : undefined;
+        const calls = kind === "invokes" && c.line && (member || c.in) ? [{ member, in: c.in, line: c.line }] : undefined;
+        addEdge({ from: did, to: target.id, kind, line: kind === "renders" ? undefined : c.line, calls });
       }
 
       if (libraryCalls.length) node.libraryCalls = libraryCalls;

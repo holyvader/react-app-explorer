@@ -181,6 +181,8 @@ export interface FnDef {
   params: ParamDef[];
   returnType?: string;
   loc: Loc;
+  /** Class methods: their last line. */
+  endLine?: number;
 }
 
 export type ConditionKind =
@@ -347,6 +349,18 @@ export interface Edge {
   via?: Navigation["via"];
   /** Calls (`invokes`, `invokesAction`, `usesHook`): the line in the caller's file of its first call. */
   line?: number;
+  /**
+   * `invokes` into or out of a class: each call, first one per method — `member` the target's method
+   * (`Foo.find()`, `repo.find()` with `repo: Foo`, `this.repo.find()`), `in` the caller's method when
+   * the caller is a class.
+   */
+  calls?: EdgeCall[];
+}
+
+export interface EdgeCall {
+  member?: string;
+  in?: string;
+  line: number;
 }
 
 export interface ScanStats {

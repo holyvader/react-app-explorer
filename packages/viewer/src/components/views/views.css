@@ -202,6 +202,9 @@ html[data-palette="tinted"] .rae-stack .rae-stack__sliver { background-color: va
 .rae-calls__title { display: inline-flex; align-items: center; gap: 8px; }
 .rae-calls__title .rae-calls__name { font-size: calc(14px * var(--rae-text-scale, 1)); }
 .rae-calls__what { font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--fg-subtle); }
+.rae-calls__sig { flex: 0 100 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(12px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); color: var(--fg-muted); margin-left: -4px; }
+.rae-calls__sig .rae-tok--link { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 2px; }
+.rae-calls__param { color: var(--fg); }
 .rae-calls__name { font: 600 calc(13px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); color: var(--fg); white-space: nowrap; }
 .rae-calls__name[data-change="added"] { color: var(--chakra-colors-diff-added-fg); }
 .rae-calls__name[data-change="changed"] { color: var(--chakra-colors-diff-changed-fg); }

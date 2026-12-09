@@ -57,7 +57,15 @@ const safeDecode = (s: string) => {
   }
 };
 
-export function createResolver(upstream: string, self: string, root: string): Resolver {
+/** Fetches a dev server URL's text (the proxy's, through the address it pinned); undefined when it fails. */
+export type GetText = (url: string) => Promise<string | undefined>;
+
+const plainGet: GetText = async (url) => {
+  const res = await fetch(url, { headers: { "accept-encoding": "identity" } }).catch(() => undefined);
+  return res?.ok ? res.text() : undefined;
+};
+
+export function createResolver(upstream: string, self: string, root: string, get: GetText = plainGet): Resolver {
   const maps = new Map<string, Promise<SourceMap | null>>();
   const selfOrigin = parsed(self)?.origin;
   const upstreamOrigin = parsed(upstream)?.origin;
@@ -86,9 +94,7 @@ export function createResolver(upstream: string, self: string, root: string): Re
       return /\.(m|c)?js$/.test(file) && insideRoot(file) ? readFileSync(file, "utf8") : undefined;
     }
     const url = toUpstream(where);
-    if (!url) return undefined;
-    const res = await fetch(url, { headers: { "accept-encoding": "identity" } }).catch(() => undefined);
-    return res?.ok ? res.text() : undefined;
+    return url ? get(url) : undefined;
   };
 
   const readMap = async (where: string): Promise<RawMap | undefined> => {
@@ -98,9 +104,12 @@ export function createResolver(upstream: string, self: string, root: string): Re
       return JSON.parse(readFileSync(file, "utf8")) as RawMap;
     }
     const url = toUpstream(where);
-    if (!url) return undefined;
-    const res = await fetch(url, { headers: { "accept-encoding": "identity" } }).catch(() => undefined);
-    return res?.ok ? ((await res.json().catch(() => undefined)) as RawMap | undefined) : undefined;
+    const text = url ? await get(url) : undefined;
+    try {
+      return text ? (JSON.parse(text) as RawMap) : undefined;
+    } catch {
+      return undefined;
+    }
   };
 
   /** The page's URL on the dev server: the proxy's origin swapped for the dev server's; other hosts refused. */

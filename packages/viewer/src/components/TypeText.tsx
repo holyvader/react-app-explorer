@@ -37,7 +37,7 @@ function Preview({ text, targets }: { text: string; targets: GraphNode[] }) {
  * that add them to the diagram; hovering shows those definitions. `owner` is the node whose
  * annotation this is (its `typeRefs` say what each name resolves to). `flat`: one line, always.
  */
-export function TypeText({ text, owner, block, flat, optional }: { text: string; owner?: GraphNode; block?: boolean; flat?: boolean; /** an optional prop / parameter's type: no `| undefined` */ optional?: boolean }) {
+export function TypeText({ text, owner, block, flat, optional, onLink }: { text: string; owner?: GraphNode; block?: boolean; flat?: boolean; /** an optional prop / parameter's type: no `| undefined` */ optional?: boolean; /** a name clicked: instead of adding it to the diagram (a view that isn't it) */ onLink?: (target: GraphNode) => void }) {
   const snapshot = useExplorer((s) => s.snapshot);
   const [ref, cols] = useCodeColumns<HTMLSpanElement>();
   // folded objects: by default nested ones that'd take several lines (a definition's: any member's
@@ -65,7 +65,7 @@ export function TypeText({ text, owner, block, flat, optional }: { text: string;
     return m;
   }, [lines, snapshot, owner]);
   const targets = [...new Map([...links.values()].filter((n) => n.kind === "type" || n.kind === "external").map((n) => [n.id, n])).values()];
-  const add = (target: GraphNode) => useExplorer.getState().addNodes([target.id], { select: target.id, focus: target.id, anchor: owner?.id ?? null });
+  const add = (target: GraphNode) => (onLink ? onLink(target) : useExplorer.getState().addNodes([target.id], { select: target.id, focus: target.id, anchor: owner?.id ?? null }));
   const render = (t: Tok, key: string) => {
     // a folded object: click to open; an open one's `{`: click to fold it again
     const toggle = t.fold ?? t.unfold;
