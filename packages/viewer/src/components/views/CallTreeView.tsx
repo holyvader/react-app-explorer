@@ -1,15 +1,19 @@
 import { ActionIconButton, ContextMenu, type MenuEntry } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconSelect } from "@rae/design-system/icons";
-import type { GraphNode } from "@rae/schema";
-import { type MouseEvent, useMemo, useState } from "react";
+import type { GraphNode, Snapshot } from "@rae/schema";
+import { type MouseEvent, useEffect, useMemo, useState } from "react";
 import { type CallRow, callersOf, callTree, signatureOf } from "../../graph/callTree.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
-import { useExplorer } from "../../store.ts";
+import { pinnedTree, type StackNode } from "../../graph/renderStack.ts";
+import { pageComponent } from "../../lib/preview.ts";
+import { useExplorer, useRelationFilter } from "../../store.ts";
+import { pinsOf } from "../../lib/treeTabs.ts";
+import { StartTabs } from "./StartTabs.tsx";
 import { showDetails } from "./showDetails.ts";
 import { TypeText } from "../TypeText.tsx";
-import { viewMenuEntries } from "./viewMenu.tsx";
+import { pinEntry, viewMenuEntries } from "./viewMenu.tsx";
 import "./views.css";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
 
@@ -17,6 +21,12 @@ import { StatusSlot, StatusText } from "../StatusBar.tsx";
 const STARTS = new Set(["component", "hook", "function", "serverAction"]);
 /** Levels open at first. */
 const OPEN_DEPTH = 3;
+
+/** Where a tab's call tree starts: a route at its page's component, anything else at itself. */
+function tabStartOf(snapshot: Snapshot, id: string): string {
+  const n = snapshot.nodes[id];
+  return n?.kind === "route" ? (pageComponent(snapshot, n)?.id ?? id) : id;
+}
 
 interface Flat {
   row: CallRow;
@@ -44,6 +54,24 @@ export function CallTreeView() {
     showDetails(t.id);
   };
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[] }>();
+  // the tabs, shared with the Render tree: a tab's call tree starts at it (a route: its page), and
+  // whatever its render tree draws is looked at inside it
+  const allPins = useExplorer((s) => s.treePins);
+  const tab = useExplorer((s) => s.treeTab);
+  const filter = useRelationFilter({ allGroups: true }).libraries;
+  const pins = useMemo(() => pinsOf(snapshot ?? undefined, allPins), [allPins, snapshot]);
+  const activeTab = tab && pins.includes(tab) ? tab : undefined;
+  const scope = useMemo(() => {
+    if (!activeTab || !snapshot || !index) return undefined;
+    const ids = new Set<string>([activeTab, tabStartOf(snapshot, activeTab)]);
+    const walk = (n: StackNode) => {
+      ids.add(n.id);
+      n.kids.forEach(walk);
+    };
+    const t = pinnedTree(snapshot, index, filter, activeTab);
+    if (t) walk(t);
+    return ids;
+  }, [activeTab, snapshot, index, filter]);
 
   // a file: each of its declarations that calls something, a group under its name (in source order),
   // its own module-level calls first; a callable: its tree; anything else (a type…): nothing to show
@@ -84,14 +112,26 @@ export function CallTreeView() {
   }, [tree]);
   const inTree = useMemo(() => new Set(all.flatMap((f) => (f.row.kind === "el" || f.row.kind === "query" ? [f.row.id] : []))), [all]);
 
-  // the selection starts the tree — unless it's already in it (a row clicked, Find): then it's only marked
-  const [seenSelection, setSeenSelection] = useState<string>();
-  if (selectedId !== seenSelection) {
-    setSeenSelection(selectedId);
+  // the selection starts the tree — unless it's already in it (a row clicked, Find): then it's only marked.
+  // A tab shown starts at the selection when its render tree draws it, else at the tab itself; a
+  // selection outside the tab (and its call tree) goes back to All.
+  const [seen, setSeen] = useState<{ sel?: string | null; tab?: string; n: number }>({ n: 0 });
+  const [leave, setLeave] = useState(0);
+  if (selectedId !== seen.sel || activeTab !== seen.tab) {
+    const tabChanged = activeTab !== seen.tab;
+    setSeen({ sel: selectedId, tab: activeTab, n: seen.n + 1 });
     const n = selectedId ? snapshot?.nodes[selectedId] : undefined;
+    const inScope = !!n && !!scope?.has(n.id) && (STARTS.has(n.kind) || n.kind === "module");
+    if (tabChanged && activeTab && snapshot) setRoot(inScope ? n!.id : tabStartOf(snapshot, activeTab));
     // (anything the project scanned: a callable, a file — its declarations' trees — or a type, which has none)
-    if (n && selectedId !== root && !inTree.has(selectedId!) && selectedId !== linked) setRoot(selectedId);
+    else if (n && selectedId !== root && !inTree.has(selectedId!) && selectedId !== linked) {
+      setRoot(selectedId!);
+      if (activeTab && !inScope) setLeave(seen.n + 1);
+    }
   }
+  useEffect(() => {
+    if (leave) useExplorer.getState().setTreeTab(undefined);
+  }, [leave]);
 
   const [open, setOpen] = useState<{ of?: unknown; keys: ReadonlySet<string> }>({ keys: new Set() });
   // (a file: its declarations' groups start closed — open the ones you want)
@@ -117,13 +157,17 @@ export function CallTreeView() {
 
   if (!snapshot || !index) return null;
   const rootNode = root ? snapshot.nodes[root] : undefined;
+  const tabs = <StartTabs snapshot={snapshot} pins={pins} active={activeTab} allLabel="Selection" />;
   if (!rootNode)
     return (
-      <div className="rae-view rae-view--empty">
+      <div className="rae-view rae-calls">
+        {tabs}
+        <div className="rae-view__empty">
         <p>Select a component, hook or function — in the file tree, with Find (⌘F), or in another view — to see what it calls, down to its API calls.</p>
         <StatusSlot side="left">
           <StatusText icon={<IconSelect size={13} aria-hidden />}>Select a component, hook or function to see what it calls</StatusText>
         </StatusSlot>
+        </div>
       </div>
     );
 
@@ -131,13 +175,16 @@ export function CallTreeView() {
   const isFile = rootNode.kind === "module";
   if (!isFile && !STARTS.has(rootNode.kind))
     return (
-      <div className="rae-view rae-view--empty">
+      <div className="rae-view rae-calls">
+        {tabs}
+        <div className="rae-view__empty">
         <p>
           <b>{displayName(rootNode)}</b> is {rootNode.kind === "external" ? "a library" : `a ${KIND_META[rootNode.kind].label.toLowerCase()}`}: it calls nothing, so there's no call tree to show. Select a component, hook, function or file.
         </p>
         <StatusSlot side="left">
           <StatusText icon={<IconSelect size={13} aria-hidden />}>Nothing to show for {displayName(rootNode)}: select a component, hook, function or file</StatusText>
         </StatusSlot>
+        </div>
       </div>
     );
 
@@ -193,7 +240,7 @@ export function CallTreeView() {
   };
   const rowMenu = (e: MouseEvent, id: string) => {
     e.preventDefault();
-    setMenu({ at: { x: e.clientX, y: e.clientY }, entries: viewMenuEntries(id, [{ type: "item", value: "start", label: "Start the call tree here", onSelect: () => setRoot(id) }]) });
+    setMenu({ at: { x: e.clientX, y: e.clientY }, entries: viewMenuEntries(id, [{ type: "item", value: "start", label: "Start the call tree here", onSelect: () => setRoot(id) }, ...((p) => (p ? [p] : []))(pinEntry(id))]) });
   };
   // where a call is: `:111`, a click opens that code at that line (in the caller's file)
   const siteLink = (from: string | undefined, line: number | undefined) => {
@@ -221,6 +268,7 @@ export function CallTreeView() {
 
   return (
     <div className="rae-view rae-calls" aria-label="Call tree">
+      {tabs}
       <div className="rae-view__bar">
         <div className="rae-rtree__tools">
           <span className="rae-calls__title">

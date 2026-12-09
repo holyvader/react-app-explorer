@@ -44,6 +44,11 @@ export function App() {
   const snapshot = useExplorer((s) => s.snapshot);
   const visible = useExplorer((s) => s.visible);
   const viewMode = useExplorer((s) => s.viewMode);
+  // the live preview, once shown, is kept (hidden under the other views) while the same project is open
+  const previewRoot = useExplorer((s) => s.snapshot?.rootDir);
+  const [previewOpenedIn, setPreviewOpenedIn] = useState<string>();
+  if (viewMode === "preview" && previewRoot && previewOpenedIn !== previewRoot) setPreviewOpenedIn(previewRoot);
+  const previewOpened = viewMode === "preview" || (!!previewRoot && previewOpenedIn === previewRoot);
   const { setSnapshot, setSearchOpen } = useExplorer.getState();
   const [list, setList] = useState<SnapshotList>();
   const [loading, setLoading] = useState(false);
@@ -220,7 +225,8 @@ export function App() {
                 {viewMode === "calls" && <CallTreeView />}
                 {viewMode === "tree" && <RenderTreeView />}
                 {viewMode === "code" && <CodeView />}
-                {viewMode === "preview" && <PreviewView />}
+                {/* once opened, the live preview stays mounted (hidden) so its page keeps its state */}
+                {previewOpened && <PreviewView active={viewMode === "preview"} />}
                 {/* ⌘F: find an element in the view shown */}
                 <ViewFind />
                 {/* the Scripts console, over every view: inside the canvas it would be inert outside the diagram */}
