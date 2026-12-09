@@ -1,5 +1,5 @@
-import { ActionIconButton, Button, SegmentedControl, Spinner } from "@rae/design-system";
-import { IconInspect, IconPlay, IconRestart, IconViewPreview } from "@rae/design-system/icons";
+import { ActionIconButton, Button, ContextMenu, type MenuEntry, SegmentedControl, Spinner } from "@rae/design-system";
+import { IconCode, IconInspect, IconPlay, IconRestart, IconViewPreview } from "@rae/design-system/icons";
 import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkerAnswers } from "../../lib/codeEditor.ts";
@@ -10,6 +10,11 @@ import { readSetting, usePersistentState, writeSetting } from "../../lib/setting
 import { useExplorer } from "../../store.ts";
 import { StatusSlot, StatusText } from "../StatusBar.tsx";
 import { ReadOnlyBadge } from "./ReadOnlyBadge.tsx";
+import { NodeTooltip, type TipState } from "../NodeTooltip.tsx";
+import { hasCode } from "../../lib/nodeDiff.ts";
+import { revealInTree } from "../../lib/treeReveal.ts";
+import { showDetails } from "./showDetails.ts";
+import { openInViewEntries } from "./viewMenu.tsx";
 import "./preview.css";
 
 /*
@@ -17,7 +22,9 @@ import "./preview.css";
  * preview proxy (POST /api/preview → scanner/src/preview). The page script reports the components on
  * screen; they're matched to the snapshot here (lib/preview.ts) and the page marks them: changed ones
  * with a border and their name + A / M, every one by name with "All names", the one under the pointer
- * in inspect mode, where a click opens its code. A selection elsewhere (the file tree, Find) flashes
+ * in inspect mode, where a click selects it (the details open on it, the file tree reveals it, its
+ * instances stay outlined); a right-click on one is its menu (Select in inspector, its code, Open in
+ * another view; ⇧ keeps the page's own menu). A selection elsewhere (the file tree, Find) flashes
  * its instances. Any dev server and bundler: nothing in the app is changed.
  */
 
@@ -32,6 +39,24 @@ const originOf = (u: string) => {
 /** Scripts that start a dev server, best first. */
 const DEV_SCRIPTS = ["dev", "start", "serve", "develop"];
 
+/** A component picked on the page: shown in the details (open), revealed in the project tree. */
+function selectInInspector(id: string) {
+  useExplorer.getState().setDetailsOpen(true);
+  showDetails(id);
+  revealInTree();
+}
+
+/** A component's right-click menu on the page. */
+function previewMenu(id: string): MenuEntry[] {
+  const st = useExplorer.getState();
+  const node = st.snapshot?.nodes[id];
+  const entries: MenuEntry[] = [{ type: "item", value: "select", label: "Select in inspector", icon: <IconInspect size={14} />, onSelect: () => selectInInspector(id) }];
+  if (node && hasCode(node)) entries.push({ type: "item", value: "code", label: "Show the code", icon: <IconCode size={14} />, onSelect: () => setTimeout(() => st.showCode(id), 0) });
+  const views = openInViewEntries(id);
+  if (views.length) entries.push({ type: "separator" }, { type: "label", label: "Open in" }, ...views);
+  return entries;
+}
+
 export function PreviewView() {
   const snapshot = useExplorer((s) => s.snapshot);
   if (!snapshot) return null;
@@ -40,6 +65,7 @@ export function PreviewView() {
 
 function Preview({ snapshot }: { snapshot: Snapshot }) {
   const root = snapshot.rootDir;
+  const index = useExplorer((s) => s.index);
   const runs = useScripts((s) => s.runs);
   const info = useScripts((s) => s.info);
   // every address the running scripts printed (a script may start a backend and its UI's dev server)
@@ -63,6 +89,9 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
   const afterPick = useRef(() => {});
   const [labels, setLabels] = usePersistentState<"changed" | "all">("rae.previewLabels", "changed");
   const [page, setPage] = useState<{ href: string; items: PreviewItem[] }>({ href: "", items: [] });
+  const [menu, setMenu] = useState<{ id: string; at: { x: number; y: number } }>();
+  // the component under the pointer while picking: the diagram's tooltip over it (window coordinates)
+  const [tip, setTip] = useState<TipState | null>(null);
   // where the frame starts (a reload starts where the page is); the page's own navigation doesn't touch it
   const [start, setStart] = useState({ path: "/", n: 0 });
   const frame = useRef<HTMLIFrameElement>(null);
@@ -121,9 +150,18 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
       }
       else if (m.type === "pick") {
         const nodeId = matchedRef.current.get(m.id);
-        if (nodeId) useExplorer.getState().showCode(nodeId);
+        if (nodeId) selectInInspector(nodeId);
         // one pick, as a browser's element picker: then the app takes clicks again (⌥-click picks any time)
         afterPick.current();
+      } else if (m.type === "hover") {
+        const nodeId = m.id === undefined ? undefined : matchedRef.current.get(m.id);
+        const r = frame.current.getBoundingClientRect();
+        setTip(nodeId && m.rect ? { id: nodeId, rect: { left: r.left + m.rect.left, top: r.top + m.rect.top, width: m.rect.width, bottom: r.top + m.rect.bottom } } : null);
+      } else if (m.type === "menu") {
+        // a right-click on a component: its menu, where it was (the frame's point in the window)
+        const nodeId = matchedRef.current.get(m.id);
+        const r = frame.current.getBoundingClientRect();
+        if (nodeId) setMenu({ id: nodeId, at: { x: r.left + m.x, y: r.top + m.y } });
       }
     };
     addEventListener("message", onMessage);
@@ -141,8 +179,13 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
     send(marksMsg.current);
   }, [marks, inspect, labels]);
 
-  // a selection elsewhere (the file tree, Find): its instances flash
+  // the element shown in the details: its instances (a file's: its components') outlined while it is;
+  // a new one also flashes (and scrolls to the first)
   const shown = useExplorer((s) => s.inspectedId ?? s.selectedId);
+  const shownIds = useMemo(() => (shown ? [...matched].filter(([, n]) => n === shown || snapshot.nodes[n]?.moduleId === shown).map(([id]) => id) : []), [shown, matched, snapshot]);
+  useEffect(() => {
+    send({ rae: "preview", type: "select", ids: shownIds });
+  }, [shownIds]);
   useEffect(() => {
     if (!shown) return;
     const ids = [...matchedRef.current].filter(([, n]) => n === shown || snapshot.nodes[n]?.moduleId === shown).map(([id]) => id);
@@ -174,7 +217,7 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
       <StatusSlot side="left">
         <StatusText icon={<IconViewPreview size={13} aria-hidden />}>
           {proxyUrl ? `${onScreen} project component${onScreen === 1 ? "" : "s"} on screen` : "Not connected to a dev server"}
-          {proxyUrl ? (inspect ? " · click a component to open its code" : " · ⌥-click a component to open its code") : ""}
+          {proxyUrl ? (inspect ? " · click a component to select it" : " · ⌥-click or right-click a component to select it") : ""}
         </StatusText>
         {(["added", "changed", "removed"] as const).map((c) =>
           counts[c] ? (
@@ -208,7 +251,7 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
         <ActionIconButton label="Reload" icon={<IconRestart />} size="2xs" disabled={!proxyUrl} onClick={() => go(path)} />
         <span className="rae-preview__sep" />
         <ActionIconButton
-          label={inspect ? "Inspect: on — click a component to open its code (then it turns off; ⌥-click picks any time)" : "Inspect: pick a component to open its code (or ⌥-click one any time)"}
+          label={inspect ? "Inspect: on — click a component to select it (then it turns off; ⌥-click picks any time)" : "Inspect: pick a component to see its details (or ⌥-click one any time)"}
           icon={<IconInspect />}
           size="2xs"
           variant={inspect ? "subtle" : "ghost"}
@@ -269,6 +312,11 @@ function Preview({ snapshot }: { snapshot: Snapshot }) {
           src={proxyUrl + start.path}
         />
       )}
+      {/* (it doesn't take the pointer: picking goes on under it) */}
+      <div className="rae-preview__tip">
+        <NodeTooltip tip={tip} snapshot={snapshot} index={index ?? undefined} onOpenDiff={() => {}} onPointerEnter={() => {}} onPointerLeave={() => {}} />
+      </div>
+      <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} title={menu ? snapshot.nodes[menu.id]?.name : undefined} entries={menu ? previewMenu(menu.id) : []} />
     </div>
   );
 }

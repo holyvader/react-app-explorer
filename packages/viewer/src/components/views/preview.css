@@ -9,3 +9,6 @@
 .rae-preview__frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
 .rae-preview__empty { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--fg-muted); padding: 24px; text-align: center; }
 .rae-preview__empty p { margin: 0; }
+
+/* the diagram's tooltip over a component while picking: it never takes the pointer (picking goes on) */
+.rae-preview__tip .rae-tip { pointer-events: none; }

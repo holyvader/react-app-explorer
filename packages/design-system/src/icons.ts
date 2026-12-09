@@ -40,6 +40,7 @@ export {
   ExternalLink as IconOpen,
   Copy as IconCopy,
   Trash2 as IconClear,
+  Trash2 as IconTrash,
   Upload as IconUpload,
   LayoutGrid as IconLayout,
   History as IconHistory,

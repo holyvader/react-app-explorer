@@ -36,6 +36,10 @@ export function raePreviewHook(viewers: string[]): void {
   let labelsAll = false;
   let hover: number | undefined;
   let flash: { ids: number[]; until: number } | undefined;
+  /** The element shown in the viewer's details: each of its instances outlined, until another is. */
+  let selected = new Set<number>();
+  /** The hover last told the viewer (id and box), so it's said once per change. */
+  let hoverSaid = "";
   let lastSent = "";
 
   // only the viewers that started the proxy hear from this page, and only they are listened to
@@ -214,13 +218,14 @@ export function raePreviewHook(viewers: string[]): void {
     .box[data-plain] { border: 1px dashed rgba(90, 110, 140, .55); }
     .box[data-hover] { border: 2px solid #3b82f6; background: rgba(59, 130, 246, .08); }
     .box[data-flash] { border: 2px solid #3b82f6; background: rgba(59, 130, 246, .16); }
+    .box[data-selected] { border: 2px solid #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, .18); }
     .tag { position: absolute; left: -2px; top: -2px; transform: translateY(-100%); display: inline-flex; align-items: center; gap: 4px;
       font: 500 10.5px/16px ui-sans-serif, system-ui, sans-serif; padding: 0 5px; border-radius: 3px 3px 3px 0; white-space: nowrap;
       background: #1f2937; color: #f3f4f6; }
     .box[data-inside] .tag { transform: none; border-radius: 0 0 3px 0; }
     .box[data-change=added] .tag { background: #e6f6ec; color: #1d6b3d; border: 1px solid #2f9e5b; }
     .box[data-change=changed] .tag { background: #fff2e0; color: #9a5800; border: 1px solid #e8890c; }
-    .box[data-hover] .tag, .box[data-flash] .tag { background: #3b82f6; color: #fff; border: 0; }
+    .box[data-hover] .tag, .box[data-flash] .tag, .box[data-selected] .tag { background: #3b82f6; color: #fff; border: 0; }
     .letter { font-weight: 700; font-size: 9.5px; line-height: 13px; padding: 0 3px; border-radius: 2px; color: #fff; }
     .letter[data-c=added] { background: #2f9e5b; }
     .letter[data-c=changed] { background: #e8890c; }
@@ -238,8 +243,9 @@ export function raePreviewHook(viewers: string[]): void {
     requestAnimationFrame(() => {
       painting = false;
       mount();
-      const drawn: { id: number; mark?: { label: string; change?: string }; kind: "mark" | "hover" | "flash" }[] = [];
-      for (const [id, mark] of marks) if (insts.has(id) && (mark.change || labelsAll)) drawn.push({ id, mark, kind: "mark" });
+      const drawn: { id: number; mark?: { label: string; change?: string }; kind: "mark" | "hover" | "flash" | "selected" }[] = [];
+      for (const [id, mark] of marks) if (insts.has(id) && !selected.has(id) && (mark.change || labelsAll)) drawn.push({ id, mark, kind: "mark" });
+      for (const id of selected) if (insts.has(id) && id !== hover) drawn.push({ id, mark: marks.get(id), kind: "selected" });
       if (flash && flash.until > Date.now()) for (const id of flash.ids) if (insts.has(id)) drawn.push({ id, mark: marks.get(id), kind: "flash" });
       if (hover !== undefined && insts.has(hover)) drawn.push({ id: hover, mark: marks.get(hover), kind: "hover" });
       const boxes: HTMLElement[] = [];
@@ -269,6 +275,7 @@ export function raePreviewHook(viewers: string[]): void {
         box.className = "box";
         if (d.kind === "hover") box.dataset.hover = "";
         else if (d.kind === "flash") box.dataset.flash = "";
+        else if (d.kind === "selected") box.dataset.selected = "";
         else if (change) box.dataset.change = change;
         else box.dataset.plain = "";
         if (r.top < 18) box.dataset.inside = "";
@@ -289,12 +296,20 @@ export function raePreviewHook(viewers: string[]): void {
         boxes.push(box);
       }
       layer.replaceChildren(...boxes);
+      // the component under the pointer while picking, and its box: the viewer's tooltip over it
+      // (said again when it moves: a scroll, a resize; none when it's left)
+      const hr = hover !== undefined && insts.has(hover) ? rectOf(insts.get(hover)!) : undefined;
+      const said = hr && hover !== undefined ? `${hover}|${Math.round(hr.left)}|${Math.round(hr.top)}|${Math.round(hr.width)}|${Math.round(hr.height)}` : "";
+      if (said !== hoverSaid) {
+        hoverSaid = said;
+        post(hr && hover !== undefined ? { type: "hover", id: hover, rect: { left: hr.left, top: hr.top, width: hr.width, bottom: hr.bottom } } : { type: "hover" });
+      }
     });
   };
   addEventListener("scroll", paint, { capture: true, passive: true });
   addEventListener("resize", paint);
   setInterval(() => {
-    if (marks.size || hover !== undefined) paint();
+    if (marks.size || hover !== undefined || selected.size) paint();
   }, 400);
 
   // ── inspect: hover and pick ──────────────────────────────────────────────────────────────────────
@@ -349,7 +364,22 @@ export function raePreviewHook(viewers: string[]): void {
     e.preventDefault();
     e.stopImmediatePropagation();
   };
-  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "dblclick", "auxclick", "contextmenu"]) addEventListener(type, swallow, { capture: true });
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "dblclick", "auxclick"]) addEventListener(type, swallow, { capture: true });
+  // a right-click on a component: the viewer's menu for it (Select in inspector…) at that point in the
+  // frame; ⇧ keeps the page's own menu, and elsewhere the page has it as always
+  addEventListener(
+    "contextmenu",
+    (ev) => {
+      const e = ev as MouseEvent;
+      if (e.shiftKey) return;
+      const id = instAt(e.target as Element);
+      if (id === undefined) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      post({ type: "menu", id, x: e.clientX, y: e.clientY });
+    },
+    { capture: true },
+  );
   addEventListener(
     "click",
     (e) => {
@@ -378,6 +408,9 @@ export function raePreviewHook(viewers: string[]): void {
       inspect = !!m.inspect;
       labelsAll = m.labels === "all";
       if (!inspect) hover = undefined;
+      paint();
+    } else if (m.type === "select") {
+      selected = new Set((Array.isArray(m.ids) ? m.ids : []).filter((id: unknown): id is number => typeof id === "number"));
       paint();
     } else if (m.type === "highlight") {
       const ids = (m.ids as number[]).filter((id) => insts.has(id));

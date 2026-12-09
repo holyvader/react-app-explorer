@@ -7,6 +7,8 @@ import { hasCode } from "../../lib/nodeDiff.ts";
 import { useExplorer } from "../../store.ts";
 import { askClaude } from "../nodeMenu.tsx";
 import { showDetails } from "./showDetails.ts";
+import { VIEWS } from "../../lib/views.tsx";
+import { openInView } from "./follow.ts";
 
 const I = 14;
 /** A pick from these menus shows the details: the panel opens if it was collapsed. */
@@ -79,4 +81,21 @@ export function usesMenuEntries(ids: string[]): MenuEntry[] {
     const Icon = n ? KIND_META[n.kind].icon : undefined;
     return { type: "item", value: id, label: n?.name ?? id, icon: Icon ? <Icon size={I} /> : undefined, hint: n?.filePath.split("/").pop(), onSelect: () => reveal(id) };
   });
+}
+
+/**
+ * "Open in": the other main views an element can be shown in (not the one on screen, nor Live
+ * preview, which shows the running app, not an element); the Code view only for one with a file.
+ */
+export function openInViewEntries(id: string, prefix?: string): MenuEntry[] {
+  const st = useExplorer.getState();
+  const node = st.snapshot?.nodes[id];
+  if (!node || node.kind === "external") return [];
+  return VIEWS.filter((v) => v.value !== st.viewMode && v.value !== "preview" && (v.value !== "code" || !!node.filePath)).map((v) => ({
+    type: "item" as const,
+    value: `view:${v.value}`,
+    label: prefix ? `${prefix} ${v.label}` : v.label,
+    icon: v.icon,
+    onSelect: later(() => openInView(id, v.value)),
+  }));
 }

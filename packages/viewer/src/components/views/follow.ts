@@ -1,6 +1,6 @@
 import { FOLDER_PREFIX } from "../../graph/drawn.ts";
 import { biggestRoot, placeHolds, rootHolding, stackRoots } from "../../graph/renderStack.ts";
-import { isStackView, relationFilterOf, useExplorer } from "../../store.ts";
+import { isStackView, relationFilterOf, useExplorer, type ViewMode } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
 import { openNodeInCode } from "../../lib/codeEditor.ts";
 
@@ -35,4 +35,12 @@ export function openLinked(id: string, opts: Parameters<ReturnType<typeof useExp
   showDetails(id);
   followInView(id);
   if (st.viewMode === "code") openNodeInCode(id);
+}
+
+/** "Open in Render tree" (the details' bar, Live preview's menu): that view, at the element. */
+export function openInView(id: string, mode: ViewMode) {
+  const st = useExplorer.getState();
+  st.setDetailsOpen(true);
+  if (st.viewMode !== mode) st.setViewMode(mode);
+  openLinked(id);
 }

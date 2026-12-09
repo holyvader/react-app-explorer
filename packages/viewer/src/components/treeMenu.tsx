@@ -1,10 +1,11 @@
 import type { MenuEntry } from "@rae/design-system";
-import { IconFocus, IconModule, IconPlus, IconRoute } from "@rae/design-system/icons";
+import { IconFocus, IconModule, IconPlus, IconRoute, IconTrash } from "@rae/design-system/icons";
+import { askDelete, canDelete } from "../lib/deleteFile.ts";
 import { impactOf } from "../graph/impact.ts";
 import type { TreeNode } from "../graph/tree.ts";
 import { useExplorer } from "../store.ts";
 import { nodeMenuEntries } from "./nodeMenu.tsx";
-import { pinEntry, viewMenuEntries } from "./views/viewMenu.tsx";
+import { openInViewEntries, pinEntry, viewMenuEntries } from "./views/viewMenu.tsx";
 
 const I = 14;
 /** Node-menu entries that only make sense for an element on the diagram. */
@@ -26,7 +27,7 @@ export function treeMenuEntries(n: TreeNode, changesView: boolean): MenuEntry[] 
   if (st.viewMode !== "diagram") {
     if (!id || !s.nodes[id]) return [];
     const pin = pinEntry(id);
-    return viewMenuEntries(id, pin ? [pin] : []);
+    return withDelete(id, viewMenuEntries(id, pin ? [pin] : []));
   }
   const drawn = new Set(st.graph.elements.map((e) => e.id));
   const entries: MenuEntry[] = [];
@@ -51,7 +52,19 @@ export function treeMenuEntries(n: TreeNode, changesView: boolean): MenuEntry[] 
   const routes = routesEntry(changesView);
   if (routes) entries.push(...(entries.length ? [{ type: "separator" } as const] : []), routes);
   // no doubled or trailing separators
-  return entries.filter((e, i, all) => e.type !== "separator" || (i > 0 && i < all.length - 1 && all[i - 1]!.type !== "separator"));
+  return withDelete(id, entries).filter((e, i, all) => e.type !== "separator" || (i > 0 && i < all.length - 1 && all[i - 1]!.type !== "separator"));
+}
+
+/**
+ * Last in a row's menu: "Show in Render tree" … (the other main views, as the details' Open in), then
+ * a file's "Delete file…" (asks first, listing what uses it). Any main view.
+ */
+function withDelete(id: string | undefined, entries: MenuEntry[]): MenuEntry[] {
+  if (!id) return entries;
+  const views = openInViewEntries(id, "Show in");
+  const out = views.length ? [...entries, { type: "separator" } as const, ...views] : entries;
+  if (!canDelete(id)) return out;
+  return [...out, { type: "separator" }, { type: "item", value: "delete", label: "Delete file…", icon: <IconTrash size={I} />, onSelect: () => setTimeout(() => askDelete(id), 0) }];
 }
 
 /** "Show all routes" (Files view), or "Show the routes this diff affects" (Changes view); asks first when many. */

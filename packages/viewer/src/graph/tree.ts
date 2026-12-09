@@ -1,5 +1,6 @@
 import type { Snapshot } from "@rae/schema";
 import { isFiltered, type LibraryFilter, packageOf } from "./packages.ts";
+import { opensInCode } from "../lib/codeFiles.ts";
 
 /*
  * The scanned model as a tree, for the picker: folders → files → their declarations, then the
@@ -49,7 +50,8 @@ export function buildTree(s: Snapshot, filter: LibraryFilter): TreeNode[] {
     }
   }
   for (const n of Object.values(s.nodes)) {
-    if ((n.kind !== "module" && !n.file) || isFiltered(n, filter)) continue;
+    // (a stylesheet or JSON file the Code view opens is listed whatever the diagram's asset setting)
+    if ((n.kind !== "module" && !n.file) || (isFiltered(n, filter) && !(n.asset && opensInCode(n)))) continue;
     const slash = n.filePath.lastIndexOf("/");
     const parent = slash < 0 || n.filePath.startsWith("..") ? root : folderFor(n.filePath.slice(0, slash));
     const decls = (declsOf.get(n.id) ?? []).sort((a, b) => (s.nodes[a.id!]?.loc?.line ?? 0) - (s.nodes[b.id!]?.loc?.line ?? 0));

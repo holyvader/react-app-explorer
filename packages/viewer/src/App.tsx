@@ -7,6 +7,7 @@ import { AgentPanel } from "./components/agent/AgentPanel.tsx";
 import { Canvas } from "./components/Canvas.tsx";
 import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
 import { FormatterTrust } from "./components/views/FormatterTrust.tsx";
+import { DeleteFileDialog } from "./components/DeleteFileDialog.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
 import { SettingsModal } from "./components/settings/SettingsModal.tsx";
 import { CallTreeView } from "./components/views/CallTreeView.tsx";
@@ -273,6 +274,7 @@ export function App() {
       <ProjectsModal open={snapshotsOpen} onOpenChange={setSnapshotsOpen} list={list} current={snapshot?.rootDir} onDeleted={(removed) => void afterDelete(removed)} />
       <ConfirmExpansion />
       <FormatterTrust />
+      <DeleteFileDialog />
     </ReactFlowProvider>
   );
 }

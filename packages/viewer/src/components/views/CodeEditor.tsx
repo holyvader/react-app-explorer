@@ -27,6 +27,7 @@ import {
 } from "../../lib/codeEditor.ts";
 import { editorHooks, FROM_DISK, keyOf, minimalChange, session, stateKey } from "../../lib/codeEditorSession.ts";
 import { codeExtensions, type DiffMark, indentConf, indentExtensions, offsetOf, setDiffMarks, setPeek } from "../../lib/codeMirror.ts";
+import { readOnlyFile } from "../../lib/codeFiles.ts";
 import { DEFAULT_FORMATTER, formatterKnown, loadFormatter } from "../../lib/formatter.ts";
 import { isComparison, sourceOf } from "../../lib/diff.ts";
 import { diffLines } from "../../lib/lineDiff.ts";
@@ -104,7 +105,8 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
     const text = loaded?.text;
     const twin = session.files.get(stateKey(side === "left" ? "right" : "left", key));
     if (!f && (text !== undefined || twin)) {
-      const readOnly = !editable || !!loaded?.truncated;
+      // (stylesheets: read only for now)
+      const readOnly = !editable || !!loaded?.truncated || readOnlyFile(file);
       // indentation: the project formatter's when known, else asked and set when it answers
       const fmt = formatterKnown(snapshot.rootDir, file);
       const state = EditorState.create({ doc: twin?.state.doc ?? text, selection: twin?.state.selection, extensions: codeExtensions(file, readOnly, editorHooks, (fmt ?? DEFAULT_FORMATTER).indent) });

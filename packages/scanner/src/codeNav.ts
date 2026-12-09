@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
-import { readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { SyntaxKind } from "typescript/ast";
 import { getNameOfDeclaration } from "typescript/ast/utils";
@@ -279,6 +280,43 @@ export function saveFile(root: string, file: string, text: string, expected?: st
     return { saved: true };
   } catch (e) {
     return { saved: false, error: (e as Error).message };
+  }
+}
+
+/**
+ * A project file deleted from the file tree: moved to the Trash (macOS; it can be put back), else
+ * removed. Only a file (not a folder) inside the project, its real path too (no link leading out).
+ */
+export function deleteFile(root: string, file: string, trash = process.platform === "darwin" ? join(homedir(), ".Trash") : undefined): { deleted: boolean; trashed?: boolean; error?: string } {
+  const top = resolve(root);
+  const path = join(top, file);
+  try {
+    const st = lstatSync(path);
+    if (!st.isFile() && !st.isSymbolicLink()) return { deleted: false, error: "Only a file can be deleted here" };
+    const realTop = realpathSync(top);
+    const realDir = realpathSync(dirname(path));
+    if (realDir !== realTop && !realDir.startsWith(realTop + sep)) return { deleted: false, error: "The file isn't inside the project" };
+    let trashed = false;
+    {
+      if (trash && existsSync(trash)) {
+        const name = basename(path);
+        const dot = name.lastIndexOf(".");
+        let to = join(trash, name);
+        for (let i = 2; existsSync(to); i++) to = join(trash, dot > 0 ? `${name.slice(0, dot)} ${i}${name.slice(dot)}` : `${name} ${i}`);
+        try {
+          renameSync(path, to);
+          trashed = true;
+        } catch (e) {
+          // only on another volume is it removed instead; anything else (no permission): said, kept
+          if ((e as NodeJS.ErrnoException).code !== "EXDEV") return { deleted: false, error: `Couldn't move it to the Trash: ${(e as Error).message}` };
+        }
+      }
+    }
+    if (!trashed) unlinkSync(path);
+    setBuffer(root, file, null);
+    return { deleted: true, trashed };
+  } catch (e) {
+    return { deleted: false, error: (e as Error).message };
   }
 }
 
@@ -1137,6 +1175,13 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
     if (typeof b.text !== "string") return { status: 400, body: { error: "text is required" } };
     const r = saveFile(b.path, b.file, b.text, typeof b.expected === "string" ? b.expected : undefined);
     return { status: r.conflict ? 409 : r.error ? 500 : 200, body: r };
+  }
+  if (op === "delete") {
+    if (method !== "POST") return { status: 405, body: { error: "POST only" } };
+    const b = (body ?? {}) as { path?: unknown; file?: unknown };
+    if (typeof b.path !== "string" || typeof b.file !== "string" || !b.file || b.file.split(/[\\/]/).includes("..") || isAbsolute(b.file)) return { status: 400, body: { error: "path and a file inside it are required" } };
+    const r = deleteFile(b.path, b.file);
+    return { status: r.error ? 400 : 200, body: r };
   }
   if (op === "formatter" || op === "format") {
     // the project's formatter: which one and its indentation (GET); a text formatted with it (POST)

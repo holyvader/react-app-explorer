@@ -1,6 +1,8 @@
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, type CompletionResult, completionKeymap, completionStatus, startCompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { css } from "@codemirror/lang-css";
 import { javascript } from "@codemirror/lang-javascript";
+import { json, jsonParseLinter } from "@codemirror/lang-json";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { type Diagnostic, linter, lintKeymap } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
@@ -28,6 +30,7 @@ import { tags as t } from "@lezer/highlight";
 import type { CodeCompletion, CodeHover, CodeProblem } from "./api.ts";
 import { completionClass, completionParts, picking, type RaeCompletion, toOptions } from "./completion.ts";
 import { typeView } from "./typeView.ts";
+import { isJsonFile, isScriptFile } from "./codeFiles.ts";
 
 /*
  * The Code view's editor (CodeMirror 6): TypeScript / JSX colours in the app's syntax tokens, folding,
@@ -173,13 +176,14 @@ const theme = EditorView.theme({
   ".cm-raeDiff[data-diff=removed]": { height: "2px", backgroundColor: "var(--chakra-colors-diff-removed-solid, var(--chakra-colors-diff-removed-fg))" },
 });
 
-/** The language of a file by its extension: TypeScript / JavaScript, with JSX where it can be. */
+/** The language of a file by its extension: TypeScript / JavaScript (JSX where it can be), JSON, CSS. */
 function language(file: string): Extension {
   const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase();
   if (ext === "ts" || ext === "mts" || ext === "cts") return javascript({ typescript: true });
   if (ext === "tsx") return javascript({ typescript: true, jsx: true });
   if (ext === "js" || ext === "mjs" || ext === "cjs" || ext === "jsx") return javascript({ jsx: true });
-  if (ext === "json") return javascript();
+  if (ext === "json" || ext === "jsonc") return json();
+  if (ext === "css" || ext === "scss" || ext === "less") return css();
   return [];
 }
 
@@ -340,6 +344,7 @@ export function indentExtensions(indent: { tabs: boolean; width: number }): Exte
 }
 
 export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks, indent: { tabs: boolean; width: number } = { tabs: false, width: 2 }): Extension[] {
+  const script = isScriptFile(file);
   // the last answer, narrowed here as you type (asked again when it was cut, or the word moved)
   let last: { from: number; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; line: number; col: number } | undefined;
   // ⌃Space again at the same word: globals and names to import match by humps too
@@ -459,9 +464,11 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     highlightActiveLine(),
     highlightSelectionMatches({ highlightWordAroundCursor: true, minSelectionLength: 2 }),
     search({ top: true }),
-    autocompletion({ override: [complete], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts, optionClass: completionClass }),
-    Prec.highest([ctrlSpace, keymap.of(completionKeys)]),
-    linter(
+    // the checker's (hover, completion, problems): scripts only; JSON's syntax checked here
+    script ? autocompletion({ override: [complete], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts, optionClass: completionClass }) : [],
+    script ? Prec.highest([ctrlSpace, keymap.of(completionKeys)]) : [],
+    isJsonFile(file) && !readOnly ? linter(jsonParseLinter(), { delay: 250 }) : [],
+    script ? linter(
       async (view) => {
         if (!hooks.checker()) return [];
         const doc = view.state.doc;
@@ -469,8 +476,8 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
         return problems ? toDiagnostics(doc, problems) : [];
       },
       { delay: 250 },
-    ),
-    hoverTooltip(
+    ) : [],
+    !script ? [] : hoverTooltip(
       async (view, pos) => {
         if (!hooks.checker()) return null;
         const at = nameAt(view.state, pos);

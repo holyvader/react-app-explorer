@@ -23,6 +23,7 @@ import { CacheView, MiddlewareView, RouteInfoView } from "./details/Route.tsx";
 import { NodeChip, RelationList } from "./details/Relations.tsx";
 import { DiffLines, DiffView } from "./details/Diff.tsx";
 import { NodeActionBar } from "./details/NodeActionBar.tsx";
+import { DetailsViewActions } from "./details/DetailsViewActions.tsx";
 import { boundaryOf } from "../lib/boundary.ts";
 import { DECLARES_SECTION } from "../lib/features.ts";
 import { displayName, indexFolderOf } from "../lib/displayName.ts";
@@ -136,6 +137,7 @@ export function DetailsPanel() {
       }}
     >
       <PanelBar label="Details" sticky>
+        <DetailsViewActions id={node.id} />
         <ActionIconButton label="Minimize the details" icon={<IconDetailsClose />} size="2xs" color="fg.subtle" onClick={() => useExplorer.getState().setDetailsOpen(false)} />
         <ActionIconButton label="Close" icon={<IconClose />} size="2xs" color="fg.subtle" onClick={closeDetails} />
       </PanelBar>

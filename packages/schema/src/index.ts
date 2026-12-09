@@ -766,8 +766,14 @@ export type PreviewFromPage =
   | { rae: "preview"; type: "ready"; href: string }
   /** `react`: React's build in the page (`prod` has no names or call sites to match), `none` when no React reported in. */
   | { rae: "preview"; type: "tree"; href: string; items: PreviewItem[]; react: "dev" | "prod" | "none" }
-  | { rae: "preview"; type: "pick"; id: number };
+  | { rae: "preview"; type: "pick"; id: number }
+  /** A right-click on a component: the viewer's menu for it, at that point in the frame. */
+  | { rae: "preview"; type: "menu"; id: number; x: number; y: number }
+  /** The component under the pointer while picking, its box in the frame (none: left): the viewer's tooltip. */
+  | { rae: "preview"; type: "hover"; id?: number; rect?: { left: number; top: number; width: number; bottom: number } };
 
 export type PreviewToPage =
   | { rae: "preview"; type: "marks"; marks: PreviewMark[]; inspect: boolean; labels: "changed" | "all" }
-  | { rae: "preview"; type: "highlight"; ids: number[] };
+  | { rae: "preview"; type: "highlight"; ids: number[] }
+  /** The element shown in the details: its instances outlined until another (none: `[]`). */
+  | { rae: "preview"; type: "select"; ids: number[] };

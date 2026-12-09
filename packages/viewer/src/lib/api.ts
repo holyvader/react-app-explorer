@@ -351,3 +351,9 @@ export async function formatCode(dir: string, file: string, text: string, allow:
   const res = await fetch("/api/code/format", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text, allow }) });
   return (await res.json()) as { text?: string; formatter?: string; error?: string; notAllowed?: boolean };
 }
+
+/** Deletes a project file (moved to the Trash on macOS). */
+export async function deleteCodeFile(dir: string, file: string): Promise<{ deleted: boolean; trashed?: boolean; error?: string }> {
+  const res = await fetch("/api/code/delete", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file }) });
+  return (await res.json()) as { deleted: boolean; trashed?: boolean; error?: string };
+}

@@ -4,6 +4,7 @@ import { openCode, openPalette, useCodeEditor } from "../../lib/codeEditor.ts";
 import { fuzzyScore } from "../../lib/fuzzy.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
 import { hasCode } from "../../lib/nodeDiff.ts";
+import { opensInCode } from "../../lib/codeFiles.ts";
 import { useExplorer } from "../../store.ts";
 
 const LIMIT = 60;
@@ -38,7 +39,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
 
-  const files = useMemo(() => (snapshot ? Object.values(snapshot.nodes).filter((n) => n.kind === "module" && hasCode(n)) : []), [snapshot]);
+  const files = useMemo(() => (snapshot ? Object.values(snapshot.nodes).filter((n) => n.kind === "module" && opensInCode(n)) : []), [snapshot]);
   const symbols = useMemo(() => {
     if (!snapshot || !file) return [] as GraphNode[];
     return Object.values(snapshot.nodes)

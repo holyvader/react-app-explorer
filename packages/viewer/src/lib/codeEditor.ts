@@ -1,3 +1,4 @@
+import { opensInCode } from "./codeFiles.ts";
 import type { GraphNode, NodeId, Snapshot } from "@rae/schema";
 import { create } from "zustand";
 import type { GraphIndex } from "../graph/relations.ts";
@@ -5,7 +6,6 @@ import { useExplorer } from "../store.ts";
 import { type CodeLocation, type CodeProblem, fetchCodeNav as askCodeNav, fetchRename, type RenamePlan, saveCode, type SearchOptions, searchInFiles, sendBuffer } from "./api.ts";
 import { codeLinks } from "./codeLinks.ts";
 import { isComparison, sourceOf } from "./diff.ts";
-import { hasCode } from "./nodeDiff.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 import { textHash } from "./textHash.ts";
 
@@ -287,6 +287,26 @@ export function moveToOtherGroup(file: string) {
 }
 
 /** Closes the focused group: its tabs not open in the other one move there (a tab's changes are never dropped). */
+/** A file deleted: its tabs go from both groups, unsaved changes and all (nothing is left to save to). */
+export function dropFile(file: string) {
+  discardBuffer(file);
+  const s = useCodeEditor.getState();
+  const drop = (tabs: string[], active: string | undefined) => {
+    const at = tabs.indexOf(file);
+    const left = tabs.filter((t) => t !== file);
+    return { tabs: left, active: active === file ? (left[at] ?? left[at - 1]) : active };
+  };
+  if (!s.tabs.includes(file) && !s.other?.tabs.includes(file)) return;
+  const here = drop(s.tabs, s.active);
+  const other = s.other && drop(s.other.tabs, s.other.active);
+  const { [file]: _, ...caret } = s.caret;
+  useCodeEditor.setState({ ...here, other, caret, reveal: s.reveal + 1 });
+  // a group left empty: the other one is all there is
+  if (other && !other.tabs.length) useCodeEditor.setState({ other: undefined, side: "left" });
+  else if (other && !here.tabs.length) closeGroup();
+  persist();
+}
+
 export function closeGroup() {
   const s = useCodeEditor.getState();
   if (!s.other) return;
@@ -423,7 +443,7 @@ export async function peekDeclaration(pos: CodePos, name: string) {
 
 /** A graph node's place: its file, at its declaration's line (a file from the top). */
 export function nodePos(n: GraphNode): CodePos | undefined {
-  if (!hasCode(n) || !n.filePath) return undefined;
+  if (!opensInCode(n) || !n.filePath) return undefined;
   return { file: n.filePath, line: n.kind === "module" ? 1 : (n.loc?.line ?? 1), col: n.kind === "module" || !n.loc ? undefined : n.loc.col - 1 };
 }
 
