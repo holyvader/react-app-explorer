@@ -165,6 +165,8 @@ interface ExplorerState {
   unpinTreeStart: (dir: string, id: string) => void;
   /** Live preview: the route serving the page on screen (its id), carried into the Render / Call tree as a tab. */
   previewRoute?: string;
+  /** Where a tab opened from Live preview starts in the Call tree: the element shown there (once). */
+  tabStart?: { tab: string; id: string };
   setPreviewRoute: (id: string | undefined) => void;
   /** Follow the open project's files: changes re-read it quietly (lib/watch.ts; remembered, on by default). */
   watchFiles: boolean;
@@ -735,7 +737,7 @@ export const useExplorer = create<ExplorerState>((set, get) => {
         if (previewRoute && snapshot?.rootDir && snapshot.nodes[previewRoute]) {
           get().pinTreeStart(snapshot.rootDir, previewRoute);
           const shown = get().inspectedId ?? get().selectedId;
-          if (shown) set((s) => ({ viewFocus: { id: shown, n: (s.viewFocus?.n ?? 0) + 1 } }));
+          if (shown) set((s) => ({ viewFocus: { id: shown, n: (s.viewFocus?.n ?? 0) + 1 }, tabStart: { tab: previewRoute, id: shown } }));
         }
       }
       // the stack's place now has the details open when it was opened

@@ -122,7 +122,10 @@ export function CallTreeView() {
     setSeen({ sel: selectedId, tab: activeTab, n: seen.n + 1 });
     const n = selectedId ? snapshot?.nodes[selectedId] : undefined;
     const inScope = !!n && !!scope?.has(n.id) && (STARTS.has(n.kind) || n.kind === "module");
-    if (tabChanged && activeTab && snapshot) setRoot(inScope ? n!.id : tabStartOf(snapshot, activeTab));
+    // (from Live preview: the element shown there, though the tab's render tree may not list it — cut short, a portal…)
+    const handed = useExplorer.getState().tabStart;
+    const fromPreview = !!n && handed?.tab === activeTab && handed?.id === n.id && (STARTS.has(n.kind) || n.kind === "module");
+    if (tabChanged && activeTab && snapshot) setRoot(inScope || fromPreview ? n!.id : tabStartOf(snapshot, activeTab));
     // (anything the project scanned: a callable, a file — its declarations' trees — or a type, which has none)
     else if (n && selectedId !== root && !inTree.has(selectedId!) && selectedId !== linked) {
       setRoot(selectedId!);

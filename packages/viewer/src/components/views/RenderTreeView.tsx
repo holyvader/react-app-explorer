@@ -263,7 +263,10 @@ export function RenderTreeView() {
   const marks = (r: ElRow) => !!selectedId && (r.node.id === selectedId || r.el?.moduleId === selectedId);
 
   // a tree click lands here: the branches down to its rows open (once per click), then scrolled to
-  const [seenFocus, setSeenFocus] = useState(focus?.n);
+  // (a focus on the element shown that came with the switch to this view — Live preview's route opened
+  // as a tab — is gone to on mount: the branches down to it open)
+  const [mountFocus] = useState(() => (focus && focus.id === selectedId ? undefined : focus?.n));
+  const [seenFocus, setSeenFocus] = useState(mountFocus);
   // (not in the open tab's tree: back to All, then it's looked for again)
   const elsewhere = !!focus && focus.n !== seenFocus && !!pinned && !elements.some(marks);
   useEffect(() => {
@@ -286,7 +289,7 @@ export function RenderTreeView() {
     }
   }
   const list = useRef<HTMLDivElement>(null);
-  const scrolled = useRef(focus?.n);
+  const scrolled = useRef(mountFocus);
   useEffect(() => {
     if (!focus || focus.n === scrolled.current) return;
     const row = list.current?.querySelector<HTMLElement>('[aria-current="true"]');
