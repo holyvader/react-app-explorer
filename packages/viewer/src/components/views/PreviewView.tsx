@@ -4,7 +4,7 @@ import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkerAnswers } from "../../lib/codeEditor.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf, sourceOf } from "../../lib/diff.ts";
-import { crumbsOf, marksOf, matchItems, routeAt } from "../../lib/preview.ts";
+import { crumbsOf, marksOf, matchItems, type RouteContext, routeAt } from "../../lib/preview.ts";
 import { PreviewCrumbs } from "./PreviewCrumbs.tsx";
 import { useScripts } from "../../lib/scripts.ts";
 import { readSetting, usePersistentState, writeSetting } from "../../lib/settings.ts";
@@ -94,7 +94,10 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   const [inspect, setInspect] = useState(false);
   const afterPick = useRef(() => {});
   const [labels, setLabels] = usePersistentState<"changed" | "all">("rae.previewLabels", "changed");
-  const [page, setPage] = useState<{ href: string; items: PreviewItem[] }>({ href: "", items: [] });
+  const [page, setPage] = useState<{ href: string; items: PreviewItem[]; lang?: string }>({ href: "", items: [] });
+  // route parameters a proxy fills in that the URL doesn't show (name → value), kept per project
+  const [hidden, setHidden] = usePersistentState<Record<string, string>>(`rae.hiddenParams:${root}`, {});
+  const routeCtx = useMemo<RouteContext>(() => ({ hidden, lang: page.lang }), [hidden, page.lang]);
   const [menu, setMenu] = useState<{ id: string; at: { x: number; y: number } }>();
   // the component under the pointer while picking: the diagram's tooltip over it (window coordinates)
   const [tip, setTip] = useState<TipState | null>(null);
@@ -148,12 +151,12 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       const m = e.data as PreviewFromPage;
       if (!m || m.rae !== "preview") return;
       if (m.type === "tree") {
-        setPage({ href: m.href, items: m.items });
+        setPage({ href: m.href, items: m.items, lang: m.lang });
         const at = originOf(targetRef.current);
         setBuilds((b) => (b[at] === m.react ? b : { ...b, [at]: m.react }));
       }
       else if (m.type === "ready") {
-        setPage((p) => ({ href: m.href, items: p.href === m.href ? p.items : [] }));
+        setPage((p) => ({ href: m.href, items: p.href === m.href ? p.items : [], lang: p.lang }));
         if (marksMsg.current) send(marksMsg.current);
       }
       else if (m.type === "pick") {
@@ -176,7 +179,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
     return () => removeEventListener("message", onMessage);
   }, []);
 
-  const matched = useMemo(() => matchItems(snapshot, page.items, page.href), [snapshot, page]);
+  const matched = useMemo(() => matchItems(snapshot, page.items, page.href, routeCtx), [snapshot, page, routeCtx]);
   useEffect(() => {
     matchedRef.current = matched;
   }, [matched]);
@@ -218,7 +221,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   })();
   // the route bar's breadcrumb: the route's segments, then the components on screen down to the one shown
   // the route on screen: the Render / Call tree open it in a tab when switched to from here
-  const route = useMemo(() => (page.href ? routeAt(snapshot, pathname) : undefined), [snapshot, page.href, pathname]);
+  const route = useMemo(() => (page.href ? routeAt(snapshot, pathname, routeCtx) : undefined), [snapshot, page.href, pathname, routeCtx]);
   useEffect(() => {
     useExplorer.getState().setPreviewRoute(route?.id);
     return () => useExplorer.getState().setPreviewRoute(undefined);
@@ -226,7 +229,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   useEffect(() => {
     if (page.href) writeSetting(pathKey, path === "/" ? undefined : path);
   }, [page.href, path, pathKey]);
-  const crumbs = useMemo(() => crumbsOf(snapshot, page.items, matched, page.href, shown ?? undefined), [snapshot, page, matched, shown]);
+  const crumbs = useMemo(() => crumbsOf(snapshot, page.items, matched, page.href, shown ?? undefined, routeCtx), [snapshot, page, matched, shown, routeCtx]);
   const go = (p: string) => setStart((s) => ({ path: p.startsWith("/") ? p : `/${p}`, n: s.n + 1 }));
   const devScript = info ? DEV_SCRIPTS.find((s) => info.scripts[s]) : undefined;
 
@@ -307,7 +310,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           />
         )}
       </div>
-      {proxyUrl && page.href && <PreviewCrumbs snapshot={snapshot} pathname={pathname} crumbs={crumbs} shown={shown ?? undefined} onOpen={selectInInspector} />}
+      {proxyUrl && page.href && <PreviewCrumbs snapshot={snapshot} pathname={pathname} crumbs={crumbs} shown={shown ?? undefined} onOpen={selectInInspector} ctx={routeCtx} onHidden={setHidden} />}
       {!target ? (
         <div className="rae-preview__empty">
           <p>Start the app's dev server to see it here, or type its address above.</p>

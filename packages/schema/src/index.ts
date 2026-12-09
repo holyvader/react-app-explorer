@@ -770,8 +770,11 @@ export interface PreviewMark {
 
 export type PreviewFromPage =
   | { rae: "preview"; type: "ready"; href: string }
-  /** `react`: React's build in the page (`prod` has no names or call sites to match), `none` when no React reported in. */
-  | { rae: "preview"; type: "tree"; href: string; items: PreviewItem[]; react: "dev" | "prod" | "none" }
+  /**
+   * `react`: React's build in the page (`prod` has no names or call sites to match), `none` when no React reported in.
+   * `lang`: the page's `<html lang>` (a locale a proxy filled in may show only there).
+   */
+  | { rae: "preview"; type: "tree"; href: string; items: PreviewItem[]; react: "dev" | "prod" | "none"; lang?: string }
   | { rae: "preview"; type: "pick"; id: number }
   /** A right-click on a component: the viewer's menu for it, at that point in the frame. */
   | { rae: "preview"; type: "menu"; id: number; x: number; y: number }
