@@ -24,7 +24,7 @@ import { startPreview } from "@rae/scanner/preview";
 import { freePort, portListeners } from "@rae/scanner/ports";
 import { SCAN_VERSION } from "@rae/scanner/version";
 import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot, refreshWithDiff } from "@rae/scanner/session-diff";
-import { projectChanges, revertFile, revertProject } from "@rae/scanner/revert";
+import { projectChanges, revertFile, revertFiles, revertProject } from "@rae/scanner/revert";
 import { prepareBranchRun, removeBranchRun } from "@rae/scanner/branch-run";
 import { parseHistory, readHistory, writeHistory } from "@rae/scanner/agent-history";
 import { libraryRequest } from "@rae/scanner/agent-library";
@@ -306,18 +306,21 @@ async function api(req: Request, url: URL): Promise<Response> {
     }
   }
   if (path === "/api/git/revert") {
+    // the Changes view's selected files: [{file, from?}], at most a few thousand
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
-    const body = (await req.json().catch(() => ({}))) as { path?: unknown; file?: unknown; from?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown; file?: unknown; from?: unknown; files?: unknown };
     if (typeof body.path !== "string" || !body.path) return json({ error: "path is required" }, 400);
+    const many = revertList(body.files);
+    if (body.files !== undefined && !many) return json({ error: "files must be a list of {file, from?}" }, 400);
     if (body.file !== undefined && (typeof body.file !== "string" || !body.file)) return json({ error: "file must be a path" }, 400);
     if (body.from !== undefined && typeof body.from !== "string") return json({ error: "from must be a path" }, 400);
     if (agentRunning()) return json({ error: "Claude is working on the project: stop it first" }, 409);
     if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
     try {
       // one file (the Changes view), else the whole project folder
-      const r = typeof body.file === "string" ? await revertFile(resolve(body.path), body.file, (body.from as string | undefined) || undefined) : await revertProject(resolve(body.path));
-      log(`git revert: ${body.path}${typeof body.file === "string" ? ` ${body.file}` : ""}: ${r.reverted} change(s), backup ${r.backup ?? "none"}`);
+      const r = many ? await revertFiles(resolve(body.path), many) : typeof body.file === "string" ? await revertFile(resolve(body.path), body.file, (body.from as string | undefined) || undefined) : await revertProject(resolve(body.path));
+      log(`git revert: ${body.path}${many ? ` ${many.length} files` : typeof body.file === "string" ? ` ${body.file}` : ""}: ${r.reverted} change(s), backup ${r.backup ?? "none"}`);
       return json(r);
     } catch (e) {
       return json({ error: (e as Error).message }, 400);
@@ -769,3 +772,16 @@ process.stdin.on("end", () => {
   void stopAllRuns(150);
 });
 console.log(`RAE_SERVER_URL=http://127.0.0.1:${server.port}`);
+
+/** A revert request's `files`, checked: [{file, from?}] of strings, or undefined. */
+function revertList(v: unknown): { file: string; from?: string }[] | undefined {
+  if (!Array.isArray(v) || v.length > 5000) return undefined;
+  const out: { file: string; from?: string }[] = [];
+  for (const x of v) {
+    if (!x || typeof x !== "object") return undefined;
+    const { file, from } = x as { file?: unknown; from?: unknown };
+    if (typeof file !== "string" || !file || (from !== undefined && typeof from !== "string")) return undefined;
+    out.push({ file, ...(from ? { from } : {}) });
+  }
+  return out;
+}

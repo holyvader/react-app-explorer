@@ -105,7 +105,7 @@
 .rae-scm__group { padding: 6px 10px 2px; font-size: calc(11px * var(--rae-text-scale, 1)); font-weight: 600; color: var(--chakra-colors-fg-muted); }
 .rae-scm__group-n { font-weight: 400; color: var(--chakra-colors-fg-subtle); margin-left: 2px; }
 .rae-scm__row-wrap { position: relative; }
-.rae-scm__row { padding-left: 10px; padding-right: 8px; }
+.rae-scm__row { padding-left: 28px; padding-right: 8px; }
 .rae-scm__row[data-gone] { cursor: default; }
 .rae-scm__dir { color: var(--chakra-colors-fg-subtle); font-size: calc(11px * var(--rae-text-scale, 1)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1 1 auto; }
 .rae-scm__counts { margin-left: auto; display: inline-flex; gap: 4px; font: calc(10px * var(--rae-text-scale, 1)) var(--chakra-fonts-mono); white-space: nowrap; flex-shrink: 0; }
@@ -123,3 +123,13 @@
 .rae-scm__el { padding-left: 34px; color: var(--chakra-colors-fg-muted); }
 .rae-scm__el .rae-tree__change { margin-left: auto; }
 .rae-scm__el-note { padding: 2px 34px; color: var(--chakra-colors-fg-subtle); font-size: calc(11px * var(--rae-text-scale, 1)); }
+.rae-scm__check { margin: 0; width: 13px; height: 13px; accent-color: var(--chakra-colors-selection-solid); cursor: pointer; flex-shrink: 0; }
+.rae-scm__row-check { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); z-index: 1; }
+.rae-scm__row-wrap[data-picked] .rae-scm__row { background: color-mix(in oklab, var(--chakra-colors-selection-solid) 10%, transparent); }
+.rae-scm__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 2px 8px 4px 10px; font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-subtle); }
+.rae-scm__pick-all { display: inline-flex; align-items: center; gap: 6px; margin-right: auto; cursor: pointer; white-space: nowrap; }
+.rae-scm__bar-btn { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 7px; border-radius: 4px; border: 1px solid var(--chakra-colors-border); color: var(--chakra-colors-fg-muted); white-space: nowrap; font-size: calc(11.5px * var(--rae-text-scale, 1)); }
+.rae-scm__bar-btn:hover:not(:disabled) { color: var(--chakra-colors-fg); border-color: var(--chakra-colors-border-emphasized); }
+.rae-scm__bar-btn:disabled { cursor: default; opacity: 0.45; }
+.rae-scm__bar-btn[data-confirm] { color: white; border-color: transparent; background: var(--chakra-colors-diff-removed-solid, var(--chakra-colors-diff-removed-fg)); }
+.rae-scm__bar-btn:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); }

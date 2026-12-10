@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { projectChanges, revertProject } from "../src/revert.ts";
+import { projectChanges, revertFiles, revertProject } from "../src/revert.ts";
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "rae-revert-")));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -70,5 +70,29 @@ describe("Revert all changes", () => {
     put(join(fresh, "a.ts"), "a\n");
     sh(fresh, "init", "-q");
     expect(revertProject(fresh)).rejects.toThrow("no commit yet");
+  });
+
+  test("selected files: only those, with one backup; the rest stays changed; bad paths touch nothing", async () => {
+    const repo = join(root, "pick");
+    put(join(repo, "a.ts"), "a1\n");
+    put(join(repo, "b.ts"), "b1\n");
+    put(join(repo, "c.ts"), "c1\n");
+    sh(repo, "init", "-q");
+    sh(repo, "add", "-A");
+    sh(repo, "commit", "-qm", "init");
+    put(join(repo, "a.ts"), "a2\n");
+    put(join(repo, "b.ts"), "b2\n");
+    put(join(repo, "c.ts"), "c2\n");
+    put(join(repo, "new.ts"), "new\n");
+    await expect(revertFiles(repo, [{ file: "a.ts" }, { file: "../x" }])).rejects.toThrow("Not a project file");
+    expect(readFileSync(join(repo, "a.ts"), "utf8")).toBe("a2\n");
+    const r = await revertFiles(repo, [{ file: "a.ts" }, { file: "new.ts" }]);
+    expect(r.reverted).toBe(2);
+    expect(r.backup).toMatch(/^[0-9a-f]{40}$/);
+    expect(readFileSync(join(repo, "a.ts"), "utf8")).toBe("a1\n");
+    expect(existsSync(join(repo, "new.ts"))).toBe(false);
+    expect(readFileSync(join(repo, "b.ts"), "utf8")).toBe("b2\n");
+    expect(sh(repo, "show", `${r.backup}:new.ts`)).toBe("new\n");
+    expect(await revertFiles(repo, [])).toEqual({ reverted: 0, backup: null });
   });
 });

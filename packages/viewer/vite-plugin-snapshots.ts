@@ -12,7 +12,7 @@ import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequ
 import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot, refreshWithDiff } from "../scanner/src/sessionDiff.ts";
 import { libraryRequest } from "../scanner/src/agentLibrary.ts";
-import { projectChanges, revertFile, revertProject } from "../scanner/src/revert.ts";
+import { projectChanges, revertFile, revertFiles, revertProject } from "../scanner/src/revert.ts";
 import { prepareBranchRun, removeBranchRun } from "../scanner/src/branchRun.ts";
 import { removeTrees } from "../scanner/src/git.ts";
 import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
@@ -237,7 +237,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
         if (url.pathname === "/revert") {
           if (req.method !== "POST") return json(res, 405, { error: "POST only" });
           if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
-          let body: { path?: unknown; file?: unknown; from?: unknown };
+          let body: { path?: unknown; file?: unknown; from?: unknown; files?: unknown };
           try {
             body = JSON.parse(await readBody(req)) as typeof body;
           } catch {
@@ -247,11 +247,14 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           if (typeof at !== "string" || !at) return json(res, 400, { error: "path is required" });
           if (body.file !== undefined && (typeof body.file !== "string" || !body.file)) return json(res, 400, { error: "file must be a path" });
           if (body.from !== undefined && typeof body.from !== "string") return json(res, 400, { error: "from must be a path" });
+          // the Changes view's selected files: [{file, from?}]
+          const many = Array.isArray(body.files) && body.files.length <= 5000 && body.files.every((x) => !!x && typeof x === "object" && typeof (x as { file?: unknown }).file === "string" && (x as { file: string }).file && ((x as { from?: unknown }).from === undefined || typeof (x as { from?: unknown }).from === "string")) ? (body.files as { file: string; from?: string }[]) : undefined;
+          if (body.files !== undefined && !many) return json(res, 400, { error: "files must be a list of {file, from?}" });
           if (agentRunning()) return json(res, 409, { error: "Claude is working on the project: stop it first" });
           if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
           try {
             // one file (the Changes view), else the whole project folder
-            return json(res, 200, typeof body.file === "string" ? await revertFile(resolve(at), body.file, (body.from as string | undefined) || undefined) : await revertProject(resolve(at)));
+            return json(res, 200, many ? await revertFiles(resolve(at), many) : typeof body.file === "string" ? await revertFile(resolve(at), body.file, (body.from as string | undefined) || undefined) : await revertProject(resolve(at)));
           } catch (e) {
             return json(res, 400, { error: (e as Error).message });
           }
