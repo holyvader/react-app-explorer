@@ -2,7 +2,7 @@ import { ActionIconButton, Spinner } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight, IconFile, IconOpen, IconRescan, IconUndo } from "@rae/design-system/icons";
 import type { GitStatusFile, GraphNode, Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchSource, revertFile } from "../../lib/api.ts";
+import { fetchSource, revertFile, revertFiles } from "../../lib/api.ts";
 import { openCode, setTabDiff, useCodeEditor } from "../../lib/codeEditor.ts";
 import { type Against, openDiff, refreshGitStatus, setAgainst, useGitStatus } from "../../lib/gitStatus.ts";
 import { diffLines } from "../../lib/lineDiff.ts";
@@ -17,7 +17,9 @@ import "./git.css";
  * folder's working tree against HEAD (or the base branch, from the merge-base), grouped as Modified,
  * New, Deleted and Renamed. Under each file, the components, hooks and functions its changes touch.
  * A row opens the file in the Code view as a diff (editable, F7 / ⇧F7 between changes); Revert puts
- * one file back as committed (a backup commit first). Below, Compare: a branch or pull request.
+ * one file back as committed (a backup commit first). Checkboxes pick files for Revert selected;
+ * Revert all takes every listed file (one backup commit either way). Below, Compare: a branch or
+ * pull request.
  */
 
 type Change = "added" | "changed" | "removed";
@@ -40,9 +42,13 @@ export function ChangesView() {
   const snapshot = useExplorer((s) => s.snapshot);
   const { status, loading, error, against, dir } = useGitStatus();
   const mine = !!snapshot && dir === snapshot.rootDir;
-  const files = mine ? (status?.files ?? []) : [];
+  const files = useMemo(() => (mine ? (status?.files ?? []) : []), [mine, status]);
   useEffect(() => void refreshGitStatus(), []);
   const ref = status?.compared?.ref;
+  // the files ticked for Revert selected (only ones still listed count)
+  const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
+  const chosen = useMemo(() => files.filter((f) => picked.has(f.path)), [files, picked]);
+  const toggle = (path: string) => setPicked((p) => (p.has(path) ? new Set([...p].filter((x) => x !== path)) : new Set([...p, path])));
   return (
     <div className="rae-xsections">
       <ExplorerSection
@@ -67,6 +73,13 @@ export function ChangesView() {
           ) : !files.length ? (
             <div className="rae-scm__note">No changes against {ref === "HEAD" ? "the last commit" : ref}.</div>
           ) : (
+            <>
+            <RevertBar
+              files={files}
+              chosen={chosen}
+              onAll={(all) => setPicked(all ? new Set(files.map((f) => f.path)) : new Set())}
+              onDone={() => setPicked(new Set())}
+            />
             <div className="rae-tree" role="tree" aria-label="Changed files">
               {GROUPS.map((g) => {
                 const of = files.filter(g.of);
@@ -77,12 +90,13 @@ export function ChangesView() {
                       {g.title} <span className="rae-scm__group-n">{of.length}</span>
                     </div>
                     {of.map((f) => (
-                      <FileRow key={f.path} snapshot={snapshot!} file={f} sha={status!.compared!.sha} initiallyOpen={files.length <= OPEN_UP_TO} />
+                      <FileRow key={f.path} snapshot={snapshot!} file={f} sha={status!.compared!.sha} initiallyOpen={files.length <= OPEN_UP_TO} picked={picked.has(f.path)} onPick={() => toggle(f.path)} />
                     ))}
                   </div>
                 );
               })}
             </div>
+            </>
           )}
         </div>
       </ExplorerSection>
@@ -101,41 +115,107 @@ function AgainstButton({ value, current, label, hint }: { value: Against; curren
   );
 }
 
-/** One changed file: its row (open as a diff, open the file, revert), then the elements its changes touch. */
-function FileRow({ snapshot, file: f, sha, initiallyOpen }: { snapshot: Snapshot; file: GitStatusFile; sha: string; initiallyOpen: boolean }) {
-  const [open, setOpen] = useState(initiallyOpen && f.status !== "deleted");
-  const elements = useChangedElements(snapshot, f, sha, open);
+/** Reverts files, each back as committed, with one backup commit; unsaved editor buffers hold it back. */
+async function revertSome(rootDir: string, files: GitStatusFile[]): Promise<boolean> {
+  const dirty = files.filter((f) => useCodeEditor.getState().dirty[f.path]);
+  if (dirty.length) {
+    useExplorer.getState().notify(`${dirty.length === 1 ? baseName(dirty[0]!.path) : `${dirty.length} files`} ${dirty.length === 1 ? "has" : "have"} unsaved changes in the editor: save or close ${dirty.length === 1 ? "it" : "them"} first`);
+    return false;
+  }
+  try {
+    const r = files.length === 1 ? await revertFile(rootDir, files[0]!.path, files[0]!.status === "renamed" ? files[0]!.from : undefined) : await revertFiles(rootDir, files.map((f) => ({ file: f.path, ...(f.status === "renamed" && f.from ? { from: f.from } : {}) })));
+    const what = files.length === 1 ? baseName(files[0]!.path) : `${files.length} files`;
+    useExplorer.getState().notify(`${what} reverted${r.backup ? ` (backup commit ${r.backup.slice(0, 7)})` : ""}`);
+    useCodeEditor.setState((s) => ({ written: s.written + 1 }));
+    return true;
+  } catch (e) {
+    useExplorer.getState().notify((e as Error).message);
+    return false;
+  } finally {
+    void refreshGitStatus();
+  }
+}
+
+/** A click that asks to be clicked again within 3 s (Revert's confirm), and is busy while it runs. */
+function useConfirm(run: () => Promise<unknown>) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
-  const gone = f.status === "deleted";
-  const first = elements?.[0]?.line;
-  const revert = async () => {
+  const click = async () => {
+    clearTimeout(timer.current);
     if (!confirm) {
       setConfirm(true);
-      clearTimeout(timer.current);
       timer.current = setTimeout(() => setConfirm(false), 3000);
       return;
     }
-    clearTimeout(timer.current);
     setConfirm(false);
-    if (useCodeEditor.getState().dirty[f.path]) return void useExplorer.getState().notify(`${baseName(f.path)} has unsaved changes in the editor: save or close it first`);
     setBusy(true);
     try {
-      const r = await revertFile(snapshot.rootDir, f.path, f.status === "renamed" ? f.from : undefined);
-      useExplorer.getState().notify(`${baseName(f.path)} reverted${r.backup ? ` (backup commit ${r.backup.slice(0, 7)})` : ""}`);
-      useCodeEditor.setState((s) => ({ written: s.written + 1 }));
-    } catch (e) {
-      useExplorer.getState().notify((e as Error).message);
+      await run();
     } finally {
       setBusy(false);
-      void refreshGitStatus();
     }
   };
+  return { confirm, busy, click };
+}
+
+/**
+ * Above the list: tick all (or none), Revert selected (off until something is ticked) and Revert
+ * all. Each asks once more before it runs; one backup commit keeps what they undo.
+ */
+function RevertBar({ files, chosen, onAll, onDone }: { files: GitStatusFile[]; chosen: GitStatusFile[]; onAll: (all: boolean) => void; onDone: () => void }) {
+  const rootDir = useExplorer((s) => s.snapshot?.rootDir);
+  const some = useConfirm(async () => rootDir && (await revertSome(rootDir, chosen)) && onDone());
+  const all = useConfirm(async () => rootDir && (await revertSome(rootDir, files)) && onDone());
+  const box = useRef<HTMLInputElement>(null);
+  const state = chosen.length === 0 ? "none" : chosen.length === files.length ? "all" : "some";
+  useEffect(() => {
+    if (box.current) box.current.indeterminate = state === "some";
+  }, [state]);
+  const busy = some.busy || all.busy;
+  return (
+    <div className="rae-scm__bar">
+      <label className="rae-scm__pick-all" title={state === "all" ? "Untick all" : "Tick every file"}>
+        <input ref={box} type="checkbox" className="rae-scm__check" checked={state === "all"} onChange={() => onAll(state !== "all")} aria-label="Select all changed files" />
+        {chosen.length > 0 && <span title={`${chosen.length} of ${files.length} files selected`}>{chosen.length}</span>}
+      </label>
+      {busy && <Spinner size="xs" />}
+      <button
+        type="button"
+        className="rae-scm__bar-btn"
+        data-confirm={some.confirm || undefined}
+        disabled={!chosen.length || busy}
+        title={chosen.length ? "Put the ticked files back as committed (new ones deleted; one backup commit is kept)" : "Tick files to revert them"}
+        onClick={() => void some.click()}
+      >
+        <IconUndo size={12} /> {some.confirm ? `Revert ${chosen.length === 1 ? "1 file" : `${chosen.length} files`}?` : "Revert selected"}
+      </button>
+      <button
+        type="button"
+        className="rae-scm__bar-btn"
+        data-confirm={all.confirm || undefined}
+        disabled={busy}
+        title="Put every listed file back as committed (new ones deleted; one backup commit is kept)"
+        onClick={() => void all.click()}
+      >
+        {all.confirm ? `Revert all ${files.length}?` : "Revert all"}
+      </button>
+    </div>
+  );
+}
+
+/** One changed file: its tick box and row (open as a diff, open the file, revert), then the elements its changes touch. */
+function FileRow({ snapshot, file: f, sha, initiallyOpen, picked, onPick }: { snapshot: Snapshot; file: GitStatusFile; sha: string; initiallyOpen: boolean; picked: boolean; onPick: () => void }) {
+  const [open, setOpen] = useState(initiallyOpen && f.status !== "deleted");
+  const elements = useChangedElements(snapshot, f, sha, open);
+  const gone = f.status === "deleted";
+  const first = elements?.[0]?.line;
+  const { confirm, busy, click: revert } = useConfirm(() => revertSome(snapshot.rootDir, [f]));
   return (
     <>
-      <div className="rae-scm__row-wrap">
+      <div className="rae-scm__row-wrap" data-picked={picked || undefined}>
+        <input type="checkbox" className="rae-scm__check rae-scm__row-check" checked={picked} onChange={onPick} aria-label={`Select ${baseName(f.path)}`} />
         <button
           type="button"
           role="treeitem"

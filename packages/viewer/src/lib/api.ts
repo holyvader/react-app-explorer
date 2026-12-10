@@ -202,6 +202,14 @@ export async function fetchGitStatus(path: string, against: GitStatus["against"]
   return data;
 }
 
+/** Reverts files of a project folder to their last commit, with one backup (the Changes view's selection). */
+export async function revertFiles(path: string, files: { file: string; from?: string }[]): Promise<{ reverted: number; backup: string | null }> {
+  const res = await fetch("/api/git/revert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, files }) });
+  const data = (await res.json().catch(() => ({}))) as { reverted?: number; backup?: string | null; error?: string };
+  if (!res.ok || data.reverted === undefined) throw new Error(data.error ?? `Couldn't revert (${res.status})`);
+  return { reverted: data.reverted, backup: data.backup ?? null };
+}
+
 /** Reverts one file of a project folder to its last commit (a renamed one: its old path too); `backup` holds what was reverted. */
 export async function revertFile(path: string, file: string, from?: string): Promise<{ reverted: number; backup: string | null }> {
   const res = await fetch("/api/git/revert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, file, ...(from ? { from } : {}) }) });
