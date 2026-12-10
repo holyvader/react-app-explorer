@@ -389,6 +389,40 @@ await page.keyboard.press("Control+g");
 await page.locator(".rae-codev__palette-input").fill("2");
 await page.keyboard.press("Enter");
 await page.waitForFunction(() => document.querySelector(".rae-codev .cm-activeLineGutter")?.textContent === "2", null, { timeout: 5000 }).catch(() => fail("⌃G should put the caret on the line"));
+// JSX editing in Settings.tsx: after `<` and a letter, ⌃Space offers a component to import, its props
+// beside the list; picking it fills the required one (`label=""`); renaming a tag renames its
+// partner; typing `>` closes the tag. Then the file's text again (nothing is saved).
+{
+  const editor = "window.__raeEditor";
+  const docText = () => page.evaluate((e) => (new Function(`return ${e}`)() as any).state.doc.toString() as string, editor);
+  const caret = (at: number, head = at) => page.evaluate(([e, a, h]) => { const v = new Function(`return ${e}`)() as any; v.dispatch({ selection: { anchor: a, head: h } }); v.focus(); }, [editor, at, head] as const);
+  const original = await docText();
+  const open = original.indexOf("<label>");
+  if (open < 0) fail("Settings.tsx should hold a <label>");
+  else {
+    // (on a line of its own: with code after it on the line, the tag is left as picked)
+    await page.evaluate(([e, at]) => { const v = new Function(`return ${e}`)() as any; v.dispatch({ changes: { from: at, insert: "\n    \n    " }, selection: { anchor: at + 5 } }); v.focus(); }, [editor, open + "<label>".length] as const);
+    await page.keyboard.type("<Butt", { delay: 40 });
+    await page.keyboard.press("Control+Space");
+    await page.locator(".cm-tooltip-autocomplete li", { hasText: "Button" }).first().waitFor({ timeout: 30000 }).catch(() => fail("⌃Space after <Butt should offer Button"));
+    await page.locator(".cm-completionInfo", { hasText: "label" }).waitFor({ timeout: 15000 }).catch(() => fail("the docs beside the list should show Button's props"));
+    await page.keyboard.press("Enter");
+    await page.waitForFunction((e) => /<Button label="" \/>/.test((new Function(`return ${e}`)() as any).state.doc.toString()), editor, { timeout: 15000 }).catch(async () => fail(`picking Button should fill its required prop: ${JSON.stringify((await docText()).split("\n").filter((l) => /Button|label|Butt/.test(l)))}`));
+    if (!(await docText()).includes('from "./Button"')) fail("picking Button should import it");
+    await page.keyboard.press("Escape");
+    const now = await docText();
+    const name = now.indexOf("<label>") + 1;
+    await caret(name, name + "label".length);
+    await page.keyboard.type("span", { delay: 40 });
+    if (!/<span>[\s\S]*<\/span>/.test(await docText())) fail("renaming a tag should rename its closing tag");
+    await caret((await docText()).indexOf("<span>") + "<span>".length);
+    await page.keyboard.type("<b>", { delay: 40 });
+    await page.keyboard.press("Escape");
+    if (!(await docText()).includes("<span><b></b>")) fail("typing > should close the tag");
+    await page.evaluate(([e, text]) => { const v = new Function(`return ${e}`)() as any; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } }); }, [editor, original] as const);
+    await page.waitForFunction(() => !document.querySelector(".rae-codev__tab-close[data-dirty]"), null, { timeout: 5000 }).catch(() => fail("the file's own text should make the tab clean again"));
+  }
+}
 // ⌘\: split editor — a second group with the file, closing it leaves one
 await page.locator(".rae-codev .cm-content").first().focus();
 await page.keyboard.press("ControlOrMeta+Backslash");
