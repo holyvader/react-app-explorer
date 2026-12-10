@@ -87,7 +87,28 @@ describe("readLibrary", () => {
     const lib = readLibrary(p, home);
     expect(lib.agents.filter((a) => a.source === "builtin").map((a) => a.name)).toEqual(BUILTIN_AGENTS.map((a) => a.name));
     expect(lib.agents.find((a) => a.name === "mine")).toMatchObject({ source: "project", tools: ["Read", "Grep"], prompt: "Do it." });
-    expect(lib.skills).toEqual([{ name: "greet", description: "Says hi", source: "project", file: join(p, ".claude", "skills", "greet", "SKILL.md"), body: "Say hi." }]);
+    expect(lib.skills).toEqual([{ name: "greet", description: "Says hi", source: "project", file: join(p, ".claude", "skills", "greet", "SKILL.md"), body: "Say hi.", id: "greet" }]);
+  });
+
+  test("names Claude Code can't be asked for are flagged invalid; the file or folder is the entry's id", () => {
+    const p = project();
+    mkdirSync(join(p, ".claude", "agents"), { recursive: true });
+    writeFileSync(join(p, ".claude", "agents", "My Agent.md"), "---\ndescription: Spaced\n---\nX\n");
+    writeFileSync(join(p, ".claude", "agents", "foo.md"), "---\nname: bar\ndescription: Renamed\n---\nX\n");
+    mkdirSync(join(p, ".claude", "skills", "MySkill"), { recursive: true });
+    writeFileSync(join(p, ".claude", "skills", "MySkill", "SKILL.md"), "---\ndescription: No name\n---\nX\n");
+    mkdirSync(join(p, ".claude", "skills", "folder"), { recursive: true });
+    writeFileSync(join(p, ".claude", "skills", "folder", "SKILL.md"), "---\nname: other\n---\nX\n");
+    const lib = readLibrary(p, home);
+    expect(lib.agents.find((a) => a.id === "My Agent")).toMatchObject({ name: "My Agent", invalid: expect.any(String) });
+    expect(lib.agents.find((a) => a.id === "foo")).toMatchObject({ name: "bar" });
+    expect(lib.agents.find((a) => a.id === "foo")?.invalid).toBeUndefined();
+    expect(lib.skills.find((s) => s.id === "MySkill")).toMatchObject({ name: "MySkill", invalid: expect.any(String) });
+    expect(lib.skills.find((s) => s.id === "folder")).toMatchObject({ name: "other" });
+    // what is listed valid is what a turn accepts
+    const { parseAgentRequest } = require("../src/agent.ts") as typeof import("../src/agent.ts");
+    for (const a of lib.agents) expect("error" in parseAgentRequest({ path: p, prompt: "x", agent: a.name })).toBe(!!a.invalid);
+    for (const k of lib.skills) expect("error" in parseAgentRequest({ path: p, prompt: "x", skillsOff: [k.name] })).toBe(!!k.invalid);
   });
 
   test("F3.5: a project reviewer.md replaces the built-in reviewer", () => {
@@ -201,6 +222,37 @@ describe("write rules", () => {
     writeFileSync(file, "---\nname: doc-writer\ndescription: Old\ntools:\n  - Read\ncolor: blue\n---\nPrompt\n");
     expect(saveEntry(agent(p, { create: false, description: "New", tools: ["Bash"], prompt: "Prompt" }), ctx()).status).toBe(200);
     expect(readFileSync(file, "utf8")).toBe("---\nname: doc-writer\ndescription: New\ntools:\n  - Read\ncolor: blue\n---\nPrompt\n");
+  });
+
+  test("edit and delete address the file or folder (id), not the frontmatter name", () => {
+    const p = project();
+    mkdirSync(join(p, ".claude", "agents"), { recursive: true });
+    const foo = join(p, ".claude", "agents", "foo.md");
+    writeFileSync(foo, "---\nname: bar\ndescription: Old\n---\nX\n");
+    expect(saveEntry(agent(p, { create: false, name: "bar", id: "foo", description: "New", prompt: "X" }), ctx()).status).toBe(200);
+    expect(readFileSync(foo, "utf8")).toBe("---\nname: bar\ndescription: New\n---\nX\n");
+    expect(existsSync(join(p, ".claude", "agents", "bar.md"))).toBe(false);
+    // a spaced file name, as listed
+    const spaced = join(p, ".claude", "agents", "My Agent.md");
+    writeFileSync(spaced, "---\ndescription: Old\n---\nX\n");
+    expect(saveEntry(agent(p, { create: false, name: "My Agent", id: "My Agent", description: "New", prompt: "X" }), ctx()).status).toBe(200);
+    expect(readFileSync(spaced, "utf8")).toBe("---\ndescription: New\n---\nX\n");
+    expect(removeEntry({ path: p, kind: "agent", id: "My Agent" }, ctx()).status).toBe(200);
+    expect(existsSync(spaced)).toBe(false);
+    expect(removeEntry({ path: p, kind: "agent", name: "bar", id: "foo" }, ctx()).status).toBe(200);
+    expect(existsSync(foo)).toBe(false);
+    // a skill folder that differs from its name
+    mkdirSync(join(p, ".claude", "skills", "folder"), { recursive: true });
+    writeFileSync(join(p, ".claude", "skills", "folder", "SKILL.md"), "---\nname: other\n---\nX\n");
+    expect(saveEntry({ ...agent(p), kind: "skill", create: false, name: "other", id: "folder", description: "D", prompt: "X" }, ctx()).status).toBe(200);
+    expect(readFileSync(join(p, ".claude", "skills", "folder", "SKILL.md"), "utf8")).toBe("---\nname: other\ndescription: D\n---\nX\n");
+    expect(removeEntry({ path: p, kind: "skill", id: "folder" }, ctx()).status).toBe(200);
+    expect(existsSync(join(p, ".claude", "skills", "folder"))).toBe(false);
+    // ids are one path segment
+    for (const id of ["../x", "a/b", "..", ".hidden", ""]) {
+      expect(removeEntry({ path: p, kind: "agent", id }, ctx()).status).toBe(400);
+      expect(saveEntry(agent(p, { create: false, id }), ctx()).status).toBe(400);
+    }
   });
 
   test("7: delete removes a regular file; a skill's folder only when empty", () => {

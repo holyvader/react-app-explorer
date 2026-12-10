@@ -167,6 +167,25 @@ describe("discardAndRefresh", () => {
   });
 });
 
+describe("refreshWithDiff", () => {
+  test("the open snapshot read again (the user's edit on it) with Claude's changes since the baseline", async () => {
+    const { basename } = await import("node:path");
+    const { readFileSync } = await import("node:fs");
+    const { refreshWithDiff } = await import("../src/sessionDiff.ts");
+    const { refreshSnapshot } = await import("../src/refresh.ts");
+    const { dir, out, file } = await project("rediff", true);
+    const b = await createBaseline(dir, file);
+    put(dir, "src/Button.tsx", component("Button")); // Claude's
+    put(dir, "src/Old.tsx", component("Old") + "export function Mine() {\n  return null;\n}\n"); // the user's, after the turn
+    const r = await refreshWithDiff(b, { snapshotsDir: out, snapshot: basename(file), refresh: (f, rootDir) => refreshSnapshot(out, f, { rootDir }) });
+    expect(r.file).toBe(basename(file));
+    const nodes = Object.values(JSON.parse(readFileSync(join(out, r.file), "utf8")).nodes as Record<string, { name: string }>).map((n) => n.name);
+    expect(nodes).toContain("Mine");
+    expect(r.diff.session?.at).toBe(b.at);
+    expect(r.diff.files.filter((f) => f.path.startsWith("src/")).map((f) => `${f.status} ${f.path}`).sort()).toEqual(["added src/Button.tsx", "modified src/Old.tsx"]);
+  });
+});
+
 describe("discardChanges: exact and contained", () => {
   test("whitespace-only edits are reverted too; symlinks stay symlinks", async () => {
     const { symlinkSync, readlinkSync, lstatSync, readFileSync } = await import("node:fs");

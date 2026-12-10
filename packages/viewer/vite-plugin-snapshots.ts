@@ -10,7 +10,7 @@ import { startPreview } from "../scanner/src/preview/proxy.ts";
 import { freePort, portListeners } from "../scanner/src/ports.ts";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent } from "../scanner/src/agent.ts";
 import type { RefreshResult } from "../scanner/src/refresh.ts";
-import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot } from "../scanner/src/sessionDiff.ts";
+import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot, refreshWithDiff } from "../scanner/src/sessionDiff.ts";
 import { libraryRequest } from "../scanner/src/agentLibrary.ts";
 import { projectChanges, revertProject } from "../scanner/src/revert.ts";
 import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
@@ -428,6 +428,21 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           if (!baseline) return json(res, 404, { error: "That conversation's starting point is gone (the server restarted): nothing to discard against" });
           try {
             return json(res, 200, await discardAndRefresh(baseline, files, { snapshotsDir: dir, snapshot, refresh: (f, root) => refreshSnapshot(f, true, root), onWarn: (m) => server.config.logger.warn(`agent: ${m}`) }));
+          } catch (e) {
+            return json(res, 400, { error: (e as Error).message });
+          }
+        }
+        // the user's own edits while Claude's changes are on screen: the open snapshot read again, with them on it
+        if (url.pathname === "/refresh") {
+          if (typeof body.path !== "string" || typeof body.baseline !== "string") return json(res, 400, { error: "path and baseline are required" });
+          const snapshot = parseDiscardSnapshot(body.snapshot);
+          if (!snapshot || typeof snapshot === "object") return json(res, 400, snapshot ?? { error: "snapshot is required" });
+          if (agentRunning()) return json(res, 409, { error: "Claude is working: its own refreshes follow the project" });
+          if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
+          const baseline = getBaseline(body.baseline, resolve(body.path));
+          if (!baseline) return json(res, 404, { error: "That conversation's starting point is gone (the server restarted)" });
+          try {
+            return json(res, 200, await refreshWithDiff(baseline, { snapshotsDir: dir, snapshot, refresh: (f, root) => refreshSnapshot(f, true, root) }));
           } catch (e) {
             return json(res, 400, { error: (e as Error).message });
           }

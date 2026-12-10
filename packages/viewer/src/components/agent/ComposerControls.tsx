@@ -42,7 +42,8 @@ export function AgentPicker({ disabled }: { disabled: boolean }) {
   }, [root]);
   const options: SelectOption[] = [
     { value: "", label: "Default" },
-    ...(lib?.agents ?? []).map((a) => ({ value: a.name, label: a.name, group: a.source === "builtin" ? "Built-in" : a.source === "project" ? "Project" : "User" })),
+    // a name Claude Code can't be asked for from here isn't offered (the Library flags it)
+    ...(lib?.agents ?? []).filter((a) => !a.invalid).map((a) => ({ value: a.name, label: a.name, group: a.source === "builtin" ? "Built-in" : a.source === "project" ? "Project" : "User" })),
   ];
   // an agent picked before that's gone now: still shown, so the select says what will be sent
   if (name && !options.some((o) => o.value === name)) options.push({ value: name, label: name });
@@ -73,7 +74,7 @@ export function MoreOptions({ disabled }: { disabled: boolean }) {
   const untilValue = loop ? (loop.until.kind === "script" ? `script:${loop.until.script}` : `agent:${loop.until.agent}`) : "";
   const untilOptions: SelectOption[] = [
     ...scriptNames.map((n) => ({ value: `script:${n}`, label: n, group: "Scripts" })),
-    ...(lib?.agents ?? []).map((a) => ({ value: `agent:${a.name}`, label: a.name, group: "Reviewers" })),
+    ...(lib?.agents ?? []).filter((a) => !a.invalid).map((a) => ({ value: `agent:${a.name}`, label: a.name, group: "Reviewers" })),
   ];
   if (!untilOptions.some((o) => o.value === "agent:reviewer")) untilOptions.push({ value: "agent:reviewer", label: "reviewer", group: "Reviewers" });
   if (loop && !untilOptions.some((o) => o.value === untilValue)) untilOptions.push({ value: untilValue, label: untilValue.replace(/^\w+:/, "") });

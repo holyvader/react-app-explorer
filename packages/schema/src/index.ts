@@ -547,6 +547,10 @@ export interface AgentDef {
   file?: string;
   /** Frontmatter keys kept as written (not a single-line value the form can edit): shown read-only, never rewritten. */
   locked?: string[];
+  /** The file's name without `.md` (project and user agents): what Edit and Delete address, whatever `name` says. */
+  id?: string;
+  /** Why the app can't ask Claude Code for it by this name (not offered, never sent); absent when it can. */
+  invalid?: string;
 }
 
 /** A skill (`.claude/skills/<name>/SKILL.md`, project or user). */
@@ -556,6 +560,10 @@ export interface SkillDef {
   source: "project" | "user";
   file: string;
   body?: string;
+  /** Its folder's name: what Edit and Delete address, whatever `name` says. */
+  id?: string;
+  /** Why the app can't switch it off by this name (no switch, never sent); absent when it can. */
+  invalid?: string;
 }
 
 /** GET /api/agent/library: the agents and skills Claude Code reads for a project. */

@@ -3,7 +3,7 @@ import { readNdjson, type ScanSettings } from "./api.ts";
 import { diffRequestOf, read } from "./projects.ts";
 import { isScanning } from "./scanJob.ts";
 import { useExplorer } from "../store.ts";
-import { useAgent } from "./agent.ts";
+import { refreshClaudeChanges, useAgent } from "./agent.ts";
 
 /** What a viewer's watch stream says (servers' `/api/watch`, scanner/src/watch.ts). */
 type WatchEvent = { type: "watching"; path: string } | { type: "changed"; files: string[] } | { type: "ping" } | { type: "error"; message: string };
@@ -16,11 +16,11 @@ const RETRY_MS = 3000;
  * uncommitted changes — what it was read from (`settings`: how to read it again). A branch or a
  * comparison of commits is read from git: editing files doesn't change it.
  */
-function followed(s: Snapshot | undefined): { dir: string; settings: Pick<ScanSettings, "latest" | "diff">; key: string } | undefined {
+export function followed(s: Snapshot | undefined): { dir: string; settings: Pick<ScanSettings, "latest" | "diff">; key: string; session?: true } | undefined {
   if (!s?.rootDir) return undefined;
-  // Claude's changes (a session diff): its "before Claude" side is a baseline, not a git ref; the
-  // agent's refresh events keep it current
-  if (s.diff?.session) return undefined;
+  // Claude's changes (a session diff) on the working tree: the user's own edits still come in, read
+  // with the diff kept (refreshClaudeChanges); while a turn runs, its own refreshes do (claudeWorking)
+  if (s.diff?.session) return { dir: s.rootDir, settings: {}, key: `${s.rootDir}|worktree`, session: true };
   if (s.diff) return s.diff.head.worktree ? { dir: s.rootDir, settings: { diff: diffRequestOf(s.diff) }, key: `${s.rootDir}|diff:${s.diff.base.ref}+wt` } : undefined;
   if (s.commit) return undefined;
   return { dir: s.rootDir, settings: {}, key: `${s.rootDir}|worktree` };
@@ -53,7 +53,7 @@ async function refresh() {
       pending = false;
       const target = followed(useExplorer.getState().snapshot);
       if (!target || !useExplorer.getState().watchFiles || claudeWorking()) break;
-      await read(target.dir, target.settings, true);
+      if (!target.session || (await refreshClaudeChanges()) === "plain") await read(target.dir, target.settings, true);
     }
   } finally {
     reading = false;

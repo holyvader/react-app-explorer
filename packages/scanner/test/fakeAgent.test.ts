@@ -38,6 +38,28 @@ describe("the switch", () => {
   });
 });
 
+describe("the fake agent needs the switch", () => {
+  test("RAE_CLAUDE_PATH=fake (an executable called fake in the cwd) runs that executable, not the fake", async () => {
+    const { chmodSync, writeFileSync } = await import("node:fs");
+    const cwd = process.cwd();
+    writeFileSync(join(dir, "fake"), "#!/bin/sh\nexit 3\n");
+    chmodSync(join(dir, "fake"), 0o755);
+    process.chdir(dir);
+    process.env.RAE_CLAUDE_PATH = "fake";
+    try {
+      findClaude(true);
+      const events: AgentEvent[] = [];
+      await runAgent({ path: dir, prompt: "hello" }, (e) => events.push(e), { watch: false });
+      expect(texts(events).some((t) => t.startsWith("fake-options"))).toBe(false);
+      expect(events.at(-1)).toEqual({ type: "done" });
+    } finally {
+      process.chdir(cwd);
+      delete process.env.RAE_CLAUDE_PATH;
+      rmSync(join(dir, "fake"), { force: true });
+    }
+  }, 30000);
+});
+
 describe("directives", () => {
   test("parsing, loop markers, safe paths", () => {
     expect(parseDirectives("[[write a.tsx turn=2]] then [[sleep 10]] [[verdict done]]")).toEqual([

@@ -244,3 +244,23 @@ describe("reduceAgent: plans and tasks (F7, F8)", () => {
     expect(EMPTY_CONVERSATION.activeFile).toBeUndefined();
   });
 });
+
+describe("fix round 2", () => {
+  test("names a turn can't send (an old setting, a skill folder like MySkill) are left out of it", async () => {
+    const { sendableAgent, sendableSkillsOff } = await import("../src/lib/agentLibrary.ts");
+    expect(sendableSkillsOff(["greet", "MySkill", "plugin:x", "my skill"])).toEqual(["greet", "plugin:x"]);
+    expect(sendableAgent("reviewer")).toBe("reviewer");
+    expect(sendableAgent("My Agent")).toBeUndefined();
+    expect(sendableAgent(undefined)).toBeUndefined();
+  });
+
+  test("the file watcher follows the working tree with Claude's changes on it too (read with the diff kept)", async () => {
+    const { followed } = await import("../src/lib/watch.ts");
+    const base = { rootDir: "/p", nodes: {}, edges: [] } as never as import("@rae/schema").Snapshot;
+    expect(followed(base)).toEqual({ dir: "/p", settings: {}, key: "/p|worktree" });
+    const session = { ...base, diff: { session: { at: "t" }, head: { worktree: true } } } as never as import("@rae/schema").Snapshot;
+    expect(followed(session)).toEqual({ dir: "/p", settings: {}, key: "/p|worktree", session: true });
+    // a branch is read from git: not followed
+    expect(followed({ ...base, commit: { sha: "x" } } as never)).toBeUndefined();
+  });
+});

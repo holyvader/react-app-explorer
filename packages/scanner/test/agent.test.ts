@@ -243,18 +243,21 @@ describe("following edits", () => {
     const snap = (ids: string[]) => ({ schemaVersion: 3, createdAt: "2026-01-01T00:00:00.000Z", rootDir: dir, stats: { files: 1, durationMs: 1, phases: {}, cacheHits: 0, types: false }, nodes: Object.fromEntries(ids.map((id) => [id, { id, kind: "component", name: id, filePath: id, hash: id }])), edges: [] });
     writeFileSync(join(out, "s.json"), JSON.stringify(snap(["a.tsx"])));
     const events: AgentEvent[] = [];
+    // the project's files: a read writes them into the snapshot
+    let disk = ["a.tsx"];
     const turn = (baseline?: string) =>
       runAgent({ path: dir, prompt: "go", snapshot: "s.json", ...(baseline ? { baseline } : {}) }, (e) => events.push(e), {
         watch: false,
         follow,
         snapshotsDir: out,
         refresh: async (file, types) => {
-          writeFileSync(join(out, file), JSON.stringify(snap(["a.tsx", "b.tsx"])));
-          return { file, ms: 1, typed: types, nodeCount: 2 };
+          writeFileSync(join(out, file), JSON.stringify(snap(disk)));
+          return { file, ms: 1, typed: types, nodeCount: disk.length };
         },
         query: fakeQuery(async function* (o) {
           yield init;
           const hook = o.hooks!.PostToolUse![0]!.hooks[0]!;
+          disk = [...disk.filter((f) => f !== "b.tsx"), "b.tsx"];
           await hook({ hook_event_name: "PostToolUse", tool_name: "Write", tool_input: { file_path: join(dir, "b.tsx") } } as never, "t", { signal: new AbortController().signal });
           await Bun.sleep(60);
           yield result;
@@ -270,6 +273,15 @@ describe("following edits", () => {
     events.length = 0;
     await turn(first.id);
     expect(events.find((e) => e.type === "baseline")).toMatchObject({ id: first.id });
+    // a new conversation after the user's own edit (u.tsx), made while the snapshot on disk was stale:
+    // its baseline is the project read again, so u.tsx isn't Claude's
+    writeFileSync(join(out, "s.json"), JSON.stringify(snap(["a.tsx"])));
+    disk = ["a.tsx", "u.tsx"];
+    events.length = 0;
+    await turn();
+    const next = events.find((e) => e.type === "baseline") as Extract<AgentEvent, { type: "baseline" }>;
+    expect(next.id).not.toBe(first.id);
+    expect((events.find((e) => e.type === "refresh") as Extract<AgentEvent, { type: "refresh" }>).diff?.nodes).toEqual({ "b.tsx": "added" });
   });
 
   test("no snapshot named (a branch was on screen): the project's newest working-tree snapshot is followed", async () => {

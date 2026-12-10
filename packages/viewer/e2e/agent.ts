@@ -315,6 +315,56 @@ try {
     await box().fill("");
   }
 
+  // ── Fix round 2: entries named unlike their file, or with names a turn can't send ───────────────
+  {
+    const lib = () => panel().getByRole("region", { name: "Agents and skills" });
+    const agentsDir = join(proj, ".claude", "agents");
+    mkdirSync(agentsDir, { recursive: true });
+    const foo = join(agentsDir, "foo.md");
+    writeFileSync(foo, "---\nname: bar\ndescription: Renamed\n---\nX\n");
+    writeFileSync(join(agentsDir, "My Agent.md"), "---\ndescription: Spaced\n---\nX\n");
+    const mySkill = join(proj, ".claude", "skills", "MySkill");
+    mkdirSync(mySkill, { recursive: true });
+    writeFileSync(join(mySkill, "SKILL.md"), "---\ndescription: No name\n---\nX\n");
+    await panel().getByRole("button", { name: "Agents & skills" }).click();
+    await lib().waitFor();
+    const agents = lib().getByRole("list", { name: "Agents" });
+    await agents.getByRole("listitem", { name: "bar" }).waitFor({ timeout: 5000 });
+    await agents.getByRole("listitem", { name: "bar" }).getByRole("button", { name: "Edit bar" }).click();
+    const desc = lib().getByRole("textbox", { name: /^Description/ });
+    await desc.click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("Edited", { delay: 1 });
+    await lib().getByRole("button", { name: "Save" }).click();
+    await agents.waitFor();
+    await page.waitForTimeout(300);
+    check(readFileSync(foo, "utf8") === "---\nname: bar\ndescription: Edited\n---\nX\n" && !existsSync(join(agentsDir, "bar.md")), `R2 Edit of "bar" (in foo.md) writes foo.md (${JSON.stringify(readFileSync(foo, "utf8"))})`);
+    check(/unusable name/.test(await agents.getByRole("listitem", { name: "My Agent" }).innerText()), "R2 an agent whose name a turn can't send is flagged in the Library");
+    await agents.getByRole("listitem", { name: "bar" }).getByRole("button", { name: "Delete bar" }).click();
+    check(await agents.getByText("Delete bar? This removes .claude/agents/foo.md.").isVisible(), "R2 Delete names the file it removes (foo.md)");
+    await agents.getByRole("button", { name: "Delete", exact: true }).click();
+    await agents.getByRole("listitem", { name: "bar" }).waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
+    check(!existsSync(foo), "R2 Delete of \"bar\" removes foo.md");
+    await lib().getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name: "Skills" }).click();
+    const row = lib().getByRole("list", { name: "Skills" }).getByRole("listitem", { name: "MySkill" });
+    await row.waitFor({ timeout: 5000 });
+    check(/unusable name/.test(await row.innerText()) && (await row.getByRole("button", { name: "Use MySkill" }).isDisabled()), "R2 a skill whose name a turn can't send is flagged, Use disabled");
+    check(await row.getByLabel("Use skill MySkill").isDisabled(), "R2 …and it can't be switched off");
+    await panel().getByRole("button", { name: "Back to the conversation" }).click();
+    check(!(await panel().getByRole("combobox", { name: "Agent" }).locator("option").allTextContents()).includes("My Agent"), "R2 the picker doesn't offer \"My Agent\"");
+    // an old setting with a name the servers refuse: left out of the turn, which still runs
+    await page.evaluate((root) => localStorage.setItem("rae.agentSkillsOff", JSON.stringify({ [root]: ["greet", "MySkill"] })), proj);
+    await open();
+    await openPanel();
+    await send("invalid names");
+    check(JSON.stringify((await lastOptions()).skillOverrides) === '{"greet":"off"}', `R2 a turn with an unsendable name switched off still runs, without it (${JSON.stringify(await lastOptions())})`);
+    await page.evaluate(() => localStorage.removeItem("rae.agentSkillsOff"));
+    await open();
+    await openPanel();
+    rmSync(join(agentsDir, "My Agent.md"));
+    rmSync(mySkill, { recursive: true });
+  }
+
   // ── F1: follow Claude (Diagram, Code, Render tree) ─────────────────────────────────────────────
   const activeTab = () => page.locator('[role="tab"][aria-selected="true"] .rae-codev__tab-name').first().textContent().catch(() => null);
   const until = async (fn: () => Promise<boolean>, ms: number) => {
@@ -498,6 +548,7 @@ try {
     await panel().getByRole("button", { name: "Discard changes to Stats.tsx" }).click();
     check(await until(async () => readFileSync(statsFile, "utf8") === original, 4000), "F2.3 discarding Stats.tsx restores its bytes");
     check(await until(async () => (await list.getByRole("listitem").count()) === 2, 4000), "F2.3 …and its row goes");
+    check(/Discarded Claude's changes: 1 file put back as it was at /.test(await log().innerText()), "F2.3 …the note says \"1 file put back as it was\"");
     // the second right away: no "a project is opening" refusal (the discard reads the project itself)
     await panel().getByRole("button", { name: "Discard changes to Chart.tsx" }).click();
     check(await until(async () => readFileSync(chartFile, "utf8") === chartOriginal, 6000), "F2.3 a second discard right after the first restores Chart.tsx too");
@@ -514,6 +565,39 @@ try {
     await shot("f2-review");
     await panel().getByRole("button", { name: "Keep all" }).click();
     check(await until(async () => (await list.count()) === 0, 3000), "F2.5 Keep all clears the list");
+  }
+
+  // ── Fix round 2: a refused "Discard N unreviewed…" says why; the user's own edits while Claude's
+  //    changes are on screen reach the diagram, and the next conversation doesn't take them for Claude's
+  {
+    await newConversation();
+    await setView("diagram");
+    await send("[[write components/Stats.tsx]] [[write components/Chart.tsx]]");
+    const list = panel().getByRole("list", { name: "Files Claude changed" });
+    await list.waitFor({ timeout: 5000 }).catch(() => {});
+    await panel().getByRole("button", { name: "Mark Stats.tsx reviewed" }).click();
+    const refusal = "A project is opening: try again when it's open";
+    await page.route("**/api/agent/discard", (r) => r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: refusal }) }));
+    allowed.push(/status of 409/);
+    await panel().getByRole("button", { name: /^Discard 1 unreviewed/ }).click();
+    await panel().getByRole("button", { name: "Discard changes", exact: true }).click();
+    const alerts = async () => (await panel().getByRole("alert").allInnerTexts()).join(" ");
+    check(await until(async () => (await alerts()).includes(`Couldn't discard: ${refusal}`), 3000), `R2 a refused "Discard 1 unreviewed…" says why (${await alerts()})`);
+    await page.unroute("**/api/agent/discard");
+
+    const header = join(proj, "components", "Header.tsx");
+    const headerBefore = readFileSync(header, "utf8");
+    writeFileSync(header, `${headerBefore}\nexport function UserFn() {\n  return null;\n}\n`);
+    const userFn = 'Object.values(s.snapshot.nodes).some((n) => n.name === "UserFn")';
+    check(await until(() => store<boolean>(userFn), 10000), "N1 the user's own edit reaches the diagram while Claude's changes are on screen");
+    check(await store<boolean>('!!s.snapshot.diff?.session && s.snapshot.diff.files.some((f) => f.path === "components/Chart.tsx")'), "N1 …and Claude's changes stay on it");
+    await newConversation();
+    await send("[[write components/Chart.tsx]]");
+    const nodes = await store<Record<string, string>>("s.snapshot.diff?.nodes ?? {}");
+    check(!!nodes["components/Chart.tsx"] && !Object.keys(nodes).some((k) => k.startsWith("components/Header.tsx")), `N1 a new conversation doesn't take the user's edit for Claude's (${JSON.stringify(nodes)})`);
+    await panel().getByRole("button", { name: "Keep all" }).click();
+    git("checkout", "-q", "--", "components");
+    await until(() => store<boolean>(`!(${userFn})`), 10000);
   }
 
   // ── F7/F8: plan mode and tasks ─────────────────────────────────────────────────────────────────

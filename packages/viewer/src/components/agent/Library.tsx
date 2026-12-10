@@ -41,6 +41,8 @@ export function Library() {
     setForm({
       kind: "prompt" in e ? "agent" : "skill",
       create,
+      // an edit writes the file it was listed from, whatever its frontmatter name says
+      ...(create ? {} : { id: e.id ?? e.name }),
       name: e.name,
       description: e.description,
       prompt: "prompt" in e ? e.prompt : (e.body ?? ""),
@@ -103,7 +105,7 @@ export function Library() {
   );
 }
 
-function Row({ name, description, source, children, confirm }: { name: string; description: string; source: string; children: React.ReactNode; confirm?: React.ReactNode }) {
+function Row({ name, description, source, invalid, children, confirm }: { name: string; description: string; source: string; invalid?: string; children: React.ReactNode; confirm?: React.ReactNode }) {
   return (
     <Box role="listitem" aria-label={name} px="4" py="1.5" minH="44px" borderBottomWidth="1px" borderColor="border.muted" _last={{ borderBottomWidth: 0 }}>
       {confirm ?? (
@@ -114,9 +116,14 @@ function Row({ name, description, source, children, confirm }: { name: string; d
                 {name}
               </Text>
               <TagChip color={SOURCE_COLOR[source] ?? "fg.muted"}>{SOURCE_LABEL[source] ?? source}</TagChip>
+              {invalid && (
+                <Text as="span" fontSize={textPx(11)} color="diff.removed.fg" title={invalid} flexShrink={0}>
+                  unusable name
+                </Text>
+              )}
             </Flex>
-            <Text fontSize={textPx(11.5)} color="fg.muted" truncate title={description}>
-              {description || "No description"}
+            <Text fontSize={textPx(11.5)} color="fg.muted" truncate title={invalid ?? description}>
+              {invalid ?? (description || "No description")}
             </Text>
           </Box>
           {children}
@@ -126,9 +133,10 @@ function Row({ name, description, source, children, confirm }: { name: string; d
   );
 }
 
-function DeleteConfirm({ kind, name, onCancel }: { kind: "agent" | "skill"; name: string; onCancel: () => void }) {
+/** `id`: the file (agents) or folder (skills) it was listed from, which is what goes. */
+function DeleteConfirm({ kind, name, id, onCancel }: { kind: "agent" | "skill"; name: string; id: string; onCancel: () => void }) {
   const [err, setErr] = useState<string>();
-  const file = kind === "agent" ? `.claude/agents/${name}.md` : `.claude/skills/${name}/SKILL.md`;
+  const file = kind === "agent" ? `.claude/agents/${id}.md` : `.claude/skills/${id}/SKILL.md`;
   return (
     <Box py="1">
       <Text mb="1.5">
@@ -143,7 +151,7 @@ function DeleteConfirm({ kind, name, onCancel }: { kind: "agent" | "skill"; name
         <Button size="2xs" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
-        <Button size="2xs" colorPalette="red" onClick={() => void useLibrary.getState().remove(kind, name).then(onCancel, (e: Error) => setErr(e.message))}>
+        <Button size="2xs" colorPalette="red" onClick={() => void useLibrary.getState().remove(kind, id).then(onCancel, (e: Error) => setErr(e.message))}>
           Delete
         </Button>
       </Flex>
@@ -157,11 +165,11 @@ function AgentList({ agents, onEdit, disabled }: { agents: AgentDef[]; onEdit: (
   return (
     <Box role="list" aria-label="Agents">
       {agents.map((a) => (
-        <Row key={`${a.source}:${a.name}`} name={a.name} description={a.description} source={a.source} confirm={deleting === a.name && a.source === "project" ? <DeleteConfirm kind="agent" name={a.name} onCancel={() => setDeleting(undefined)} /> : undefined}>
+        <Row key={`${a.source}:${a.id ?? a.name}`} name={a.name} description={a.description} source={a.source} invalid={a.invalid} confirm={deleting === (a.id ?? a.name) && a.source === "project" ? <DeleteConfirm kind="agent" name={a.name} id={a.id ?? a.name} onCancel={() => setDeleting(undefined)} /> : undefined}>
           {a.source === "project" ? (
             <>
               <ActionIconButton label={`Edit ${a.name}`} icon={<IconEdit />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => onEdit(a, false)} />
-              <ActionIconButton label={`Delete ${a.name}`} icon={<IconTrash />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => setDeleting(a.name)} />
+              <ActionIconButton label={`Delete ${a.name}`} icon={<IconTrash />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => setDeleting(a.id ?? a.name)} />
             </>
           ) : (
             <ActionIconButton label={`Duplicate ${a.name} to project`} icon={<IconCopy />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => onEdit(a, true)} />
@@ -183,15 +191,16 @@ function SkillList({ skills, onEdit, disabled }: { skills: SkillDef[]; onEdit: (
   return (
     <Box role="list" aria-label="Skills">
       {skills.map((sk) => (
-        <Row key={`${sk.source}:${sk.name}`} name={sk.name} description={sk.description} source={sk.source} confirm={deleting === sk.name && sk.source === "project" ? <DeleteConfirm kind="skill" name={sk.name} onCancel={() => setDeleting(undefined)} /> : undefined}>
-          <Switch size="xs" checked={!off.includes(sk.name)} label={`Use skill ${sk.name}`} onCheckedChange={(on) => useAgent.getState().setSkillOff(sk.name, !on)} />
-          <Button size="2xs" variant="ghost" onClick={() => useAgent.getState().insertText(`/${sk.name} `)} aria-label={`Use ${sk.name}`}>
+        <Row key={`${sk.source}:${sk.id ?? sk.name}`} name={sk.name} description={sk.description} source={sk.source} invalid={sk.invalid} confirm={deleting === (sk.id ?? sk.name) && sk.source === "project" ? <DeleteConfirm kind="skill" name={sk.name} id={sk.id ?? sk.name} onCancel={() => setDeleting(undefined)} /> : undefined}>
+          {/* a name the servers refuse can't be switched off (it would break every turn) or used */}
+          <Switch size="xs" checked={!off.includes(sk.name)} disabled={!!sk.invalid} label={`Use skill ${sk.name}`} onCheckedChange={(on) => useAgent.getState().setSkillOff(sk.name, !on)} />
+          <Button size="2xs" variant="ghost" disabled={!!sk.invalid} onClick={() => useAgent.getState().insertText(`/${sk.name} `)} aria-label={`Use ${sk.name}`}>
             Use
           </Button>
           {sk.source === "project" ? (
             <>
               <ActionIconButton label={`Edit ${sk.name}`} icon={<IconEdit />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => onEdit(sk, false)} />
-              <ActionIconButton label={`Delete ${sk.name}`} icon={<IconTrash />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => setDeleting(sk.name)} />
+              <ActionIconButton label={`Delete ${sk.name}`} icon={<IconTrash />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => setDeleting(sk.id ?? sk.name)} />
             </>
           ) : (
             <ActionIconButton label={`Duplicate ${sk.name} to project`} icon={<IconCopy />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => onEdit(sk, true)} />
@@ -216,7 +225,8 @@ function EntryEditor({ form, setForm, disabled }: { form: FormState; setForm: (f
   const agent = form.kind === "agent";
   const set = (patch: Partial<FormState>) => setForm({ ...form, ...patch });
   const save = async () => {
-    if (!NAME_RE.test(form.name)) return setNameError(NAME_HINT);
+    // an edit keeps the file's name (read-only); only a new entry's must be one the app can write
+    if (form.create && !NAME_RE.test(form.name)) return setNameError(NAME_HINT);
     setNameError(undefined);
     setSaveError(undefined);
     setSaving(true);
@@ -228,6 +238,7 @@ function EntryEditor({ form, setForm, disabled }: { form: FormState; setForm: (f
       await useLibrary.getState().save({
         kind: form.kind,
         create: form.create,
+        ...(form.id !== undefined ? { id: form.id } : {}),
         name: form.name,
         description: form.description,
         prompt: form.prompt,

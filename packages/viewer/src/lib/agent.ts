@@ -4,6 +4,7 @@ import { useExplorer } from "../store.ts";
 import { fetchSnapshot, readNdjson } from "./api.ts";
 import { applyDiff, isComparison } from "./diff.ts";
 import { readSetting, writeSetting } from "./settings.ts";
+import { sendableAgent, sendableSkillsOff } from "./agentLibrary.ts";
 import { type AgentRef, refsOf, SELECTION_MAX, selectionKey, selectionRefs, withRefs } from "./agentRefs.ts";
 import { openView, read } from "./projects.ts";
 import { isFolder } from "../graph/drawn.ts";
@@ -504,10 +505,10 @@ export const useAgent = create<AgentState>((set, get) => ({
     const selected = get().selectionOff === selectionKey(selection) ? [] : selectionRefs(snapshot, selection, get().refs).slice(0, SELECTION_MAX);
     const refs = [...get().refs, ...selected];
     const mode = over.mode ?? get().mode;
-    const agent = over.agent ?? (get().agentName || undefined);
+    const agent = sendableAgent(over.agent ?? (get().agentName || undefined));
     const resume = over.resume === null ? undefined : (over.resume ?? get().sessionId);
     const model = get().modelChoice || undefined;
-    const skillsOff = get().skillsOff;
+    const skillsOff = sendableSkillsOff(get().skillsOff);
     set((s) => ({ running: true, refs: [], selectionOff: undefined, revising: false, activeFile: undefined, items: [...s.items, { kind: "user", text, ...(refs.length ? { refs } : {}), ...(agent ? { agent } : {}) }] }));
     let outcome: TurnOutcome = { ok: false, stopped: false };
     let lastText: string | undefined;
@@ -614,7 +615,7 @@ export const useAgent = create<AgentState>((set, get) => ({
       set((s) => ({
         changed: files ? s.changed.filter((f) => !back.has(f) && !files.includes(f)) : [],
         reviewed: files ? s.reviewed.filter((f) => !files.includes(f)) : [],
-        items: [...s.items, { kind: "note", text: n ? `Discarded Claude's changes: ${n} ${n === 1 ? "file" : "files"} put back as they were at ${time}.` : "Nothing to discard: the files are as they were." }],
+        items: [...s.items, { kind: "note", text: n ? `Discarded Claude's changes: ${n} ${n === 1 ? "file put back as it was" : "files put back as they were"} at ${time}.` : "Nothing to discard: the files are as they were." }],
       }));
       // the files changed on disk: the project read again. After a per-file discard the server did it,
       // with the other files still Claude's changes; after discarding everything, quietly, with none
@@ -637,6 +638,33 @@ export const useAgent = create<AgentState>((set, get) => ({
     void clearChanges();
   },
 }));
+
+/**
+ * The user's own edits while Claude's changes are on screen and no turn runs (lib/watch.ts): the
+ * server reads the open snapshot again, with Claude's changes since the conversation's baseline still
+ * on it. "plain": there is nothing to compare with (no baseline, or the server lost it), so the caller
+ * reads the project plainly; "done": shown, or nothing to do now (a turn or a scan covers it).
+ */
+export async function refreshClaudeChanges(): Promise<"done" | "plain"> {
+  const { baseline, running, discarding } = useAgent.getState();
+  const { snapshot, snapshotName } = useExplorer.getState();
+  if (running || discarding) return "done";
+  if (!baseline || !snapshot?.diff?.session || !snapshot.rootDir || !snapshotName) return "plain";
+  try {
+    const res = await fetch("/api/agent/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: snapshot.rootDir, baseline: baseline.id, snapshot: snapshotName }) });
+    // a turn or a project being opened: their own reads bring the edits
+    if (res.status === 409) return "done";
+    const data = (await res.json().catch(() => ({}))) as { file?: string; diff?: NonNullable<Extract<AgentEvent, { type: "refresh" }>["diff"]> };
+    if (!res.ok || !data.file || !data.diff) return "plain";
+    // a turn or another conversation started meanwhile: its refreshes are newer
+    const now = useAgent.getState();
+    if (now.running || now.baseline?.id !== baseline.id) return "done";
+    await followRefresh({ type: "refresh", file: data.file, files: [], typed: true, ms: 0, nodeCount: 0, diff: data.diff });
+    return "done";
+  } catch {
+    return "done"; // the server is gone: the watch stream reconnects and reads again
+  }
+}
 
 /** A new conversation: the open working tree without the last one's changes on it (read again, no diff). */
 async function clearChanges() {

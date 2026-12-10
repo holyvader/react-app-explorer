@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
+import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { query as sdkQuery, type CanUseTool, type HookCallback, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AgentEvent, AgentMode, AgentStatus, AgentTodo, Snapshot } from "@rae/schema";
-import { builtinFor } from "./agentLibrary.ts";
+import { builtinFor, ENTRY_NAME } from "./agentLibrary.ts";
 import { fakeAgentOn, fakeQuery } from "./fakeAgent.ts";
 import { pickSnapshot, type RefreshResult } from "./refresh.ts";
 import { createBaseline, getBaseline, sessionDiff, type Baseline } from "./sessionDiff.ts";
+import { watchTree } from "./watch.ts";
 
 export type { AgentEvent, AgentStatus };
 
@@ -368,6 +369,8 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
     return emit({ type: "done" });
   }
   const { claude, error } = findClaude();
+  // the fake agent only with RAE_FAKE_AGENT=1, never because an executable is called "fake" (RAE_CLAUDE_PATH=fake)
+  const fake = claude === "fake" && fakeAgentOn();
   if (!claude) {
     emit({ type: "error", message: error ?? "Claude Code not found" });
     return emit({ type: "done" });
@@ -447,6 +450,13 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
     baseline = req.baseline ? getBaseline(req.baseline, dir) : undefined;
     if (!baseline) {
       try {
+        // the project as it is now, not as the open snapshot last saw it: edits the user made since
+        // (unwatched, or the viewer was closed) are part of "before Claude", not Claude's changes
+        try {
+          snapshot = (await opts.refresh(snapshot, false, dir)).file;
+        } catch (e) {
+          log(`agent: baseline from the open snapshot (couldn't read the project again: ${(e as Error).message})`);
+        }
         const path = join(opts.snapshotsDir, pickSnapshot(opts.snapshotsDir, snapshot, dir));
         baseline = await createBaseline(dir, path, (m) => log(`agent: ${m}`));
         log(`agent: baseline ${baseline.id}${baseline.sha ? ` at ${baseline.sha.slice(0, 10)}` : " (no git: no code diffs)"}`);
@@ -496,13 +506,13 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
 
   // Edits made some other way (Bash: sed, mv, a code generator…): the watcher reports them a moment
   // later, unless the hook already did (its PostToolUse runs after the write the watcher saw).
-  let watcher: FSWatcher | undefined;
+  let stopWatching: (() => void) | undefined;
   /** Watcher sightings waiting for the hook: run now when the turn ends. */
   const late = new Map<ReturnType<typeof setTimeout>, () => void>();
   if (opts.watch !== false) {
     try {
-      watcher = watch(dir, { recursive: true }, (_event, name) => {
-        const rel = name?.toString().split(sep).join("/");
+      // per folder where Node's recursive watcher loses replaced files (scanner/src/watch.ts)
+      stopWatching = watchTree(dir, (rel) => {
         if (!rel || !watched(rel)) return;
         const absPath = join(dir, rel);
         const check = () => {
@@ -511,8 +521,7 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
         };
         const t = setTimeout(check, 1000);
         late.set(t, check);
-      });
-      watcher.on("error", (e) => log(`agent: watcher stopped: ${e.message}`));
+      }, { onError: (e) => log(`agent: watcher stopped: ${e.message}`) });
     } catch (e) {
       log(`agent: can't watch ${dir}: ${(e as Error).message}`);
     }
@@ -520,7 +529,7 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
 
   const options: Options = {
     cwd: dir,
-    ...(claude !== "fake" ? { pathToClaudeCodeExecutable: claude } : {}),
+    ...(!fake ? { pathToClaudeCodeExecutable: claude! } : {}),
     abortController: session.abort,
     canUseTool,
     hooks: { PostToolUse: [{ matcher: [...EDIT_TOOLS].join("|"), hooks: [onEdited] }] },
@@ -537,7 +546,7 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
   const t0 = Date.now();
   let resulted = false;
   try {
-    const query = opts.query ?? (claude === "fake" ? fakeQuery : sdkQuery);
+    const query = opts.query ?? (fake ? fakeQuery : sdkQuery);
     for await (const m of query({ prompt: req.prompt, options })) {
       for (const e of toEvents(dir, m)) {
         if (e.type === "text") lastText = e.text;
@@ -569,7 +578,7 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
     }
   } finally {
     for (const p of [...session.pending.values()]) p.settle(false, "The session ended");
-    watcher?.close();
+    stopWatching?.();
     for (const [t, check] of [...late]) {
       clearTimeout(t);
       check();
@@ -613,5 +622,3 @@ export function parseAgentRequest(body: unknown): AgentRequest | { error: string
   };
 }
 
-/** An agent's or skill's name in a request (`plugin:name` too): never an option, never a path. */
-const ENTRY_NAME = /^[a-z0-9][a-z0-9:_-]{0,63}$/;

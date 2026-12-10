@@ -19,6 +19,14 @@ import type { AgentDef, AgentLibrary, SkillDef } from "@rae/schema";
 
 /** An agent's or skill's name: also its file name, so checked before any path is built. */
 export const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/**
+ * A name the app sends Claude Code (`agent`, `skillsOff`; `plugin:name` too): never an option, never a
+ * path. Entries whose name isn't one are listed, flagged `invalid`, and never sent.
+ */
+export const ENTRY_NAME = /^[a-z0-9][a-z0-9:_-]{0,63}$/;
+export const INVALID_NAME = "Claude Code can't be asked for this name from here: use lowercase letters, digits and dashes";
+/** An entry's file or folder name as listed (`id`): one path segment, never `.`/`..` or hidden. */
+export const isEntryId = (v: unknown): v is string => typeof v === "string" && /^[^/\\\0.][^/\\\0]{0,199}$/.test(v) && !/[\r\n]/.test(v);
 /** A model or a tool name (never a leading `*`, `&`…: YAML would read them as aliases or anchors). */
 export const VALUE_RE = /^[A-Za-z0-9][A-Za-z0-9_.:()*, -]{0,199}$/;
 /** The models the form offers (absent = Claude Code's default). */
@@ -221,15 +229,18 @@ export function agentFromText(text: string, fallbackName: string, source: AgentD
   const toolsText = fm.data.tools;
   if (toolsText !== undefined && !(toolsOf(toolsText) ?? []).every((t) => VALUE_RE.test(t)) && !locked.includes("tools")) locked.push("tools");
   const tools = "tools" in fm.complex ? fm.complex.tools : toolsOf(toolsText);
+  // the name Claude Code knows it by: its frontmatter's, else the file's
+  const name = fm.data.name || fallbackName;
   return {
-    name: fm.data.name && NAME_RE.test(fm.data.name) ? fm.data.name : fallbackName,
+    name,
     description: fm.data.description ?? "",
     source,
     ...(model ? { model } : {}),
     ...(tools?.length ? { tools } : {}),
     prompt: fm.body.trim(),
-    ...(file ? { file } : {}),
+    ...(file ? { file, id: fallbackName } : {}),
     ...(locked.length ? { locked } : {}),
+    ...(ENTRY_NAME.test(name) ? {} : { invalid: INVALID_NAME }),
   };
 }
 
@@ -258,7 +269,8 @@ export function readLibrary(project: string, home: string = homedir()): AgentLib
       if (r.big) truncated = true;
       if (r.text === undefined) continue;
       const fm = parseFrontmatter(r.text);
-      skills.push({ name: fm.data.name || n, description: fm.data.description ?? "", source, file, body: fm.body.trim() });
+      const name = fm.data.name || n;
+      skills.push({ name, description: fm.data.description ?? "", source, file, body: fm.body.trim(), id: n, ...(ENTRY_NAME.test(name) ? {} : { invalid: INVALID_NAME }) });
     }
   };
   readAgents(join(root, ".claude", "agents"), "project");
@@ -291,7 +303,10 @@ export interface SaveRequest {
   path: string;
   kind: "agent" | "skill";
   create: boolean;
+  /** The frontmatter name: written when creating (also the new file's name); an edit keeps the file's. */
   name: string;
+  /** An edit's file (agents) or folder (skills), as listed (`id`); defaults to `name`. */
+  id?: string;
   description: string;
   prompt: string;
   model?: string;
@@ -304,7 +319,10 @@ const oneLine = (v: string) => !/[\r\n]/.test(v);
 export function parseSave(body: unknown): SaveRequest | Answer {
   const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
   if (b.kind !== "agent" && b.kind !== "skill") return fail(400, "kind must be agent or skill");
-  if (typeof b.name !== "string" || !NAME_RE.test(b.name)) return fail(400, "name: lowercase letters, digits and dashes, starting with a letter or digit");
+  // creating names the new file; an edit addresses the file it was listed from (`id`)
+  if (b.create !== false || b.id === undefined) {
+    if (typeof b.name !== "string" || !NAME_RE.test(b.name)) return fail(400, "name: lowercase letters, digits and dashes, starting with a letter or digit");
+  } else if (!isEntryId(b.id)) return fail(400, "id must be the entry's file or folder name");
   if (typeof b.path !== "string" || !b.path) return fail(400, "path is required");
   if (typeof b.create !== "boolean") return fail(400, "create must be true or false");
   if (typeof b.description !== "string") return fail(400, "description is required");
@@ -318,7 +336,8 @@ export function parseSave(body: unknown): SaveRequest | Answer {
     path: b.path,
     kind: b.kind,
     create: b.create,
-    name: b.name,
+    name: typeof b.name === "string" ? b.name : "",
+    ...(!b.create && b.id !== undefined ? { id: b.id as string } : {}),
     description: b.description,
     prompt: b.prompt,
     ...(typeof b.model === "string" && b.model ? { model: b.model } : {}),
@@ -376,9 +395,17 @@ function publish(dir: string, target: string, text: string, create: boolean): An
   const fd = openSync(tmp, fsc.O_WRONLY | fsc.O_CREAT | fsc.O_EXCL | fsc.O_NOFOLLOW, 0o644);
   try {
     writeSync(fd, text);
-  } finally {
+  } catch (e) {
+    // a failed write (disk full, quota) leaves no temp file behind
     closeSync(fd);
+    try {
+      unlinkSync(tmp);
+    } catch {
+      /* gone already */
+    }
+    throw e;
   }
+  closeSync(fd);
   try {
     if (create) {
       // link fails when the name exists, even if it appeared after the check: nothing is overwritten
@@ -399,9 +426,10 @@ function publish(dir: string, target: string, text: string, create: boolean): An
   return undefined;
 }
 
-const isBuiltinOrUser = (root: string, kind: "agent" | "skill", name: string, home?: string) => {
+/** Whether `key` (a file or folder name, or a built-in's name) is a built-in or user entry, not the project's. */
+const isBuiltinOrUser = (root: string, kind: "agent" | "skill", key: string, home?: string) => {
   const lib = readLibrary(root, home);
-  return kind === "agent" ? lib.agents.some((a) => a.name === name && a.source !== "project") : lib.skills.some((s) => s.name === name && s.source === "user");
+  return kind === "agent" ? lib.agents.some((a) => (a.id ?? a.name) === key && a.source !== "project") : lib.skills.some((s) => (s.id ?? s.name) === key && s.source === "user");
 };
 
 export interface WriteContext {
@@ -417,12 +445,14 @@ export function saveEntry(body: unknown, ctx: WriteContext = {}): Answer {
   if (ctx.running) return fail(409, "Claude is working: try again when it's done");
   const root = projectRoot(req.path);
   if (typeof root !== "string") return root;
-  const { parts, file } = placeOf(req.kind, req.name);
+  // the file: the new name when creating, the listed file or folder when editing
+  const key = req.create ? req.name : (req.id ?? req.name);
+  const { parts, file } = placeOf(req.kind, key);
   // only the folders that exist are checked first: an edit of a missing entry must not create them
   if (!req.create) {
     const dir = folders(root, parts, false);
     if (typeof dir !== "string") {
-      if (dir.status === 404) return isBuiltinOrUser(root, req.kind, req.name, ctx.home) ? fail(403, "Built-in and user entries are read-only: duplicate it to the project") : fail(404, "This entry no longer exists");
+      if (dir.status === 404) return isBuiltinOrUser(root, req.kind, key, ctx.home) ? fail(403, "Built-in and user entries are read-only: duplicate it to the project") : fail(404, "This entry no longer exists");
       return dir;
     }
   }
@@ -432,15 +462,17 @@ export function saveEntry(body: unknown, ctx: WriteContext = {}): Answer {
   const k = kindAt(target);
   if (k === "other") return fail(400, "The file is a link or not a regular file: refused");
   if (req.create && k !== "missing") return fail(409, "already exists");
-  if (!req.create && k === "missing") return isBuiltinOrUser(root, req.kind, req.name, ctx.home) ? fail(403, "Built-in and user entries are read-only: duplicate it to the project") : fail(404, "This entry no longer exists");
+  if (!req.create && k === "missing") return isBuiltinOrUser(root, req.kind, key, ctx.home) ? fail(403, "Built-in and user entries are read-only: duplicate it to the project") : fail(404, "This entry no longer exists");
   let text: string;
+  // an edit keeps the file's name line as it is (the form shows it read-only)
+  const named = req.create ? { name: req.name } : {};
   if (req.kind === "agent") {
     const old = k === "file" ? readFileSync(target, "utf8") : `---\n---\n`;
-    const locked = k === "file" ? (agentFromText(old, req.name, "project").locked ?? []) : [];
-    text = writeFrontmatter(old, { name: req.name, description: req.description, model: req.model ?? "", tools: req.tools?.join(", ") ?? "" }, locked, req.prompt);
+    const locked = k === "file" ? (agentFromText(old, key, "project").locked ?? []) : [];
+    text = writeFrontmatter(old, { ...named, description: req.description, model: req.model ?? "", tools: req.tools?.join(", ") ?? "" }, locked, req.prompt);
   } else {
     const old = k === "file" ? readFileSync(target, "utf8") : `---\n---\n`;
-    text = writeFrontmatter(old, { name: req.name, description: req.description }, [], req.prompt);
+    text = writeFrontmatter(old, { ...named, description: req.description }, [], req.prompt);
   }
   try {
     const refused = publish(dir, target, text, req.create);
@@ -455,19 +487,27 @@ export function saveEntry(body: unknown, ctx: WriteContext = {}): Answer {
 export function removeEntry(body: unknown, ctx: WriteContext = {}): Answer {
   const b = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
   if (b.kind !== "agent" && b.kind !== "skill") return fail(400, "kind must be agent or skill");
-  if (typeof b.name !== "string" || !NAME_RE.test(b.name)) return fail(400, "name: lowercase letters, digits and dashes, starting with a letter or digit");
+  // the file or folder it was listed from (`id`), whatever its frontmatter name; `name` when there's none
+  if (b.id !== undefined) {
+    if (!isEntryId(b.id)) return fail(400, "id must be the entry's file or folder name");
+  } else if (typeof b.name !== "string" || !NAME_RE.test(b.name)) return fail(400, "name: lowercase letters, digits and dashes, starting with a letter or digit");
+  const key = (b.id ?? b.name) as string;
   if (typeof b.path !== "string" || !b.path) return fail(400, "path is required");
   if (ctx.running) return fail(409, "Claude is working: try again when it's done");
   const root = projectRoot(b.path);
   if (typeof root !== "string") return root;
-  const { parts, file } = placeOf(b.kind, b.name);
+  const { parts, file } = placeOf(b.kind, key);
   const dir = folders(root, parts, false);
-  if (typeof dir !== "string") return dir.status === 404 && isBuiltinOrUser(root, b.kind, b.name, ctx.home) ? fail(403, "Built-in and user entries are read-only") : dir;
+  if (typeof dir !== "string") return dir.status === 404 && isBuiltinOrUser(root, b.kind, key, ctx.home) ? fail(403, "Built-in and user entries are read-only") : dir;
   const target = join(dir, file);
   const k = kindAt(target);
-  if (k === "missing") return isBuiltinOrUser(root, b.kind, b.name, ctx.home) ? fail(403, "Built-in and user entries are read-only") : fail(404, "Not found");
+  if (k === "missing") return isBuiltinOrUser(root, b.kind, key, ctx.home) ? fail(403, "Built-in and user entries are read-only") : fail(404, "Not found");
   if (k !== "file") return fail(400, "The file is a link or not a regular file: refused");
-  unlinkSync(target);
+  try {
+    unlinkSync(target);
+  } catch (e) {
+    return fail(400, `Couldn't delete ${file}: ${(e as Error).message}`);
+  }
   if (b.kind === "skill") {
     try {
       rmdirSync(dir); // never recursive: a folder with more in it stays

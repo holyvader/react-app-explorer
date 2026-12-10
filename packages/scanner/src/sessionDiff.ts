@@ -12,7 +12,8 @@ import { changedFiles, git, gitPath, repoOf } from "./git.ts";
  * started (its baseline) against the working tree now. The viewer shows it like any comparison (the
  * overlay, the Changes panel, What it affects, code diffs).
  *
- * The baseline is the snapshot open at the start (the graph), and, in a git repository, a commit of
+ * The baseline is the project read afresh at the start (the graph: the open snapshot read again, so
+ * the user's own edits since it was read aren't taken for Claude's), and, in a git repository, a commit of
  * the working tree as it was (untracked files too), written through a temporary index: the checkout,
  * its index and its branches are never touched, the commit is only an object no ref points to. Code
  * diffs read the "before" side from it.
@@ -73,7 +74,10 @@ export async function worktreeCommit(repoRoot: string, message: string): Promise
   }
 }
 
-/** Takes the baseline: the snapshot open now (`snapshotPath`) and, in a repository, the working tree as a commit. */
+/**
+ * Takes the baseline: the snapshot at `snapshotPath` (the caller reads the open one again first, so it
+ * is the working tree as it is now) and, in a repository, the working tree as a commit.
+ */
 export async function createBaseline(dir: string, snapshotPath: string, onWarn?: (m: string) => void): Promise<Baseline> {
   const at = new Date().toISOString();
   const base = JSON.parse(readFileSync(snapshotPath, "utf8")) as Snapshot;
@@ -312,11 +316,23 @@ export async function discardAndRefresh(
   const restored = await discardChanges(b, files);
   if (!opts.snapshot) return { restored };
   try {
-    const r = await opts.refresh(opts.snapshot, b.dir);
-    const head = JSON.parse(readFileSync(join(opts.snapshotsDir, r.file), "utf8")) as Snapshot;
-    return { restored, refresh: { file: r.file, diff: await sessionDiff(b, head) } };
+    return { restored, refresh: await refreshWithDiff(b, { ...opts, snapshot: opts.snapshot }) };
   } catch (e) {
     opts.onWarn?.(`no diff after the discard: ${(e as Error).message}`);
     return { restored };
   }
+}
+
+/**
+ * The open snapshot (`snapshot`, the working tree with Claude's changes on screen) read again, with
+ * Claude's changes since the baseline on it: the user's own edits between turns reach the diagram
+ * while Claude's diff stays shown (the viewer's file watcher, `/api/agent/refresh`).
+ */
+export async function refreshWithDiff(
+  b: Baseline,
+  opts: { snapshotsDir: string; snapshot: string; refresh: (file: string, rootDir: string) => Promise<{ file: string }> },
+): Promise<{ file: string; diff: SnapshotDiff }> {
+  const r = await opts.refresh(opts.snapshot, b.dir);
+  const head = JSON.parse(readFileSync(join(opts.snapshotsDir, r.file), "utf8")) as Snapshot;
+  return { file: r.file, diff: await sessionDiff(b, head) };
 }

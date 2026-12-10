@@ -1,4 +1,5 @@
-import { existsSync, type FSWatcher, statSync, watch } from "node:fs";
+import { existsSync, type FSWatcher, readdirSync, statSync, watch } from "node:fs";
+import { join } from "node:path";
 
 /** Folders a scan never reads (scanner/src/project.ts DEFAULT_EXCLUDE), and git's: changes there aren't the project's code. */
 const SKIP_DIR = /(^|[\\/])(node_modules|\.git|\.next|dist|build|out|coverage|\.explorer|\.turbo|\.cache)([\\/]|$)/;
@@ -14,12 +15,82 @@ export function affectsScan(rel: string): boolean {
   return SOURCE.test(rel) && !SKIP_FILE.test(rel) && !/\.config\./.test(rel);
 }
 
+/**
+ * Node's recursive `fs.watch` on Linux watches each file by itself: a file replaced rather than
+ * written in place (git checkout, Discard, an editor's atomic save) is never reported again. Bun's and
+ * the other platforms' recursive watchers don't have that problem.
+ */
+const NODE_ON_LINUX = process.platform === "linux" && !("Bun" in globalThis);
+
+/**
+ * Every change under `root` (`onName`: the path relative to it, "/"-separated; null when the OS gave
+ * none), with one recursive watcher, or (`perFolder`, by default where the recursive one loses files)
+ * one watcher per folder — a folder's watcher reports its files whatever file is there now — skipping
+ * the folders a scan never reads, and adding the folders made later. Returns the function that stops it.
+ */
+export function watchTree(root: string, onName: (rel: string | null) => void, opts: { perFolder?: boolean; onError?: (e: Error) => void } = {}): () => void {
+  if (!(opts.perFolder ?? NODE_ON_LINUX)) {
+    const w = watch(root, { recursive: true, persistent: false }, (_event, name) => onName(name == null ? null : String(name).split("\\").join("/")));
+    w.on("error", (e) => opts.onError?.(e as Error));
+    return () => w.close();
+  }
+  const watchers = new Map<string, FSWatcher>();
+  const drop = (rel: string) => {
+    for (const [k, w] of watchers)
+      if (k === rel || k.startsWith(`${rel}/`)) {
+        w.close();
+        watchers.delete(k);
+      }
+  };
+  const add = (rel: string) => {
+    if (watchers.has(rel) || (rel && SKIP_DIR.test(rel))) return;
+    const abs = rel ? join(root, rel) : root;
+    let w: FSWatcher;
+    try {
+      w = watch(abs, { persistent: false }, (_event, name) => {
+        if (name == null) return onName(null);
+        const child = rel ? `${rel}/${name}` : String(name);
+        onName(child);
+        // a folder made (watched, with what's in it already) or gone (its watchers too)
+        let dir = false;
+        try {
+          dir = statSync(join(root, child)).isDirectory();
+        } catch {
+          /* gone */
+        }
+        if (dir) addAll(child);
+        else if (watchers.has(child)) drop(child);
+      });
+    } catch {
+      return; // gone meanwhile, or not readable
+    }
+    w.on("error", () => drop(rel));
+    watchers.set(rel, w);
+  };
+  const addAll = (rel: string) => {
+    add(rel);
+    if (!watchers.has(rel)) return;
+    try {
+      for (const e of readdirSync(rel ? join(root, rel) : root, { withFileTypes: true })) if (e.isDirectory()) addAll(rel ? `${rel}/${e.name}` : e.name);
+    } catch {
+      /* gone meanwhile */
+    }
+  };
+  addAll("");
+  return () => {
+    for (const w of watchers.values()) w.close();
+    watchers.clear();
+  };
+}
+
 export interface WatchOptions {
   /** Quiet this long after the last change before reporting (a save, a formatter, a branch switch: one report). */
   quietMs?: number;
   /** …but never hold changes longer than this while they keep coming. */
   maxWaitMs?: number;
   onError?: (e: Error) => void;
+  /** One watcher per folder (default: where the recursive one loses replaced files, Node on Linux). */
+  perFolder?: boolean;
 }
 
 /**
@@ -46,25 +117,28 @@ export function watchProject(root: string, onChange: (files: string[]) => void, 
     pending.clear();
     onChange(files);
   };
-  let watcher: FSWatcher;
+  let stop: () => void;
   try {
-    watcher = watch(root, { recursive: true, persistent: false }, (_event, name) => {
-      const rel = name == null ? "*" : String(name);
-      if (rel !== "*" && !affectsScan(rel)) return;
-      pending.add(rel);
-      if (!since) since = Date.now();
-      clearTimeout(quiet);
-      // a steady stream of changes (a long checkout): reported at least every `maxWaitMs`
-      quiet = setTimeout(flush, Date.now() - since >= maxWaitMs ? 0 : quietMs);
-    });
+    stop = watchTree(
+      root,
+      (name) => {
+        const rel = name ?? "*";
+        if (rel !== "*" && !affectsScan(rel)) return;
+        pending.add(rel);
+        if (!since) since = Date.now();
+        clearTimeout(quiet);
+        // a steady stream of changes (a long checkout): reported at least every `maxWaitMs`
+        quiet = setTimeout(flush, Date.now() - since >= maxWaitMs ? 0 : quietMs);
+      },
+      { perFolder: opts.perFolder, onError: opts.onError },
+    );
   } catch (e) {
     throw new Error(`Can't watch ${root}: ${(e as Error).message}`);
   }
-  watcher.on("error", (e) => opts.onError?.(e as Error));
   return () => {
     closed = true;
     clearTimeout(quiet);
-    watcher.close();
+    stop();
   };
 }
 

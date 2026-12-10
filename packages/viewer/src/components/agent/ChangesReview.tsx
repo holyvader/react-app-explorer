@@ -148,7 +148,13 @@ export function ChangesReview() {
                   loading={discarding}
                   onClick={() => {
                     const files = anyReviewed ? unreviewed.flatMap((r) => [r.path, ...(r.from ? [r.from] : [])]) : undefined;
-                    void discard(files).finally(() => setConfirming(false));
+                    setError(undefined);
+                    // a refused partial discard says why here (discarding everything says it in the conversation)
+                    void discard(files)
+                      .then((err) => {
+                        if (err && files) setError(`Couldn't discard: ${err}`);
+                      })
+                      .finally(() => setConfirming(false));
                   }}
                 >
                   Discard changes
