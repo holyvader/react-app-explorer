@@ -3,6 +3,7 @@ import { readNdjson, type ScanSettings } from "./api.ts";
 import { diffRequestOf, read } from "./projects.ts";
 import { isScanning } from "./scanJob.ts";
 import { useExplorer } from "../store.ts";
+import { homeSnapshot, markHomeStale } from "./workspace.ts";
 
 /** What a viewer's watch stream says (servers' `/api/watch`, scanner/src/watch.ts). */
 type WatchEvent = { type: "watching"; path: string } | { type: "changed"; files: string[] } | { type: "ping" } | { type: "error"; message: string };
@@ -15,7 +16,11 @@ const RETRY_MS = 3000;
  * uncommitted changes — what it was read from (`settings`: how to read it again). A branch or a
  * comparison of commits is read from git: editing files doesn't change it.
  */
-function followed(s: Snapshot | undefined): { dir: string; settings: Pick<ScanSettings, "latest" | "diff">; key: string } | undefined {
+function followed(s: Snapshot | undefined): { dir: string; settings: Pick<ScanSettings, "latest" | "diff">; key: string; away?: true } | undefined {
+  // a read-only workspace (a comparison) open over the project: the project's files are still
+  // followed, and a change is read once you're back (lib/workspace.ts)
+  const home = homeSnapshot();
+  if (home?.rootDir && !home.diff && !home.commit) return { dir: home.rootDir, settings: {}, key: `${home.rootDir}|worktree`, away: true };
   if (!s?.rootDir) return undefined;
   if (s.diff) return s.diff.head.worktree ? { dir: s.rootDir, settings: { diff: diffRequestOf(s.diff) }, key: `${s.rootDir}|diff:${s.diff.base.ref}+wt` } : undefined;
   if (s.commit) return undefined;
@@ -42,6 +47,10 @@ async function refresh() {
       pending = false;
       const target = followed(useExplorer.getState().snapshot);
       if (!target || !useExplorer.getState().watchFiles) break;
+      if (target.away) {
+        markHomeStale();
+        break;
+      }
       await read(target.dir, target.settings, true);
     }
   } finally {

@@ -159,17 +159,38 @@ export async function listRequests(root: string, remote = "origin"): Promise<Req
   return list.sort((a, b) => b.number - a.number);
 }
 
-/** Fetches a pull / merge request's head commit (into FETCH_HEAD only: no branch or ref is created). Returns its sha. */
-export async function fetchRequest(root: string, request: Pick<RequestRef, "ref">, remote = "origin"): Promise<string> {
-  if (!/^refs\/(pull|merge-requests)\/\d+\/head$/.test(request.ref)) throw new GitError(`Not a request ref: ${request.ref}`);
-  await git(root, ["fetch", "--quiet", "--no-tags", remote, request.ref]);
-  return (await git(root, ["rev-parse", "FETCH_HEAD^{commit}"])).trim();
+let fetchCount = 0;
+let fetchHeadFlag: Promise<string[]> | undefined;
+/**
+ * `--no-write-fetch-head` where git has it (2.29+): our fetches leave the user's FETCH_HEAD as it
+ * was (a `git pull` or `git merge FETCH_HEAD` of theirs reads it).
+ */
+function keepFetchHead(root: string): Promise<string[]> {
+  fetchHeadFlag ??= git(root, ["--version"]).then(
+    (v) => {
+      const [major = 0, minor = 0] = (v.match(/(\d+)\.(\d+)/) ?? []).slice(1).map(Number);
+      return major > 2 || (major === 2 && minor >= 29) ? ["--no-write-fetch-head"] : [];
+    },
+    () => [],
+  );
+  return fetchHeadFlag;
 }
 
 /**
- * Fetches a branch's newest commit from `remote` (into FETCH_HEAD only: no local branch or ref is
- * created or moved) and returns its sha.
+ * Fetches a pull / merge request's head commit and returns its sha. Into a ref of its own, removed
+ * after; the user's branches, refs and FETCH_HEAD are left as they were.
  */
+export async function fetchRequest(root: string, request: Pick<RequestRef, "ref">, remote = "origin"): Promise<string> {
+  if (!/^refs\/(pull|merge-requests)\/\d+\/head$/.test(request.ref)) throw new GitError(`Not a request ref: ${request.ref}`);
+  const into = `refs/rae/fetch/${process.pid}-${++fetchCount}`;
+  try {
+    await git(root, ["fetch", "--quiet", "--no-tags", ...(await keepFetchHead(root)), remote, `+${request.ref}:${into}`]);
+    return (await git(root, ["rev-parse", `${into}^{commit}`])).trim();
+  } finally {
+    await git(root, ["update-ref", "-d", into]).catch(() => {});
+  }
+}
+
 /**
  * Whether a branch name is one git allows (`git check-ref-format --branch`'s rules): never an option
  * (`-…`), no whitespace, control characters, `~ ^ : ? * [ \`, `..`, `@{`, `//`, no part starting
@@ -185,16 +206,15 @@ export function isBranchName(name: string): boolean {
   return name.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"));
 }
 
-let fetchCount = 0;
 /**
  * Fetches a branch's newest commit from `remote`; its sha. Into a ref of its own (removed after),
- * not FETCH_HEAD: a fetch running at the same time (Fetch, a pull request) rewrites that.
+ * not FETCH_HEAD (left as the user had it, where git allows).
  */
 export async function fetchBranch(root: string, branch: string, remote = "origin"): Promise<string> {
   if (!isBranchName(branch)) throw new GitError(`Not a branch name: ${branch}`);
   const into = `refs/rae/fetch/${process.pid}-${++fetchCount}`;
   try {
-    await git(root, ["fetch", "--quiet", "--no-tags", remote, `+refs/heads/${branch}:${into}`], undefined, 60_000).catch((e: Error) => {
+    await git(root, ["fetch", "--quiet", "--no-tags", ...(await keepFetchHead(root)), remote, `+refs/heads/${branch}:${into}`], undefined, 60_000).catch((e: Error) => {
       throw new GitError(`Couldn't fetch ${branch} from ${remote}: ${e.message.trim().split("\n").pop()}`);
     });
     return (await git(root, ["rev-parse", `${into}^{commit}`])).trim();

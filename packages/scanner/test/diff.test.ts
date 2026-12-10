@@ -95,7 +95,7 @@ describe("git, plain commands", () => {
     expect((await sh(["worktree", "list"])).trim().split("\n")).toHaveLength(1);
   });
 
-  test("pull / merge request refs from a remote (ls-remote, fetch into FETCH_HEAD)", async () => {
+  test("pull / merge request refs from a remote (ls-remote; fetched without touching refs or FETCH_HEAD)", async () => {
     // a bare "host" that publishes request refs as GitHub and GitLab do
     const host = join(tmp, "host.git");
     await git(tmp, ["init", "-q", "--bare", host], ENV);
@@ -103,10 +103,15 @@ describe("git, plain commands", () => {
     await sh(["remote", "add", "origin", host]);
     const requests = await listRequests(repo);
     expect(requests.map((r) => `${r.provider} ${r.number}`)).toEqual(["github 7", "gitlab 3"]);
+    // the user's own FETCH_HEAD (from a fetch of theirs) is left as it was
+    const fetchHead = join(repo, ".git/FETCH_HEAD");
+    writeFileSync(fetchHead, "0123456789012345678901234567890123456789\t\tbranch 'mine' of somewhere\n");
     expect(await fetchRequest(repo, requests[0]!)).toBe(featureSha);
     expect(fetchRequest(repo, { ref: "refs/heads/main" })).rejects.toThrow();
-    // no branch or ref was created
-    expect((await sh(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/pull"])).trim().split("\n")).toEqual(["refs/heads/feature", "refs/heads/main"]);
+    expect(readFileSync(fetchHead, "utf8")).toContain("branch 'mine' of somewhere");
+    rmSync(fetchHead);
+    // no branch or ref was created (the fetch's own ref is gone too)
+    expect((await sh(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/pull", "refs/rae"])).trim().split("\n")).toEqual(["refs/heads/feature", "refs/heads/main"]);
     await sh(["remote", "remove", "origin"]);
   });
 });
@@ -124,8 +129,10 @@ describe("scanDiff: a branch against main", () => {
     expect(d.head).toMatchObject({ ref: "feature", sha: featureSha, subject: "feature: footer, header title" });
     expect(d.base.subject).toBe("later on main");
     expect(s.rootDir).toBe(repo);
-    // the head is checked out: files open from the checkout
-    expect(s.nodes["src/Header.tsx#Header"]!.absPath).toBe(join(repo, "src/Header.tsx"));
+    // even with the head checked out, files are the exported copy's: a comparison never reads the checkout
+    const abs = s.nodes["src/Header.tsx#Header"]!.absPath!;
+    expect(abs.startsWith(realpathSync(trees))).toBe(true);
+    expect(abs.endsWith("/src/Header.tsx")).toBe(true);
   });
 
   test("added, removed, changed; unchanged and later-on-main left out", () => {

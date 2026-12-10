@@ -1,11 +1,13 @@
 import { ActionIconButton, Box, Button, Flex, SegmentedControl, Text, textPx, Tooltip } from "@rae/design-system";
-import { IconAgent, IconBranch, IconOpen, IconRouteChain, IconComment } from "@rae/design-system/icons";
-import type { SnapshotDiff } from "@rae/schema";
+import { IconAgent, IconBack, IconBranch, IconOpen, IconRouteChain, IconComment } from "@rae/design-system/icons";
+import type { Snapshot, SnapshotDiff } from "@rae/schema";
 import { useMemo } from "react";
 import { sideLabel } from "../lib/diff.ts";
 import { openRequestPage } from "../lib/openPage.ts";
 import { useReview } from "../lib/review.ts";
 import { type DiffMode, diffModeOf, useExplorer } from "../store.ts";
+import { leaveWorkspace } from "../lib/leaveWorkspace.ts";
+import { useWorkspace } from "../lib/workspace.ts";
 
 const DIFF_MODES: { value: DiffMode; label: string }[] = [
   { value: "off", label: "Off" },
@@ -75,7 +77,64 @@ export function DiffBar({ diff }: { diff: SnapshotDiff }) {
       >
         <IconRouteChain size={13} /> What it affects
       </Button>
+      {!diff.session && <ExitButton what="compare" />}
     </Flex>
+  );
+}
+
+/**
+ * The bar while a branch's newest commit is shown (read from git, never checked out): which, and
+ * the way back to the project.
+ */
+export function BranchBar({ commit }: { commit: NonNullable<Snapshot["commit"]> }) {
+  return (
+    <Flex role="region" aria-label="Branch view" align="center" gap="3" pl="3.5" pr="3" h="38px" flexShrink={0} minW="0" bg="diff.changed.subtle" borderBottomWidth="1px" borderColor="border" color="diff.changed.fg">
+      <Flex align="center" gap="1.5" minW="0" fontSize={textPx(12)}>
+        <IconBranch size={13} style={{ flexShrink: 0 }} />
+        <Text as="span" truncate>
+          Viewing{" "}
+          <Text as="span" fontFamily="mono" fontWeight="medium">
+            {commit.ref}
+          </Text>{" "}
+          <Text as="span" fontFamily="mono" opacity={0.8}>
+            {commit.sha.slice(0, 7)}
+          </Text>
+        </Text>
+      </Flex>
+      <Box flex="1" />
+      <ExitButton what="branch" />
+    </Flex>
+  );
+}
+
+/** Read only, your checkout untouched, and the way back to it (Esc Esc). */
+function ExitButton({ what }: { what: "compare" | "branch" }) {
+  const home = useWorkspace((s) => s.home);
+  return (
+    <>
+      <Tooltip content="Read from git into a folder of the app's own: your checkout, its branch and your uncommitted changes aren't touched. Exit puts the project back as you left it.">
+        <Text as="span" fontSize={textPx(12)} flexShrink={0} opacity={0.85} whiteSpace="nowrap" display={{ base: "none", xl: "inline" }}>
+          read only · your checkout untouched
+        </Text>
+      </Tooltip>
+      <Button
+        size="xs"
+        h="28px"
+        px="10px"
+        variant="solid"
+        rounded="l2"
+        flexShrink={0}
+        bg="diff.changed.solid"
+        color="white"
+        _hover={{ opacity: 0.9 }}
+        fontSize={textPx(12)}
+        gap="6px"
+        title={home ? "Back to the project as you left it (Esc Esc)" : "Back to the project's working tree (Esc Esc)"}
+        onClick={() => leaveWorkspace()}
+      >
+        <IconBack size={13} /> {what === "compare" ? "Exit compare" : "Back to project"}
+      </Button>
+    </>
   );
 }
 

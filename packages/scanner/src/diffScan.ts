@@ -28,8 +28,8 @@ export interface DiffScanOptions extends ScanOptions {
  * Scans a folder at two commits and returns the head's snapshot with `diff`. Each commit is exported
  * to a folder of its own (`exportCommit`), so the checkout isn't touched. Both sides are compared
  * without types (types would differ only because one side has them); the head then gets its type
- * pass as asked, with the same diff. Paths are the project's (`rootDir` is the folder asked for);
- * when the head is the checked-out commit, files open from the checkout.
+ * pass as asked, with the same diff. `rootDir` is the folder asked for; files are read from the
+ * exported copies, never the checkout (unless `worktree` asks for it).
  */
 export async function scanDiff(input: string, opts: DiffScanOptions = {}): Promise<Snapshot> {
   const dir = realpathSync(input);
@@ -87,12 +87,9 @@ export async function scanDiff(input: string, opts: DiffScanOptions = {}): Promi
   };
   const diff = diffSnapshots(base.snapshot, head.snapshot, files, sides);
 
-  // the project's paths: the checkout when it is the head, else the exported copy (what the head has)
-  const headRoot = at(headTree);
-  const finish = (s: Snapshot, d: SnapshotDiff): Snapshot => {
-    if (headSha === repo.head && !opts.worktree) for (const n of Object.values(s.nodes)) if (n.absPath?.startsWith(headRoot)) n.absPath = dir + n.absPath.slice(headRoot.length);
-    return { ...s, rootDir: dir, diff: d };
-  };
+  // paths stay the exported copy's (what the head has), even when the head is the checked-out
+  // commit: a comparison never reads (or opens) the checkout's files, uncommitted edits and all
+  const finish = (s: Snapshot, d: SnapshotDiff): Snapshot => ({ ...s, rootDir: dir, diff: d });
   const structure = finish(head.snapshot, diff);
   onStructure?.(structure);
   if (opts.types === false) return structure;

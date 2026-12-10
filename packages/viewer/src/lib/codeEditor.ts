@@ -185,7 +185,14 @@ const HISTORY_MAX = 100;
 
 export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0, dirty: {}, side: "left", pinned: [], diff: {} }));
 
+let tabsPersisted = true;
+/** Off while a read-only workspace (a comparison) is open: its tabs aren't the project's saved ones (lib/workspace.ts). */
+export function setTabsPersisted(on: boolean) {
+  tabsPersisted = on;
+}
+
 function persist() {
+  if (!tabsPersisted) return;
   const { root, tabs, active, other, side, pinned } = useCodeEditor.getState();
   if (root) writeSetting(tabsKey(root), { tabs, active, other, side, pinned });
 }
