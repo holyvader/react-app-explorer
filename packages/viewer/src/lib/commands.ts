@@ -1,3 +1,4 @@
+import { allThemes, getThemeState, setAppTheme } from "@rae/design-system";
 import { useAgent } from "./agent.ts";
 import { reopenClosedTab, splitEditor, useCodeEditor } from "./codeEditor.ts";
 import { isMac, keyHint } from "./keymap.ts";
@@ -42,6 +43,16 @@ export function listCommands(): Command[] {
     ...(useExplorer.getState().beside ? [{ id: "beside.close", label: "View: Close the Side View", run: () => useExplorer.getState().setBeside(undefined) }] : []),
     { id: "claude", label: "Claude: Open Chat", keys: keyHint("claude"), run: () => useAgent.getState().setOpen(!useAgent.getState().open) },
     { id: "settings", label: "Preferences: Open Settings", keys: `${MOD},`, run: () => useExplorer.getState().setSettingsOpen(true) },
+    // every theme, built in and custom: type "theme" to switch
+    ...(() => {
+      const t = getThemeState();
+      return allThemes(t.custom).map((theme) => ({
+        id: `theme.${theme.id}`,
+        label: `Preferences: Color Theme: ${theme.label}`,
+        detail: theme.id === t.active.id ? "in use" : theme.mode === "dark" ? "dark" : "light",
+        run: () => setAppTheme(theme.id),
+      }));
+    })(),
   );
   if (st.viewMode === "code" && useCodeEditor.getState().active) {
     out.push(

@@ -1,0 +1,35 @@
+/* Settings → Appearance (theme tiles) and Editor colours (previews): ThemeSettings.tsx, EditorColours.tsx */
+.rae-theme-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(116px, 1fr)); gap: 10px; }
+.rae-theme-tile { position: relative; display: flex; flex-direction: column; border-radius: 8px; }
+.rae-theme-tile__pick { all: unset; box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; padding: 4px; border-radius: 8px; cursor: pointer; border: 1.5px solid transparent; }
+.rae-theme-tile__pick:hover { background: var(--chakra-colors-bg-muted); }
+.rae-theme-tile__pick:focus-visible { outline: 2px solid var(--chakra-colors-selection-solid); outline-offset: 1px; }
+.rae-theme-tile[data-chosen] .rae-theme-tile__pick { border-color: var(--chakra-colors-selection-solid); }
+.rae-theme-tile__name { font-size: calc(12px * var(--rae-text-scale, 1)); line-height: 1.3; color: var(--chakra-colors-fg); padding: 0 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.6em; }
+.rae-theme-tile[data-chosen] .rae-theme-tile__name { font-weight: 600; }
+.rae-theme-tile__slot { color: var(--chakra-colors-fg-subtle); font-weight: 400; }
+.rae-theme-tile__art { height: 62px; border-radius: 5px; border: 1px solid; overflow: hidden; display: flex; flex-direction: column; }
+.rae-theme-tile__bar { height: 9px; border-bottom: 1px solid; flex-shrink: 0; }
+.rae-theme-tile__body { flex: 1; display: flex; min-height: 0; }
+.rae-theme-tile__side { width: 30%; border-right: 1px solid; padding: 6px 5px; display: flex; flex-direction: column; gap: 4px; }
+.rae-theme-tile__side i { display: block; height: 3px; border-radius: 2px; }
+.rae-theme-tile__side i:nth-child(2) { width: 80%; }
+.rae-theme-tile__side i:nth-child(3) { width: 60%; }
+.rae-theme-tile__code { flex: 1; padding: 6px; display: flex; flex-direction: column; gap: 4px; }
+.rae-theme-tile__code span { display: flex; gap: 3px; }
+.rae-theme-tile__code i { display: block; height: 3px; border-radius: 2px; }
+.rae-theme-tile__edit { all: unset; position: absolute; top: 8px; right: 8px; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 4px; cursor: pointer; color: var(--chakra-colors-fg); background: color-mix(in srgb, var(--chakra-colors-bg) 85%, transparent); border: 1px solid var(--chakra-colors-border-emphasized); }
+.rae-theme-tile__edit:hover { background: var(--chakra-colors-bg-emphasized); }
+.rae-theme-tile__edit:focus-visible { outline: 2px solid var(--chakra-colors-selection-solid); }
+.rae-theme-tile--new { all: unset; box-sizing: border-box; height: 88px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; border-radius: 8px; border: 1.5px dashed var(--chakra-colors-border-emphasized); color: var(--chakra-colors-fg-muted); cursor: pointer; font-size: calc(12px * var(--rae-text-scale, 1)); margin-top: 4px; }
+.rae-theme-tile--new:hover { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-muted); }
+.rae-theme-tile--new:focus-visible { outline: 2px solid var(--chakra-colors-selection-solid); outline-offset: 1px; }
+.rae-theme-tile__hint { font-size: calc(10.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-subtle); }
+
+/* a language's preview, in its editor colours (lib/editorThemes.ts sets --rae-ed-* by data-rae-lang) */
+.rae-editor-preview { margin: 0 20px 6px; padding: 8px 0; border-radius: 6px; border: 1px solid var(--chakra-colors-border); background: var(--rae-ed-bg, var(--chakra-colors-syntax-bg)); color: var(--rae-ed-fg, var(--chakra-colors-fg)); font: calc(11.5px * var(--rae-text-scale, 1)) / 1.6 var(--chakra-fonts-mono); overflow-x: auto; white-space: pre; min-height: 5em; }
+.rae-editor-preview__line { display: flex; }
+.rae-editor-preview__no { width: 28px; padding-right: 10px; text-align: right; flex-shrink: 0; color: var(--rae-ed-gutter, var(--chakra-colors-fg-subtle)); user-select: none; }
+.rae-theme-note__close { all: unset; cursor: pointer; color: var(--chakra-colors-fg-subtle); padding: 0 4px; line-height: 1; font-size: 14px; }
+.rae-theme-note__close:hover { color: var(--chakra-colors-fg); }
+.rae-theme-note__close:focus-visible { outline: 2px solid var(--chakra-colors-selection-solid); border-radius: 3px; }

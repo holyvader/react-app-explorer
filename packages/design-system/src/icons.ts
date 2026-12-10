@@ -102,6 +102,9 @@ export {
   AppWindow as IconViewPreview,
   SquareMousePointer as IconInspect,
   Tags as IconLabels,
+  Pencil as IconEdit,
+  Download as IconDownload,
+  Monitor as IconSystem,
 } from "lucide-react";
 export type { LucideIcon as Icon } from "lucide-react";
 export { IconRenderedBy, IconRenders, IconRenderTree } from "./customIcons.ts";

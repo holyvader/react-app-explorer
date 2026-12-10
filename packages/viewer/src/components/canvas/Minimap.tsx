@@ -1,4 +1,4 @@
-import { tokenVar, useColorMode, useDiagramPalette } from "@rae/design-system";
+import { tokenVar, useAppThemes, useDiagramPalette } from "@rae/design-system";
 import { useReactFlow, useStoreApi } from "@xyflow/react";
 import { useEffect, useMemo, useRef } from "react";
 import type { PlacedElement } from "../../graph/layout.ts";
@@ -27,7 +27,8 @@ type Rect = { x: number; y: number; w: number; h: number; kind: string; frame: b
 export function Minimap({ placed }: { placed: readonly PlacedElement[] }) {
   const store = useStoreApi();
   const flow = useReactFlow();
-  const colorMode = useColorMode();
+  // the theme in use (its canvas and card colours), not just light / dark
+  const colorMode = useAppThemes().active.id;
   const palette = useDiagramPalette();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);

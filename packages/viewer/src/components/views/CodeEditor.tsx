@@ -33,6 +33,7 @@ import { editorHooks, FROM_DISK, keyOf, minimalChange, reformatCurrent, session,
 import { useAgent } from "../../lib/agent.ts";
 import { keyHint } from "../../lib/keymap.ts";
 import { copyText, groups, importStatement, showInSubmenu } from "../menus/elementMenu.tsx";
+import { editorLanguage } from "../../lib/editorThemes.ts";
 import { codeExtensions, type DiffMark, indentConf, indentExtensions, offsetOf, setDiffMarks, setPeek } from "../../lib/codeMirror.ts";
 import { DEFAULT_FORMATTER, formatterKnown, loadFormatter } from "../../lib/formatter.ts";
 import { isComparison, sourceOf } from "../../lib/diff.ts";
@@ -302,7 +303,7 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
           : undefined
     : undefined;
   return (
-    <div className="rae-codev__code" data-readonly={!editable || undefined} aria-label={`Code of ${file}`}>
+    <div className="rae-codev__code" data-rae-lang={editorLanguage(file)} data-readonly={!editable || undefined} aria-label={`Code of ${file}`}>
       <div ref={host} className="rae-codev__cm" hidden={!!note} />
       {!note && <StickyScroll viewRef={viewRef} snapshot={snapshot} file={file} />}
       {note && <div className="rae-codev__note">{note}</div>}

@@ -1,0 +1,354 @@
+import {
+  type AppTheme,
+  Box,
+  BUILT_IN_THEMES,
+  Button,
+  ColorField,
+  deleteCustomTheme,
+  duplicateTheme,
+  Flex,
+  Input,
+  editCustomTheme,
+  getAppTheme,
+  flushThemeEdits,
+  isDark,
+  parseThemeFile,
+  saveCustomTheme,
+  setAppTheme,
+  Text,
+  Textarea,
+  THEME_COLOR_FIELDS,
+  themeFile,
+  themeWarnings,
+  textPx,
+  useAppThemes,
+} from "@rae/design-system";
+import { IconCopy, IconDownload, IconEdit, IconPlus, IconTrash, IconUpload } from "@rae/design-system/icons";
+import { useEffect, useRef, useState } from "react";
+import { EditorPreview } from "./EditorColours.tsx";
+import { useExplorer } from "../../store.ts";
+import "./settings.css";
+
+/** A theme drawn small: its toolbar, a panel with text, a line of code in its colours. */
+function ThemeSwatch({ theme }: { theme: AppTheme }) {
+  const c = theme.colors;
+  return (
+    <div className="rae-theme-tile__art" aria-hidden style={{ background: c.background, borderColor: c.border }}>
+      <div className="rae-theme-tile__bar" style={{ background: c.sidebar, borderColor: c.border }} />
+      <div className="rae-theme-tile__body">
+        <div className="rae-theme-tile__side" style={{ borderColor: c.border }}>
+          <i style={{ background: c.text, opacity: 0.8 }} />
+          <i style={{ background: c.text, opacity: 0.45 }} />
+          <i style={{ background: c.text, opacity: 0.45 }} />
+        </div>
+        <div className="rae-theme-tile__code" style={{ background: c.code }}>
+          <span>
+            <i style={{ background: c.keyword, width: 12 }} />
+            <i style={{ background: c.name, width: 16 }} />
+            <i style={{ background: c.punctuation, width: 4 }} />
+          </span>
+          <span>
+            <i style={{ background: c.type, width: 14 }} />
+            <i style={{ background: c.string, width: 20 }} />
+          </span>
+          <span>
+            <i style={{ background: c.comment, width: 26, opacity: 0.8 }} />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The themes as tiles, dark, light, then custom: a click applies one. A custom tile edits on its
+ * pencil; "New theme" starts one from the theme in use.
+ */
+export function ThemePicker({ onEdit, note, onNote }: { onEdit: (id: string) => void; note?: string; onNote: (message?: string) => void }) {
+  const { custom, active, sync, light, dark } = useAppThemes();
+  const groups: [string, AppTheme[]][] = [
+    ["Dark", BUILT_IN_THEMES.filter((t) => t.mode === "dark")],
+    ["Light", BUILT_IN_THEMES.filter((t) => t.mode === "light")],
+    ["Custom", custom],
+  ];
+  // a note about the other mode is out of date once that mode shows
+  const shownMode = active.mode;
+  const lastMode = useRef(shownMode);
+  useEffect(() => {
+    if (lastMode.current !== shownMode && note?.includes("shows when the system")) onNote(undefined);
+    lastMode.current = shownMode;
+  }, [shownMode, note, onNote]);
+  /** A click: applied; following the system, its mode's pick (said, when that mode isn't showing). */
+  const pick = (t: AppTheme) => {
+    setAppTheme(t.id);
+    onNote(sync && t.mode !== active.mode ? `${t.label} is now the ${t.mode} theme: it shows when the system is ${t.mode}.` : undefined);
+  };
+  const create = () => {
+    const t = duplicateTheme(active, `${active.label} (custom)`);
+    saveCustomTheme(t);
+    setAppTheme(t.id);
+    onEdit(t.id);
+  };
+  return (
+    <Box px="5" pb="2">
+      {note && (
+        <Flex role="status" align="flex-start" gap="2" mt="1" mb="1" p="2.5" rounded="l2" bg="selection.rowBg" fontSize={textPx(11.5)} color="fg">
+          <Text flex="1">{note}</Text>
+          <button type="button" className="rae-theme-note__close" aria-label="Dismiss" onClick={() => onNote(undefined)}>
+            ×
+          </button>
+        </Flex>
+      )}
+      {groups.map(([group, themes]) => (
+        <Box key={group} mt="2">
+          <Text fontSize={textPx(11)} color="fg.subtle" mb="1.5">
+            {group}
+          </Text>
+          <div className="rae-theme-grid" role="radiogroup" aria-label={`${group} themes`}>
+            {themes.map((t) => {
+              const chosen = t.id === active.id;
+              const slot = sync && (t.id === light || t.id === dark);
+              return (
+                <div key={t.id} className="rae-theme-tile" data-chosen={chosen || undefined}>
+                  <button type="button" role="radio" aria-checked={chosen} className="rae-theme-tile__pick" title={t.hint ?? t.label} onClick={() => pick(t)}>
+                    <ThemeSwatch theme={t} />
+                    <span className="rae-theme-tile__name">
+                      {t.label}
+                      {slot && <span className="rae-theme-tile__slot"> · {t.mode === "dark" ? "Dark" : "Light"} pick</span>}
+                    </span>
+                  </button>
+                  {group === "Custom" && (
+                    <button type="button" className="rae-theme-tile__edit" aria-label={`Edit ${t.label}`} title="Edit" onClick={() => (setAppTheme(t.id), onEdit(t.id))}>
+                      <IconEdit size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {group === "Custom" && (
+              <button type="button" className="rae-theme-tile rae-theme-tile--new" onClick={create}>
+                <IconPlus size={14} />
+                <span>New theme</span>
+                <span className="rae-theme-tile__hint">from {active.label}</span>
+              </button>
+            )}
+          </div>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+/** Saves a theme file (`<name>.rae-theme.json`) through the browser's download. */
+function downloadTheme(theme: AppTheme) {
+  const url = URL.createObjectURL(new Blob([themeFile(theme)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${theme.label.replace(/[^\w.-]+/g, "-").replace(/^-|-$/g, "") || "theme"}.rae-theme.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Adds a theme from a file (ours, or a VS Code colour theme's .json) or pasted text. Colours a file
+ * of ours leaves out come from its mode's default theme, and the notice says which.
+ */
+export function ThemeImportForm({ onAdded, onClose }: { onAdded: (message: string) => void; onClose: () => void }) {
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string>();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const add = (source: string) => {
+    const r = parseThemeFile(source);
+    if ("error" in r) return setError(r.error);
+    saveCustomTheme(r.theme);
+    setAppTheme(r.theme.id);
+    onAdded(`Added “${r.theme.label}” and switched to it.${r.filled.length ? ` Not in the file, so taken from ${r.theme.mode === "dark" ? "Graphite" : "Paper"}: ${r.filled.map((k) => THEME_COLOR_FIELDS.find((f) => f.key === k)?.label ?? k).join(", ")}.` : ""}`);
+    onClose();
+  };
+  return (
+    <Box mx="5" mb="3" p="3" rounded="l2" borderWidth="1px" borderColor="border" bg="bg.subtle" role="group" aria-label="Import a theme">
+      <Flex align="center" gap="2" mb="2">
+        <Text flex="1" fontSize={textPx(11.5)} color="fg.muted">
+          A theme file from here, or a VS Code colour theme (.json)
+        </Text>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,.jsonc,application/json"
+          hidden
+          aria-label="Theme file"
+          onChange={(e) => {
+            const f = e.currentTarget.files?.[0];
+            e.currentTarget.value = "";
+            if (f) void f.text().then(add);
+          }}
+        />
+        <Button size="2xs" variant="outline" rounded="l2" onClick={() => fileRef.current?.click()}>
+          <IconUpload size={12} /> Choose file…
+        </Button>
+      </Flex>
+      <Textarea
+        autoFocus
+        size="xs"
+        fontFamily="mono"
+        rows={5}
+        bg="bg"
+        placeholder="…or paste it here"
+        aria-label="Theme JSON"
+        value={text}
+        onChange={(e) => (setText(e.currentTarget.value), setError(undefined))}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            onClose();
+          }
+        }}
+      />
+      {error && (
+        <Text fontSize={textPx(11.5)} color="red.fg" mt="1" role="alert">
+          {error}
+        </Text>
+      )}
+      <Flex gap="2" mt="2" justify="flex-end">
+        <Button size="2xs" variant="ghost" onClick={onClose}>
+          Cancel
+        </Button>
+        <Button size="2xs" colorPalette="accent" disabled={!text.trim()} onClick={() => add(text)}>
+          Add theme
+        </Button>
+      </Flex>
+    </Box>
+  );
+}
+
+/**
+ * A custom theme's colours: name, the interface's seeds, the code's, a code sample. While a colour
+ * is being picked the theme is only previewed (once a frame); it's saved once the picking pauses,
+ * and when the editor closes. Contrast problems are listed by the sample.
+ */
+export function ThemeEditor({ id, onDone, onEdit }: { id: string; onDone: (message?: string) => void; onEdit?: (id: string) => void }) {
+  const { custom } = useAppThemes();
+  const saved = custom.find((t) => t.id === id);
+  const [draft, setDraft] = useState(saved);
+  const [copied, setCopied] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  // stored when it closes, whatever is still waiting
+  useEffect(() => flushThemeEdits, []);
+  if (!saved || !draft)
+    return (
+      <Box px="5" py="4">
+        <Text color="fg.muted">This theme was deleted.</Text>
+        <Button mt="3" size="xs" variant="outline" onClick={() => onDone()}>
+          Back to themes
+        </Button>
+      </Box>
+    );
+  const theme = draft;
+  const warnings = themeWarnings(theme.colors);
+  const update = (patch: Partial<AppTheme>) => {
+    const next = { ...theme, ...patch };
+    setDraft(next);
+    editCustomTheme(next);
+  };
+  const flush = flushThemeEdits;
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(themeFile(theme));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      useExplorer.getState().notify("Couldn't copy the theme");
+    }
+  };
+  return (
+    <Box px="5" pt="1" pb="3" aria-label={`Edit theme ${theme.label}`} role="group">
+      <Flex align="center" gap="3" minH="48px">
+        <Input size="xs" flex="1" aria-label="Theme name" value={theme.label} maxLength={40} onChange={(e) => update({ label: e.currentTarget.value })} />
+        <Text fontSize={textPx(11)} color="fg.subtle" whiteSpace="nowrap">
+          {isDark(theme.colors.background) ? "Dark" : "Light"} theme
+        </Text>
+      </Flex>
+      <Flex gap="6" align="flex-start" wrap="wrap">
+        <Box flex="1 1 250px" minW="0">
+          {(["Interface", "Code"] as const).map((group) => (
+            <Box key={group} mt="2">
+              <Text fontSize={textPx(11)} color="fg.subtle" mb="1">
+                {group}
+              </Text>
+              {THEME_COLOR_FIELDS.filter((f) => f.group === group).map((f) => (
+                <Flex key={f.key} align="center" gap="4" minH="34px">
+                  <Text flex="1" minW="0">
+                    {f.label}
+                  </Text>
+                  <ColorField label={f.label} value={theme.colors[f.key]} onValueChange={(hex) => update({ colors: { ...theme.colors, [f.key]: hex } })} />
+                </Flex>
+              ))}
+            </Box>
+          ))}
+        </Box>
+        <Box flex="1 1 250px" minW="0" mt="2" position="sticky" top="2">
+          <Text fontSize={textPx(11)} color="fg.subtle" mb="1">
+            Sample
+          </Text>
+          <Box mx="-5">
+            <EditorPreview lang="script" appColours />
+          </Box>
+          {warnings.length > 0 ? (
+            <Box mt="2" p="2.5" rounded="l2" bg="diff.changed.subtle" color="diff.changed.fg" fontSize={textPx(11.5)} role="status">
+              <Text fontWeight="600" mb="0.5">
+                Hard to read
+              </Text>
+              {warnings.map((w) => (
+                <Text key={w}>{w}</Text>
+              ))}
+            </Box>
+          ) : (
+            <Text mt="2" fontSize={textPx(11.5)} color="fg.subtle" role="status">
+              Text and code read well on their backgrounds.
+            </Text>
+          )}
+        </Box>
+      </Flex>
+      <Flex gap="2" mt="4" align="center" wrap="wrap">
+        <Button size="xs" colorPalette="accent" onClick={() => (flush(), onDone())}>
+          Done
+        </Button>
+        <Button
+          size="xs"
+          variant="outline"
+          onClick={() => {
+            flush();
+            const t = duplicateTheme(theme);
+            saveCustomTheme(t);
+            setAppTheme(t.id);
+            setDraft(t);
+            onEdit?.(t.id);
+          }}
+        >
+          <IconCopy size={12} /> Duplicate
+        </Button>
+        <Button size="xs" variant="outline" onClick={() => (flush(), downloadTheme(theme))}>
+          <IconDownload size={12} /> Export file
+        </Button>
+        <Button size="xs" variant="outline" onClick={() => void copy()}>
+          {copied ? "Copied" : "Copy JSON"}
+        </Button>
+        <Box flex="1" />
+        <Button
+          size="xs"
+          variant={confirmDelete ? "solid" : "outline"}
+          colorPalette={confirmDelete ? "red" : undefined}
+          color={confirmDelete ? undefined : "red.fg"}
+          onBlur={() => setConfirmDelete(false)}
+          onClick={() => {
+            if (!confirmDelete) return setConfirmDelete(true);
+            deleteCustomTheme(theme.id);
+            onDone(`Deleted “${theme.label}”: back to ${getAppTheme().label}.`);
+          }}
+        >
+          <IconTrash size={12} /> {confirmDelete ? "Delete for good?" : "Delete"}
+        </Button>
+      </Flex>
+    </Box>
+  );
+}

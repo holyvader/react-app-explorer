@@ -1,0 +1,316 @@
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+
+// a minimal localStorage and DOM (bun has neither): what the theme modules touch
+const store = new Map<string, string>();
+const classes = new Set<string>();
+const attrs = new Map<string, string>();
+const byId = new Map<string, { id: string; textContent: string; before: (el: unknown) => void }>();
+const g = globalThis as Record<string, unknown>;
+// put back after: other files' modules (CodeMirror) look for a real DOM, or none
+const saved = { localStorage: g.localStorage, document: g.document, matchMedia: g.matchMedia };
+afterAll(() => Object.assign(g, saved));
+g.localStorage = {
+  getItem: (k: string) => store.get(k) ?? null,
+  setItem: (k: string, v: string) => void store.set(k, v),
+  removeItem: (k: string) => void store.delete(k),
+};
+g.document = {
+  documentElement: {
+    classList: { toggle: (c: string, on: boolean) => void (on ? classes.add(c) : classes.delete(c)), contains: (c: string) => classes.has(c) },
+    setAttribute: (k: string, v: string) => void attrs.set(k, v),
+    removeAttribute: (k: string) => void attrs.delete(k),
+    getAttribute: (k: string) => attrs.get(k) ?? null,
+  },
+  getElementById: (id: string) => byId.get(id) ?? null,
+  createElement: () => {
+    const el = { id: "", textContent: "", before: () => {} };
+    return el;
+  },
+  head: { appendChild: (el: { id: string; textContent: string; before: () => void }) => void byId.set(el.id, el) },
+};
+let systemDark = false;
+g.matchMedia = () => ({ matches: systemDark, addEventListener: () => {} });
+
+const color = await import("../../design-system/src/color.ts");
+const themes = await import("../../design-system/src/appThemes.ts");
+const editor = await import("../src/lib/editorThemes.ts");
+
+const css = () => byId.get("rae-app-theme")?.textContent ?? "";
+
+describe("colour arithmetic", () => {
+  test("hex round-trips, short hex expands, junk is rejected", () => {
+    expect(color.normalizeHex("#ABC")).toBe("#aabbcc");
+    expect(color.toHex(color.parseHex("#18191d")!)).toBe("#18191d");
+    expect(color.isHex("#12345")).toBe(false);
+    expect(color.isHex("red")).toBe(false);
+  });
+  test("mix ends where it should; contrast matches WCAG", () => {
+    expect(color.mix("#000000", "#ffffff", 0)).toBe("#000000");
+    expect(color.mix("#000000", "#ffffff", 1)).toBe("#ffffff");
+    expect(color.contrast("#000000", "#ffffff")).toBeCloseTo(21, 0);
+    expect(color.contrast("#777777", "#ffffff")).toBeCloseTo(4.48, 1);
+  });
+});
+
+describe("built-in themes", () => {
+  test("every one reads: text, code colours and comments clear their thresholds", () => {
+    for (const t of themes.BUILT_IN_THEMES) expect([t.id, themes.themeWarnings(t.colors)]).toEqual([t.id, []]);
+  });
+  test("derived quiet text still reads on panels (muted 7 : 1, subtle 4.5 : 1)", () => {
+    for (const t of themes.BUILT_IN_THEMES) {
+      const tok = themes.themeTokens(t);
+      expect(color.contrast(tok["fg.muted"]!, tok.bg!)).toBeGreaterThanOrEqual(7);
+      expect(color.contrast(tok["fg.subtle"]!, tok.bg!)).toBeGreaterThanOrEqual(4.5);
+      expect(color.contrast(tok["card.border"]!, tok["canvas.bg"]!)).toBeGreaterThanOrEqual(3);
+    }
+  });
+  test("each mode's default is exact (the theme tokens) and its seeds are what the tokens hold", () => {
+    expect(themes.BUILT_IN_THEMES.find((t) => t.id === "graphite")!.exact).toBe(true);
+    expect(themes.BUILT_IN_THEMES.find((t) => t.id === "paper")!.exact).toBe(true);
+  });
+});
+
+describe("theme files", () => {
+  test("a pasted theme becomes a new custom one; missing colours are named", () => {
+    const midnight = themes.BUILT_IN_THEMES.find((t) => t.id === "midnight")!;
+    const r = themes.parseThemeFile(themes.themeFile({ ...midnight, label: "Mine" }));
+    expect("theme" in r && r.theme.label).toBe("Mine");
+    expect("theme" in r && r.theme.id.startsWith("custom-")).toBe(true);
+    expect("theme" in r && r.theme.mode).toBe("dark");
+    expect(themes.parseThemeFile("{")).toEqual({ error: "Not a theme file: it isn't JSON" });
+    expect("error" in themes.parseThemeFile(JSON.stringify({ colors: { keyword: "purple" } }))).toBe(true);
+  });
+
+  test("a partial file: missing (or unreadable) colours come from its mode's default, and are named", () => {
+    const r = themes.parseThemeFile(JSON.stringify({ label: "Half", colors: { background: "#fdfdfd", text: "#111", keyword: "purple" } }));
+    if (!("theme" in r)) throw new Error(r.error);
+    expect(r.theme.mode).toBe("light");
+    expect(r.theme.colors.text).toBe("#111111");
+    expect(r.theme.colors.keyword).toBe(themes.BUILT_IN_THEMES.find((t) => t.id === "paper")!.colors.keyword);
+    expect(r.filled).toContain("keyword");
+    expect(r.filled).not.toContain("text");
+  });
+
+  test("a VS Code colour theme (comments, trailing commas, #rrggbbaa) maps onto the seeds", () => {
+    const vscode = `{
+      // my theme
+      "name": "Night Owlish",
+      "type": "dark",
+      "colors": {
+        "editor.background": "#011627",
+        "editor.foreground": "#d6deeb",
+        "sideBar.background": "#011627ff",
+        "activityBar.background": "#010e1a",
+        "panel.border": "#5f7e97", /* a border */
+      },
+      "tokenColors": [
+        { "scope": ["comment", "punctuation.definition.comment"], "settings": { "foreground": "#637777", "fontStyle": "italic" } },
+        { "scope": "keyword.control, storage.type", "settings": { "foreground": "#c792ea" } },
+        { "scope": "string.quoted", "settings": { "foreground": "#ecc48d" } },
+        { "scope": "entity.name.type.class", "settings": { "foreground": "#ffcb8b" } },
+      ],
+    }`;
+    const r = themes.parseThemeFile(vscode);
+    if (!("theme" in r)) throw new Error(r.error);
+    expect(r.theme.label).toBe("Night Owlish");
+    expect(r.theme.mode).toBe("dark");
+    expect(r.theme.colors).toMatchObject({ code: "#011627", background: "#011627", sidebar: "#010e1a", text: "#d6deeb", border: "#5f7e97", comment: "#637777", keyword: "#c792ea", string: "#ecc48d", type: "#ffcb8b" });
+  });
+
+  test("JSON with comments: only comments outside strings go", () => {
+    expect(JSON.parse(themes.stripJsonc('{ "a": "http://x", // b\n "c": [1,], }'))).toEqual({ a: "http://x", c: [1] });
+  });
+});
+
+describe("the chosen theme", () => {
+  beforeEach(() => {
+    store.clear();
+    classes.clear();
+    attrs.clear();
+    byId.clear();
+    systemDark = false;
+  });
+
+  test("a light / dark switch from before themes carries over", () => {
+    store.set("rae.colorMode", "light");
+    themes.applyStoredAppTheme();
+    expect(themes.getAppTheme().id).toBe("paper");
+    expect(classes.has("light")).toBe(true);
+    expect(attrs.has("data-theme")).toBe(false);
+  });
+
+  test("a derived theme sets its variables under its id; the default sets none", () => {
+    themes.applyStoredAppTheme();
+    themes.setAppTheme("midnight");
+    expect(attrs.get("data-theme")).toBe("midnight");
+    expect(css()).toContain('html[data-theme="midnight"]');
+    expect(css()).toContain("--chakra-colors-bg: #151b27;");
+    expect(css()).toContain("--chakra-colors-syntax-keyword:");
+    themes.setAppTheme("graphite");
+    expect(attrs.has("data-theme")).toBe(false);
+    expect(css()).toBe("");
+    expect(JSON.parse(store.get("rae.theme")!)).toBe("graphite");
+  });
+
+  test("custom themes: saved, applied while in use, light or dark by their panels, deleted back to the default", () => {
+    themes.applyStoredAppTheme();
+    const t = themes.duplicateTheme(themes.BUILT_IN_THEMES.find((x) => x.id === "snow")!, "Mine");
+    themes.saveCustomTheme(t);
+    themes.setAppTheme(t.id);
+    expect(classes.has("light")).toBe(true);
+    themes.saveCustomTheme({ ...t, colors: { ...t.colors, background: "#101010" } });
+    expect(themes.getAppTheme().mode).toBe("dark");
+    expect(css()).toContain("--chakra-colors-bg: #101010;");
+    // survives a reload
+    themes.applyStoredAppTheme();
+    expect(themes.getAppTheme().id).toBe(t.id);
+    themes.deleteCustomTheme(t.id);
+    expect(themes.getAppTheme().id).toBe("graphite");
+  });
+
+  test("previewing a custom theme applies it without storing it", () => {
+    themes.applyStoredAppTheme();
+    const t = themes.duplicateTheme(themes.BUILT_IN_THEMES.find((x) => x.id === "midnight")!, "Mine");
+    themes.saveCustomTheme(t);
+    themes.setAppTheme(t.id);
+    const stored = store.get("rae.customThemes");
+    themes.previewCustomTheme({ ...t, colors: { ...t.colors, background: "#202020" } });
+    expect(css()).toContain("--chakra-colors-bg: #202020;");
+    expect(store.get("rae.customThemes")).toBe(stored);
+  });
+
+  test("an edit still waiting is stored by a flush (page hide / close), so a reload keeps it", () => {
+    themes.applyStoredAppTheme();
+    const t = themes.duplicateTheme(themes.BUILT_IN_THEMES.find((x) => x.id === "midnight")!, "Mine");
+    themes.saveCustomTheme(t);
+    themes.setAppTheme(t.id);
+    themes.editCustomTheme({ ...t, colors: { ...t.colors, background: "#101010" } });
+    themes.editCustomTheme({ ...t, colors: { ...t.colors, background: "#404040" } });
+    expect(store.get("rae.customThemes")).not.toContain("#404040");
+    themes.flushThemeEdits();
+    themes.applyStoredAppTheme(); // a reload
+    expect(themes.getAppTheme().colors.background).toBe("#404040");
+    // the first paint's hint follows the theme in use
+    expect(JSON.parse(store.get("rae.themeBoot")!)).toEqual({ mode: "dark", bg: t.colors.sidebar });
+  });
+
+  test("a waiting edit of a theme deleted meanwhile is dropped", () => {
+    themes.applyStoredAppTheme();
+    const t = themes.duplicateTheme(themes.BUILT_IN_THEMES.find((x) => x.id === "snow")!, "Gone");
+    themes.saveCustomTheme(t);
+    themes.editCustomTheme({ ...t, label: "Renamed" });
+    themes.deleteCustomTheme(t.id);
+    themes.flushThemeEdits();
+    expect(themes.getThemeState().custom).toEqual([]);
+  });
+
+  test("following the system, each mode's theme can be picked on its own", () => {
+    themes.applyStoredAppTheme();
+    systemDark = true;
+    themes.setThemeSync(true);
+    themes.setModeTheme("dark", "midnight");
+    expect(themes.getAppTheme().id).toBe("midnight");
+    themes.setModeTheme("dark", "snow"); // not a dark theme: ignored
+    expect(themes.getAppTheme().id).toBe("midnight");
+    themes.setModeTheme("light", "sepia");
+    systemDark = false;
+    themes.applyStoredAppTheme();
+    expect(themes.getAppTheme().id).toBe("sepia");
+    // the first paint's hint carries both modes' grounds, for index.html to pick by the OS
+    expect(JSON.parse(store.get("rae.themeBoot")!)).toMatchObject({ mode: "light", light: "#f1e8d7", dark: "#10151f" });
+  });
+
+  test("following the system: each mode its theme; the one in use is kept when turned on", () => {
+    themes.applyStoredAppTheme();
+    themes.setAppTheme("cocoa");
+    systemDark = true;
+    themes.setThemeSync(true);
+    expect(themes.getAppTheme().id).toBe("cocoa");
+    themes.setAppTheme("sepia"); // a light pick: the light slot, the dark one still shows
+    expect(themes.getAppTheme().id).toBe("cocoa");
+    systemDark = false;
+    themes.applyStoredAppTheme();
+    expect(themes.getAppTheme().id).toBe("sepia");
+  });
+});
+
+describe("editor colours per language", () => {
+  beforeEach(() => {
+    store.clear();
+    byId.clear();
+    themes.applyStoredAppTheme();
+  });
+
+  test("files map to the editor's languages", () => {
+    expect(editor.editorLanguage("a/b.tsx")).toBe("script");
+    expect(editor.editorLanguage("x.mjs")).toBe("script");
+    expect(editor.editorLanguage("tsconfig.json")).toBe("json");
+    expect(editor.editorLanguage("a.sass")).toBe("scss");
+    expect(editor.editorLanguage("a.less")).toBe("less");
+    expect(editor.editorLanguage("README.md")).toBeUndefined();
+  });
+
+  test("a language follows the editor default, which follows the app theme, unless it picks", () => {
+    const all = themes.allThemes([]);
+    const app = themes.getAppTheme();
+    const none = { default: editor.FOLLOW_APP, languages: {} };
+    expect(editor.editorThemeFor("css", none, all, app)).toBeUndefined();
+    expect(editor.editorThemeCss(none, all, app)).toBe("");
+    const c = { default: "midnight", languages: { css: "sepia", json: editor.FOLLOW_APP } };
+    expect(editor.editorThemeFor("script", c, all, app)?.id).toBe("midnight");
+    expect(editor.editorThemeFor("css", c, all, app)?.id).toBe("sepia");
+    expect(editor.editorThemeFor("json", c, all, app)).toBeUndefined();
+    const out = editor.editorThemeCss(c, all, app);
+    expect(out).toContain('[data-rae-lang="css"]');
+    expect(out).toContain("--rae-ed-bg: #f8f1e4;");
+    expect(out).toContain("color-scheme: light;");
+    expect(out).toContain("--rae-ed-match:");
+    expect(out).not.toContain('[data-rae-lang="json"]');
+  });
+
+  test("a deleted theme, or the app theme itself, adds nothing", () => {
+    const all = themes.allThemes([]);
+    const app = themes.getAppTheme();
+    expect(editor.editorThemeFor("css", { default: "custom-gone", languages: {} }, all, app)).toBeUndefined();
+    expect(editor.editorThemeFor("css", { default: app.id, languages: {} }, all, app)).toBeUndefined();
+  });
+
+  test("a language's own token looks: merged per token, cleared one by one, written as variables", () => {
+    editor.applyStoredEditorThemes();
+    editor.resetEditorThemes();
+    editor.setEditorToken("json", "property", { color: "#ABC" });
+    editor.setEditorToken("json", "property", { bold: true });
+    editor.setEditorToken("json", "comment", { italic: false });
+    const sheet = () => byId.get("rae-editor-themes")!.textContent;
+    expect(sheet()).toContain('[data-rae-lang="json"]');
+    expect(sheet()).toContain("--rae-ed-property: #aabbcc;");
+    expect(sheet()).toContain("--rae-ed-property-weight: 700;");
+    expect(sheet()).toContain("--rae-ed-comment-style: normal;");
+    // no theme picked for JSON: only the token variables, no ground
+    expect(sheet()).not.toContain("--rae-ed-bg");
+    expect(JSON.parse(store.get("rae.editorThemes")!).tokens).toEqual({ json: { property: { color: "#aabbcc", bold: true }, comment: { italic: false } } });
+    editor.setEditorToken("json", "property", undefined);
+    editor.resetEditorTokens("json");
+    expect(sheet()).toBe("");
+    expect(JSON.parse(store.get("rae.editorThemes")!).tokens).toBeUndefined();
+  });
+
+  test("a token's colour before any pick comes from the theme (functions from names, numbers from strings)", () => {
+    const midnight = themes.BUILT_IN_THEMES.find((t) => t.id === "midnight")!;
+    expect(editor.tokenColor(midnight, "function")).toBe(midnight.colors.name);
+    expect(editor.tokenColor(midnight, "number")).toBe(midnight.colors.string);
+    expect(editor.tokenColor(midnight, "variable")).toBe(midnight.colors.text);
+  });
+
+  test("choices are stored and written to the editor stylesheet", () => {
+    editor.applyStoredEditorThemes();
+    editor.setEditorLanguageTheme("less", "cocoa");
+    expect(byId.get("rae-editor-themes")!.textContent).toContain('[data-rae-lang="less"]');
+    expect(JSON.parse(store.get("rae.editorThemes")!)).toEqual({ default: "app", languages: { less: "cocoa" } });
+    editor.setEditorLanguageTheme("less", editor.SAME_AS_DEFAULT);
+    expect(byId.get("rae-editor-themes")!.textContent).toBe("");
+    editor.setEditorDefaultTheme("snow");
+    editor.resetEditorThemes();
+    expect(JSON.parse(store.get("rae.editorThemes")!)).toEqual({ default: "app", languages: {} });
+  });
+});

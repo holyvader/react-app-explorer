@@ -1,11 +1,10 @@
+import { cssCompletionSource } from "@codemirror/lang-css";
+import { jsonParseLinter } from "@codemirror/lang-json";
+import { lessCompletionSource } from "@codemirror/lang-less";
+import { sassCompletionSource } from "@codemirror/lang-sass";
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type Completion, type CompletionContext, type CompletionResult, completionKeymap, completionStatus, snippet, startCompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
-import { css, cssCompletionSource } from "@codemirror/lang-css";
-import { javascript } from "@codemirror/lang-javascript";
-import { json, jsonParseLinter } from "@codemirror/lang-json";
-import { less, lessCompletionSource } from "@codemirror/lang-less";
-import { sass, sassCompletionSource } from "@codemirror/lang-sass";
-import { bracketMatching, codeFolding, foldGutter, foldKeymap, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
+import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { type Diagnostic, forEachDiagnostic, linter, lintKeymap } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, Facet, Prec, RangeSet, StateEffect, StateField, type Text } from "@codemirror/state";
@@ -29,7 +28,7 @@ import {
   rectangularSelection,
   WidgetType,
 } from "@codemirror/view";
-import { tags as t } from "@lezer/highlight";
+import { highlight, language } from "./codeHighlight.ts";
 import type { CodeCompletion, CodeHint, CodeHover, CodeProblem } from "./api.ts";
 import { attributeValue, completionClass, completionParts, picking, type RaeCompletion, toOptions } from "./completion.ts";
 import { type SignatureAsk, signatureHints } from "./signatureHelp.ts";
@@ -128,40 +127,30 @@ export function moduleAt(state: EditorState, pos: number): { from: number; to: n
 }
 
 const v = (n: string) => `var(--chakra-colors-syntax-${n})`;
+/** An editor colour: the language's editor theme (lib/editorThemes.ts), else the app theme's. */
+const ed = (n: string, fallback: string) => `var(--rae-ed-${n}, ${fallback})`;
 
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
 /** The keys, under the completion list. */
 const FOOTER = `"↵ insert  ·  ⇥ replace  ·  ${MAC ? "⌃Space" : "Ctrl+Space"} more  ·  ${MAC ? "⇧⌘Space" : "Ctrl+Shift+Space"} parameters"`;
 
-/** Code colours: the app's syntax tokens (lib/syntax.ts's kinds), light and dark. */
-const highlight = HighlightStyle.define([
-  { tag: [t.keyword, t.controlKeyword, t.moduleKeyword, t.operatorKeyword, t.definitionKeyword, t.modifier, t.self, t.null, t.bool, t.atom], color: v("keyword") },
-  { tag: [t.typeName, t.className, t.namespace, t.tagName, t.standard(t.tagName)], color: v("type") },
-  { tag: [t.function(t.variableName), t.function(t.propertyName), t.function(t.definition(t.variableName))], color: v("name"), fontWeight: "500" },
-  { tag: [t.propertyName, t.attributeName, t.definition(t.propertyName), t.labelName], color: v("name") },
-  { tag: [t.string, t.special(t.string), t.number, t.regexp, t.escape, t.attributeValue, t.character], color: v("literal") },
-  { tag: [t.punctuation, t.bracket, t.separator, t.operator, t.angleBracket, t.derefOperator], color: v("punct") },
-  { tag: [t.comment, t.lineComment, t.blockComment, t.docComment], color: "var(--chakra-colors-fg-subtle)", fontStyle: "italic" },
-  { tag: t.invalid, color: "var(--chakra-colors-diff-removed-fg)" },
-]);
-
 const theme = EditorView.theme({
-  "&": { height: "100%", fontSize: "var(--rae-codev-text)", backgroundColor: v("bg"), color: "var(--chakra-colors-fg)" },
+  "&": { height: "100%", fontSize: "var(--rae-codev-text)", backgroundColor: ed("bg", v("bg")), color: ed("fg", "var(--chakra-colors-fg)") },
   "&.cm-focused": { outline: "none" },
   ".cm-scroller": { fontFamily: "var(--chakra-fonts-mono)", lineHeight: "1.6" },
-  ".cm-content": { caretColor: "var(--chakra-colors-fg)", padding: "10px 0" },
-  ".cm-cursor, .cm-dropCursor": { borderLeftColor: "var(--chakra-colors-fg)", borderLeftWidth: "2px" },
-  ".cm-gutters": { backgroundColor: v("bg"), color: "var(--chakra-colors-fg-subtle)", border: "none" },
+  ".cm-content": { caretColor: ed("fg", "var(--chakra-colors-fg)"), padding: "10px 0" },
+  ".cm-cursor, .cm-dropCursor": { borderLeftColor: ed("fg", "var(--chakra-colors-fg)"), borderLeftWidth: "2px" },
+  ".cm-gutters": { backgroundColor: ed("bg", v("bg")), color: ed("gutter", "var(--chakra-colors-fg-subtle)"), border: "none" },
   ".cm-lineNumbers .cm-gutterElement": { padding: "0 6px 0 14px", fontVariantNumeric: "tabular-nums" },
-  ".cm-activeLine": { backgroundColor: "color-mix(in srgb, var(--chakra-colors-bg-muted) 70%, transparent)" },
-  ".cm-activeLineGutter": { backgroundColor: "transparent", color: "var(--chakra-colors-fg)" },
+  ".cm-activeLine": { backgroundColor: ed("active", "color-mix(in srgb, var(--chakra-colors-bg-muted) 70%, transparent)") },
+  ".cm-activeLineGutter": { backgroundColor: "transparent", color: ed("fg", "var(--chakra-colors-fg)") },
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
     backgroundColor: "color-mix(in srgb, var(--chakra-colors-selection-solid, #3b82f6) 28%, transparent) !important",
   },
-  ".cm-selectionMatch": { backgroundColor: "var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized))" },
-  "&.cm-focused .cm-matchingBracket": { backgroundColor: "transparent", outline: "1px solid var(--chakra-colors-border-emphasized)" },
+  ".cm-selectionMatch": { backgroundColor: ed("match", "var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized))") },
+  "&.cm-focused .cm-matchingBracket": { backgroundColor: "transparent", outline: `1px solid ${ed("bracket", "var(--chakra-colors-border-emphasized)")}` },
   "&.cm-focused .cm-nonmatchingBracket": { backgroundColor: "transparent", outline: "1px solid var(--chakra-colors-diff-removed-fg)" },
-  ".cm-foldGutter .cm-gutterElement": { padding: "0 4px", cursor: "pointer", color: "var(--chakra-colors-fg-subtle)" },
+  ".cm-foldGutter .cm-gutterElement": { padding: "0 4px", cursor: "pointer", color: ed("gutter", "var(--chakra-colors-fg-subtle)") },
   ".cm-raeFold[data-open]": { opacity: "0", transition: "opacity .12s" },
   ".cm-gutters:hover .cm-raeFold[data-open]": { opacity: "1" },
   ".cm-foldPlaceholder": { backgroundColor: "var(--chakra-colors-bg-muted)", border: "none", color: "var(--chakra-colors-fg-muted)", padding: "0 4px", borderRadius: "3px", cursor: "pointer" },
@@ -235,20 +224,6 @@ const theme = EditorView.theme({
   ".cm-raeDiff[data-diff=changed]": { backgroundColor: "var(--chakra-colors-diff-changed-solid, var(--chakra-colors-diff-changed-fg))" },
   ".cm-raeDiff[data-diff=removed]": { height: "2px", backgroundColor: "var(--chakra-colors-diff-removed-solid, var(--chakra-colors-diff-removed-fg))" },
 });
-
-/** The language of a file by its extension: TypeScript / JavaScript (JSX where it can be), JSON, CSS, SCSS / Sass, LESS. */
-function language(file: string): Extension {
-  const ext = file.slice(file.lastIndexOf(".") + 1).toLowerCase();
-  if (ext === "ts" || ext === "mts" || ext === "cts") return javascript({ typescript: true });
-  if (ext === "tsx") return javascript({ typescript: true, jsx: true });
-  if (ext === "js" || ext === "mjs" || ext === "cjs" || ext === "jsx") return javascript({ jsx: true });
-  if (ext === "json" || ext === "jsonc") return json();
-  if (ext === "css") return css();
-  if (ext === "scss") return sass();
-  if (ext === "sass") return sass({ indented: true });
-  if (ext === "less") return less();
-  return [];
-}
 
 /* ——— the ⌘ / Ctrl link: the name under the mouse underlined while the key is held ——— */
 

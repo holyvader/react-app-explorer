@@ -1,5 +1,6 @@
 import {
   Box,
+  BUILT_IN_THEMES,
   Button,
   DIAGRAM_PALETTES,
   type DiagramPaletteId,
@@ -9,31 +10,37 @@ import {
   SearchInput,
   SegmentedControl,
   Select,
-  setColorMode,
   setDiagramPalette,
+  setModeTheme,
+  setThemeSync,
   setTextSize,
   SwitchField,
   Text,
   TEXT_SIZES,
   textPx,
   type TextSize,
-  useColorMode,
+  useAppThemes,
   useDiagramPalette,
   useTextSize,
 } from "@rae/design-system";
-import { IconClear, IconLibrary } from "@rae/design-system/icons";
+import { IconClear, IconImport, IconLibrary } from "@rae/design-system/icons";
 import { Fragment, type ReactNode, useRef, useState } from "react";
 import type { LayoutMode } from "../../graph/squareLayout.ts";
 import { FORMAT_ON_SAVE_KEY, forgetAllowedFormatters } from "../../lib/formatter.ts";
 import { usePersistentState } from "../../lib/settings.ts";
 import { type Keymap, KEYMAPS, useKeymap } from "../../lib/keymap.ts";
 import { useExplorer } from "../../store.ts";
+import { EDITOR_LANGUAGES, resetEditorThemes, setEditorDefaultTheme, setEditorLanguageTheme, useEditorThemes } from "../../lib/editorThemes.ts";
+import { EditorPreview, TokenCustomizer } from "./EditorColours.tsx";
+import { languageValue, useDefaultOptions, useLanguageOptions } from "../../lib/editorThemeOptions.ts";
+import { ThemeEditor, ThemeImportForm, ThemePicker } from "./ThemeSettings.tsx";
+import { isMac } from "../../lib/keymap.ts";
 
 const LAYOUT_MODES = [
   { value: "tree", label: "Tree" },
   { value: "square", label: "Squares" },
 ];
-const SECTIONS = ["Appearance", "Project", "Diagram", "Code health", "Editor", "This diagram"] as const;
+const SECTIONS = ["Appearance", "Project", "Diagram", "Code health", "Editor", "Editor colours", "This diagram"] as const;
 type Section = (typeof SECTIONS)[number];
 
 /**
@@ -49,6 +56,8 @@ interface Setting {
   /** Switches render their own row (the label toggles them); everything else sits on the right. */
   switch?: { checked: boolean; onChange: (on: boolean) => void };
   control?: ReactNode;
+  /** Full width under the row (theme tiles, a code preview). */
+  block?: ReactNode;
 }
 
 /** A whole number of at least `min`, taken when it's valid (typing "1" on the way to "150" waits for blur). */
@@ -109,7 +118,13 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const [query, setQuery] = useState("");
   const [section, setSection] = useState<Section>("Appearance");
   const searchRef = useRef<HTMLInputElement>(null);
-  const mode = useColorMode();
+  const themes = useAppThemes();
+  const [editing, setEditing] = useState<string>();
+  const [importing, setImporting] = useState(false);
+  const [themeNote, setThemeNote] = useState<string>();
+  const editorThemes = useEditorThemes();
+  const defaultOptions = useDefaultOptions();
+  const languageOptions = useLanguageOptions(editorThemes);
   const textSize = useTextSize();
   const palette = useDiagramPalette();
   const [formatSaves, setFormatSaves] = usePersistentState(FORMAT_ON_SAVE_KEY, true);
@@ -133,19 +148,51 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       id: "theme",
       section: "Appearance",
       label: "Theme",
-      keywords: "dark mode light mode colour color scheme",
+      hint: `${themes.active.label}${themes.active.hint ? ` · ${themes.active.hint}` : ""}`,
+      keywords: "dark mode light mode colour color scheme themes custom midnight cocoa snow sepia high contrast new create edit import",
       control: (
-        <SegmentedControl
-          label="Theme"
-          value={mode}
-          onValueChange={(v) => setColorMode(v as "light" | "dark")}
-          options={[
-            { value: "light", label: "Light" },
-            { value: "dark", label: "Dark" },
-          ]}
-        />
+        <Button size="2xs" variant="outline" rounded="l2" aria-expanded={importing} onClick={() => setImporting(!importing)}>
+          <IconImport size={12} /> Import…
+        </Button>
+      ),
+      block: (
+        <>
+          {importing && <ThemeImportForm onAdded={setThemeNote} onClose={() => setImporting(false)} />}
+          <ThemePicker onEdit={setEditing} note={themeNote} onNote={setThemeNote} />
+        </>
       ),
     },
+    {
+      id: "theme-sync",
+      section: "Appearance",
+      label: "Match the system's light / dark",
+      hint: themes.sync
+        ? `Now ${themes.active.mode}: ${themes.active.label}. A theme you pick above becomes its mode's`
+        : "Switches between a light and a dark theme with the system",
+      keywords: "os system auto automatic appearance night day dark light sync follow",
+      switch: { checked: themes.sync, onChange: setThemeSync },
+    },
+    ...(themes.sync
+      ? (["light", "dark"] as const).map(
+          (mode): Setting => ({
+            id: `theme-${mode}`,
+            section: "Appearance",
+            label: mode === "light" ? "Light theme" : "Dark theme",
+            hint: mode === "light" ? "While the system is light" : "While the system is dark",
+            keywords: "preferred os system auto theme",
+            control: (
+              <Select
+                value={themes[mode]}
+                onValueChange={(id) => setModeTheme(mode, id)}
+                options={[...BUILT_IN_THEMES, ...themes.custom].filter((t) => t.mode === mode).map((t) => ({ value: t.id, label: t.label, group: t.builtIn === false || t.id.startsWith("custom-") ? "Custom" : "Built in" }))}
+                width="170px"
+                size="xs"
+                label={mode === "light" ? "Light theme" : "Dark theme"}
+              />
+            ),
+          }),
+        )
+      : []),
     {
       id: "text",
       section: "Appearance",
@@ -159,7 +206,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       section: "Appearance",
       label: "Diagram colours",
       hint: DIAGRAM_PALETTES.find((p) => p.value === palette)?.hint,
-      keywords: "palette colors kinds",
+      keywords: "palette colors kinds canvas follow theme",
       control: <Select value={palette} onValueChange={(v) => setDiagramPalette(v as DiagramPaletteId)} options={DIAGRAM_PALETTES} width="130px" size="xs" label="Diagram colours" />,
     },
     {
@@ -267,6 +314,42 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       ),
     },
     {
+      id: "editor-default",
+      section: "Editor colours",
+      label: "Editor default",
+      hint: "Every language below that doesn't pick its own",
+      keywords: "editor theme colours colors syntax highlighting code scheme default",
+      control: <Select value={editorThemes.default} onValueChange={setEditorDefaultTheme} options={defaultOptions} width="210px" size="xs" label="Editor default" />,
+    },
+    ...EDITOR_LANGUAGES.map(
+      (l): Setting => ({
+        id: `editor-${l.id}`,
+        section: "Editor colours",
+        label: l.label,
+        hint: l.files,
+        keywords: `editor theme colours colors syntax highlighting code language ${l.id}`,
+        control: <Select value={languageValue(editorThemes, l.id)} onValueChange={(v) => setEditorLanguageTheme(l.id, v)} options={languageOptions} width="210px" size="xs" label={`${l.label} colours`} />,
+        block: (
+          <>
+            <EditorPreview lang={l.id} />
+            <TokenCustomizer lang={l.id} label={l.label} choice={editorThemes} />
+          </>
+        ),
+      }),
+    ),
+    {
+      id: "editor-reset",
+      section: "Editor colours",
+      label: "Reset editor colours",
+      hint: "Every language back to the editor default, that to the app theme, and every token colour to its theme's",
+      keywords: "editor theme colours reset default",
+      control: (
+        <Button size="2xs" variant="outline" rounded="l2" disabled={editorThemes.default === "app" && !Object.keys(editorThemes.languages).length && !editorThemes.tokens} onClick={resetEditorThemes}>
+          Reset
+        </Button>
+      ),
+    },
+    {
       id: "clear",
       section: "This diagram",
       label: "Clear the canvas",
@@ -334,7 +417,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
         </Flex>
         <Text mt="auto" px="4" pb="3" fontSize={textPx(11)} color="fg.subtle">
           <Text as="span" fontFamily="mono" borderWidth="1px" borderColor="border" rounded="4px" px="1.5" mr="1.5">
-            ⌘,
+            {isMac ? "⌘," : "Ctrl+,"}
           </Text>
           opens and closes
         </Text>
@@ -342,12 +425,28 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
 
       {/* the pane: the chosen section's settings, or every match */}
       <Box flex="1" minW="0" overflowY="auto" fontSize={textPx(12.5)} pb="3">
+        {editing && !q ? (
+          <Box pt="3">
+            <Text textStyle="panelLabel" color="fg.subtle" px="5" pt="1" pb="1">
+              Appearance › Edit theme
+            </Text>
+            <ThemeEditor
+              key={editing}
+              id={editing}
+              onDone={(message) => {
+                setEditing(undefined);
+                setThemeNote(message);
+              }}
+              onEdit={setEditing}
+            />
+          </Box>
+        ) : null}
         {q && !shown.length && (
           <Text px="5" py="4" color="fg.muted">
             No setting matches “{query}”.
           </Text>
         )}
-        {listed.map((x, i) => {
+        {!(editing && !q) && listed.map((x, i) => {
           const rows = shown.filter((s) => s.section === x);
           return (
             <Box key={x} borderTopWidth={i ? "1px" : undefined} borderColor="border.muted" pt="3" pb="1">
@@ -384,6 +483,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
                       {s.control}
                     </Flex>
                   )}
+                  {s.block}
                 </Fragment>
               ))}
             </Box>
