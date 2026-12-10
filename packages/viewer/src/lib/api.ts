@@ -264,11 +264,16 @@ export interface CodeProblem {
   severity: "error" | "warning";
 }
 
-/** A file's errors and warnings (the working tree). */
-export async function fetchProblems(dir: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; error?: string }> {
+/** Code TypeScript only hints at (scanner's codeNav `CodeHint`): unused, deprecated. */
+export interface CodeHint extends Omit<CodeProblem, "severity"> {
+  tag: "unused" | "deprecated";
+}
+
+/** A file's errors and warnings (the working tree), and its hints. */
+export async function fetchProblems(dir: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; hints?: CodeHint[]; error?: string }> {
   const q = new URLSearchParams({ path: dir, file, ...(rev ? { rev } : {}) });
   const res = await fetch(`/api/code/problems?${q}`);
-  return (await res.json()) as { problems: CodeProblem[]; error?: string };
+  return (await res.json()) as { problems: CodeProblem[]; hints?: CodeHint[]; error?: string };
 }
 
 export interface SearchOptions {
@@ -337,10 +342,10 @@ export interface CodeCompletion {
 }
 
 /** Completions for the word typed before a position (matched and ranked on the server); `more`: ⌃Space again. */
-export async function fetchCompletions(dir: string, file: string, line: number, col: number, word: string, more: boolean, rev?: string, signal?: AbortSignal): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string }> {
+export async function fetchCompletions(dir: string, file: string, line: number, col: number, word: string, more: boolean, rev?: string, signal?: AbortSignal): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; tag?: boolean; error?: string }> {
   const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), word, ...(more ? { more: "1" } : {}), ...(rev ? { rev } : {}) });
   const res = await fetch(`/api/code/completions?${q}`, { signal });
-  return (await res.json()) as { items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string };
+  return (await res.json()) as { items: CodeCompletion[]; owner?: string; incomplete?: boolean; tag?: boolean; error?: string };
 }
 
 /** The docs panel of a completion row: the name resolved at the caret (type, docs, tags, where declared). */

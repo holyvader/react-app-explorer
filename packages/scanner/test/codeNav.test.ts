@@ -280,6 +280,35 @@ describe("code navigation (tsgo)", () => {
     closeCodeNav();
   }, 60_000);
 
+  test("⌃Space right after `<` (a JSX tag): the components, though nothing is typed (auto-import data prepared when TypeScript wants it)", async () => {
+    const lines = ['import { TodoList } from "@/components/TodoList";', "export function Z() {", "  return (<div>", "    <", "  </div>);", "}", ""];
+    setBuffer(root, "components/ZzTag.tsx", lines.join("\n"));
+    try {
+      const r = await completionsAt(root, "components/ZzTag.tsx", 4, 5, "t1", "");
+      expect(r.error).toBeUndefined();
+      expect(r.tag).toBe(true);
+      const labels = r.items.map((i) => i.label);
+      expect(labels).toContain("TodoList");
+      // components and HTML elements only: no keywords, no plain values (`arguments`, `Z`'s locals)
+      expect(labels).not.toContain("arguments");
+      expect(labels).not.toContain("const");
+      expect(r.items.find((i) => i.label === "div")?.kind).toBe("tag");
+      // no types (React's `ComponentProps`…), and the closing tag's name at `</`
+      const co = await completionsAt(root, "components/ZzTag.tsx", 4, 5, "t1", "", true);
+      expect(co.items.every((i) => i.kind !== "interface" && i.kind !== "type" && i.kind !== "enum")).toBe(true);
+      setBuffer(root, "components/ZzTag.tsx", ['import { TodoList } from "@/components/TodoList";', "export function Z() {", "  return (<section>", "  </", "  );", "}", ""].join("\n"));
+      const close = await completionsAt(root, "components/ZzTag.tsx", 4, 4, "t1", "");
+      expect(close.items.map((i) => [i.label, i.kind])).toEqual([["section>", "tag"]]);
+      // the unused import: a hint, not a problem
+      const pr = await fileProblems(root, "components/ZzTag.tsx", "t1");
+      expect(pr.hints?.some((h) => h.tag === "unused" && h.line === 1)).toBe(true);
+      // typing on asks again: names to import come once something is typed
+      expect(r.incomplete).toBe(true);
+    } finally {
+      setBuffer(root, "components/ZzTag.tsx", null);
+    }
+  }, 60_000);
+
   test("the editor's hash is the server's", () => {
     expect(textHash("")).toBe("0-811c9dc5");
     expect(textHash("héllo")).toBe(textHash("héllo"));
