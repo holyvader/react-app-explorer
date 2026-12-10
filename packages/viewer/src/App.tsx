@@ -16,6 +16,8 @@ import { CallTreeView } from "./components/views/CallTreeView.tsx";
 import { RenderTreeView } from "./components/views/RenderTreeView.tsx";
 import { CodeView } from "./components/views/CodeView.tsx";
 import { PreviewView } from "./components/views/PreviewView.tsx";
+import { PaneSash, ViewPane } from "./components/views/ViewPane.tsx";
+import { readBesideRatio } from "./lib/pane.ts";
 import { BottomPanel } from "./components/panel/BottomPanel.tsx";
 import { togglePanel } from "./lib/panel.ts";
 import { showSideView } from "./lib/sideViews.ts";
@@ -58,10 +60,16 @@ export function App() {
   const viewMode = useExplorer((s) => s.viewMode);
   const agentOpen = useAgent((s) => s.open);
   // the live preview, once shown, is kept (hidden under the other views) while the same project is open
+  // a second view beside the main one (Code ⇄ live preview), sharing the width by a sash
+  const beside = useExplorer((s) => s.beside);
+  const [besideRatio, setBesideRatio] = useState(readBesideRatio);
+  const split = !!beside;
+  const paneOf = (v: "code" | "preview") => (beside === v ? "beside" : "main");
   const previewRoot = useExplorer((s) => s.snapshot?.rootDir);
+  const previewShown = viewMode === "preview" || beside === "preview";
   const [previewOpenedIn, setPreviewOpenedIn] = useState<string>();
-  if (viewMode === "preview" && previewRoot && previewOpenedIn !== previewRoot) setPreviewOpenedIn(previewRoot);
-  const previewOpened = viewMode === "preview" || (!!previewRoot && previewOpenedIn === previewRoot);
+  if (previewShown && previewRoot && previewOpenedIn !== previewRoot) setPreviewOpenedIn(previewRoot);
+  const previewOpened = previewShown || (!!previewRoot && previewOpenedIn === previewRoot);
   const { setSnapshot, setSearchOpen } = useExplorer.getState();
   const [list, setList] = useState<SnapshotList>();
   const [loading, setLoading] = useState(false);
@@ -190,6 +198,12 @@ export function App() {
         const st = useExplorer.getState();
         const side = mod && !e.shiftKey && e.code === "KeyB" ? (e.altKey ? "details" : "tree") : undefined;
         const view = mod && e.shiftKey && !e.altKey && (isMac ? e.metaKey : true) && e.code === "KeyE" ? "project" : mod && e.shiftKey && !e.altKey && e.code === "KeyF" && st.viewMode !== "code" ? "search" : e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === "KeyG" ? "diff" : undefined;
+        // ⌘\ outside Code (whose own splits its editor): Code beside the view, or closes it
+        if (mod && !e.shiftKey && !e.altKey && e.key === "\\" && st.viewMode !== "code" && !(document.activeElement as HTMLElement | null)?.closest?.(".rae-codev")) {
+          e.preventDefault();
+          st.setBeside(st.beside === "code" ? undefined : "code");
+          return;
+        }
         if (side === "tree") st.setTreeOpen(!st.treeOpen);
         else if (side === "details") st.setDetailsOpen(!st.detailsOpen);
         else if (view) showSideView(view);
@@ -238,7 +252,7 @@ export function App() {
           </ErrorBoundary>
           <Flex flex="1" direction="column" minW="0">
           {/* the diagram's editor tab strip and breadcrumb (the other views draw their own, over the canvas) */}
-          {snapshot && !loading && viewMode === "diagram" && <DiagramHeader />}
+          {snapshot && !loading && viewMode === "diagram" && !split && <DiagramHeader />}
           <Box flex="1" position="relative" minW="0" minH="0" bg="canvas.bg" overflow="hidden">
             <ScanProgress />
             <Notice />
@@ -261,75 +275,94 @@ export function App() {
             ) : (
               <>
                 {/* under the render stack the diagram stays as it is, out of reach (focus, screen readers) */}
-                <div style={{ height: "100%" }} inert={viewMode !== "diagram"}>
-                  <ErrorBoundary area="Diagram" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.diagram}>
-                    <Canvas />
-                  </ErrorBoundary>
-                </div>
+                <ViewPane pane="main" split={split} ratio={besideRatio} inert={viewMode !== "diagram"}>
+                  <div style={{ height: "100%", display: "flex", flexDirection: "column" }}>
+                    {/* beside another view, the diagram's strip is its pane's own */}
+                    {viewMode === "diagram" && split && <DiagramHeader />}
+                    <div style={{ flex: 1, minHeight: 0, position: "relative" }}>
+                      <ErrorBoundary area="Diagram" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.diagram}>
+                        <Canvas />
+                      </ErrorBoundary>
+                    </div>
+                  </div>
+                </ViewPane>
                 {/* the toolbar's View menu: the render stack over the diagram (which stays as it is) */}
                 {viewMode === "calls" && (
-                  <ErrorBoundary area="Call tree" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.calls}>
-                    <CallTreeView />
-                  </ErrorBoundary>
+                  <ViewPane pane="main" split={split} ratio={besideRatio}>
+                    <ErrorBoundary area="Call tree" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.calls}>
+                      <CallTreeView />
+                    </ErrorBoundary>
+                  </ViewPane>
                 )}
                 {viewMode === "tree" && (
-                  <ErrorBoundary area="Render tree" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.tree}>
-                    <RenderTreeView />
-                  </ErrorBoundary>
+                  <ViewPane pane="main" split={split} ratio={besideRatio}>
+                    <ErrorBoundary area="Render tree" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.tree}>
+                      <RenderTreeView />
+                    </ErrorBoundary>
+                  </ViewPane>
                 )}
-                {viewMode === "code" && (
-                  <ErrorBoundary area="Code view" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.code}>
-                    <CodeView />
-                  </ErrorBoundary>
+                {(viewMode === "code" || beside === "code") && (
+                  <ViewPane pane={paneOf("code")} split={split} ratio={besideRatio}>
+                    <ErrorBoundary area="Code view" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.code}>
+                      <CodeView />
+                    </ErrorBoundary>
+                  </ViewPane>
                 )}
                 {/* once opened, the live preview stays mounted (hidden) so its page keeps its state */}
                 {previewOpened && (
-                  <ErrorBoundary area="Live preview" kind="view" resetKeys={[previewRoot]} recovery={RECOVERY.preview}>
-                    <PreviewView active={viewMode === "preview"} />
-                  </ErrorBoundary>
+                  <ViewPane pane={paneOf("preview")} split={split} ratio={besideRatio} hidden={!previewShown}>
+                    <ErrorBoundary area="Live preview" kind="view" resetKeys={[previewRoot]} recovery={RECOVERY.preview}>
+                      <PreviewView active={previewShown} />
+                    </ErrorBoundary>
+                  </ViewPane>
                 )}
+                {split && <PaneSash ratio={besideRatio} onRatio={setBesideRatio} />}
                 {/* ⌘F: find an element in the view shown */}
                 <ViewFind />
-                {/* the empty diagram: a watermark, as an empty editor's (adding is from the tree) */}
-                {!CANVAS_ADD && viewMode === "diagram" && visible.length === 0 && (
-                  <Watermark
-                    rows={[
-                      ["Drag from the Project tree"],
-                      ["Find an element", `${MOD}P`],
-                      ["Run a command", isMac ? "⌘⇧P" : "Ctrl+Shift+P"],
-                      ["Switch views", `${MOD}1…5`],
-                      ["Show the panel", keyHint("panel")],
-                      ["Ask Claude", keyHint("claude")],
-                    ]}
-                  />
-                )}
-                {CANVAS_ADD && viewMode === "diagram" && visible.length === 0 && (
-                  <Flex position="absolute" inset="0" align="center" justify="center" pointerEvents="none">
-                    <Box pointerEvents="all">
-                      <EmptyState
-                        icon={<IconPlus />}
-                        title="Empty diagram"
-                        description={
-                          CANVAS_ADD
-                            ? `${Object.keys(snapshot.nodes).length} elements. Add one to start exploring.`
-                            : `${Object.keys(snapshot.nodes).length} elements. Drag files, folders or elements from the Project tree onto it: a file or folder comes with everything inside.`
-                        }
-                      >
-                        {CANVAS_ADD && (<>
-                        <Button colorPalette="accent" size="sm" onClick={() => setSearchOpen(true)}>
-                          <IconPlus size={15} /> Start exploration
-                        </Button>
-                        <Text fontSize="xs" color="fg.muted">
-                          or press Space
-                        </Text>
-                        <Flex align="center" gap="1.5" mt="2" fontSize="sm" color="fg.muted">
-                          <IconSelect size={15} />
-                          Right-click anywhere on the diagram to add an element there
-                        </Flex>
-                        </>)}
-                      </EmptyState>
-                    </Box>
-                  </Flex>
+                {/* the empty diagram: a watermark, as an empty editor's (adding is from the tree), centred in its pane */}
+                {viewMode === "diagram" && visible.length === 0 && (
+                  <ViewPane pane="main" split={split} ratio={besideRatio} passive>
+                    {!CANVAS_ADD && viewMode === "diagram" && visible.length === 0 && (
+                      <Watermark
+                        rows={[
+                          ["Drag from the Project tree"],
+                          ["Find an element", `${MOD}P`],
+                          ["Run a command", isMac ? "⌘⇧P" : "Ctrl+Shift+P"],
+                          ["Switch views", `${MOD}1…5`],
+                          ["Show the panel", keyHint("panel")],
+                          ["Ask Claude", keyHint("claude")],
+                        ]}
+                      />
+                    )}
+                    {CANVAS_ADD && viewMode === "diagram" && visible.length === 0 && (
+                      <Flex position="absolute" inset="0" align="center" justify="center" pointerEvents="none">
+                        <Box pointerEvents="all">
+                          <EmptyState
+                            icon={<IconPlus />}
+                            title="Empty diagram"
+                            description={
+                              CANVAS_ADD
+                                ? `${Object.keys(snapshot.nodes).length} elements. Add one to start exploring.`
+                                : `${Object.keys(snapshot.nodes).length} elements. Drag files, folders or elements from the Project tree onto it: a file or folder comes with everything inside.`
+                            }
+                          >
+                            {CANVAS_ADD && (<>
+                            <Button colorPalette="accent" size="sm" onClick={() => setSearchOpen(true)}>
+                              <IconPlus size={15} /> Start exploration
+                            </Button>
+                            <Text fontSize="xs" color="fg.muted">
+                              or press Space
+                            </Text>
+                            <Flex align="center" gap="1.5" mt="2" fontSize="sm" color="fg.muted">
+                              <IconSelect size={15} />
+                              Right-click anywhere on the diagram to add an element there
+                            </Flex>
+                            </>)}
+                          </EmptyState>
+                        </Box>
+                      </Flex>
+                    )}
+                  </ViewPane>
                 )}
               </>
             )}

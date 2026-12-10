@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
 import { ViewTabs } from "../ViewTabs.tsx";
+import { usePane } from "../../lib/pane.ts";
+import { BesideClose, BesideTab, BesideToggle } from "./BesideTools.tsx";
 
 /**
  * The editor tab strip a view draws on top (VS Code's): the views as its first tabs (`ViewTabs`),
@@ -8,13 +10,20 @@ import { ViewTabs } from "../ViewTabs.tsx";
  * `views={false}` leaves the views out (the Code view's second group).
  */
 export function ViewStrip({ children, tools, label, views = true }: { children?: ReactNode; tools?: ReactNode; label: string; views?: boolean }) {
+  // beside another view (store `beside`): its own name first, and a close at the end
+  const pane = usePane();
   return (
     <div className="rae-rtree__tabs">
-      {views && <ViewTabs strip />}
+      {views && (pane === "beside" ? <BesideTab /> : <ViewTabs strip />)}
       <div className="rae-rtree__tablist" role="tablist" aria-label={label}>
         {children}
       </div>
-      {tools && <div className="rae-rtree__tools">{tools}</div>}
+      {(tools || views) && (
+        <div className="rae-rtree__tools">
+          {tools}
+          {views && (pane === "beside" ? <BesideClose /> : <BesideToggle />)}
+        </div>
+      )}
     </div>
   );
 }

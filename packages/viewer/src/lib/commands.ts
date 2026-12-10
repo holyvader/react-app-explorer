@@ -37,6 +37,9 @@ export function listCommands(): Command[] {
     { id: "panel.problems", label: "View: Problems", run: () => showPanel("problems") },
     { id: "panel.usages", label: "View: Usages", run: () => showPanel("usages") },
     { id: "panel.scripts", label: "View: Scripts", run: () => (usePanel.getState().open && usePanel.getState().tab === "scripts" ? hidePanel() : showPanel("scripts")) },
+    { id: "beside.code", label: "View: Open Code to the Side", keys: `${MOD}\\`, run: () => useExplorer.getState().setBeside("code") },
+    { id: "beside.preview", label: "View: Open Live Preview to the Side", run: () => useExplorer.getState().setBeside("preview") },
+    ...(useExplorer.getState().beside ? [{ id: "beside.close", label: "View: Close the Side View", run: () => useExplorer.getState().setBeside(undefined) }] : []),
     { id: "claude", label: "Claude: Open Chat", keys: keyHint("claude"), run: () => useAgent.getState().setOpen(!useAgent.getState().open) },
     { id: "settings", label: "Preferences: Open Settings", keys: `${MOD},`, run: () => useExplorer.getState().setSettingsOpen(true) },
   );
