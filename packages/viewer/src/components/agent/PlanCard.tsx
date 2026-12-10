@@ -55,7 +55,10 @@ export function PlanCard({ item, active, linkOf }: { item: Extract<AgentItem, { 
           <Button size="xs" variant="outline" disabled={running} onClick={() => useAgent.getState().revise()}>
             Revise
           </Button>
-          <Button size="xs" colorPalette="accent" disabled={running} onClick={implementPlan}>
+          <Button size="xs" variant="outline" disabled={running} title="Implement in Ask before edits: you approve each edit and command" onClick={() => implementPlan("default")}>
+            Implement with approvals
+          </Button>
+          <Button size="xs" colorPalette="accent" disabled={running} title="Implement in Accept edits: project edits go ahead" onClick={() => implementPlan()}>
             Implement
           </Button>
         </Flex>

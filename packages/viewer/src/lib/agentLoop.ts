@@ -146,7 +146,9 @@ export async function runLoop(config: LoopConfig, prompt: string, workerAgent?: 
     a().addLoopItem({ iteration: state.iteration, max, phase, ...(detail ? { detail } : {}) });
   };
   const stopped = () => useLoop.getState().stopRequested;
-  const work = (text: string) => a().send(text, { mode: "edit", ...(workerAgent ? { agent: workerAgent } : {}) });
+  // the worker changes things in the mode picked (Ask before edits, Auto…); from Read only or Plan, in Accept edits
+  const workMode = a().mode === "ask" || a().mode === "plan" ? "edit" : a().mode;
+  const work = (text: string) => a().send(text, { mode: workMode, ...(workerAgent ? { agent: workerAgent } : {}) });
   try {
     show("work");
     const r = await work(prompt);

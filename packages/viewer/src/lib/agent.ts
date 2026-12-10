@@ -271,17 +271,49 @@ const MODE_KEY = "rae.agentMode";
 const MODEL_KEY = "rae.agentModel";
 const SKILLS_OFF_KEY = "rae.agentSkillsOff";
 
-export const MODES: AgentMode[] = ["ask", "plan", "edit"];
-export const MODE_LABEL: Record<AgentMode, string> = { ask: "Ask", plan: "Plan", edit: "Edit" };
-export const MODE_PLACEHOLDER: Record<AgentMode, string> = { ask: "Ask about the project", plan: "Describe what to plan", edit: "Ask Claude to change the project" };
-/** Sent by a plan's Implement: the plan's session goes on, in Edit mode. */
+const ALLOW_BYPASS_KEY = "rae.agentAllowBypass";
+
+/** The modes, in ⌘.'s order (Bypass only when allowed in Settings). */
+export const MODES: AgentMode[] = ["ask", "plan", "default", "edit", "auto", "bypass"];
+export const MODE_LABEL: Record<AgentMode, string> = { ask: "Read only", plan: "Plan", default: "Ask before edits", edit: "Accept edits", auto: "Auto", bypass: "Bypass permissions" };
+/** What each mode lets Claude do, under its name in the picker. */
+export const MODE_HINT: Record<AgentMode, string> = {
+  ask: "Answers only: no edits, no commands",
+  plan: "Researches and writes a plan to approve",
+  default: "Asks you before every edit and command",
+  edit: "Edits project files; asks before commands",
+  auto: "A safety check approves actions; asks when unsure",
+  bypass: "Nothing asks you: use with care",
+};
+export const MODE_PLACEHOLDER: Record<AgentMode, string> = {
+  ask: "Ask about the project",
+  plan: "Describe what to plan",
+  default: "Ask Claude to change the project",
+  edit: "Ask Claude to change the project",
+  auto: "Ask Claude to change the project",
+  bypass: "Ask Claude to change the project",
+};
+/** Claude Code's permission mode for each (what its session reports back). */
+export const PERMISSION_MODE: Record<AgentMode, string> = { ask: "default", plan: "plan", default: "default", edit: "acceptEdits", auto: "auto", bypass: "bypassPermissions" };
+const PERMISSION_LABEL: Record<string, string> = { default: "Ask before edits", acceptEdits: "Accept edits", plan: "Plan", auto: "Auto", bypassPermissions: "Bypass permissions", dontAsk: "Don't ask" };
+
+/** The modes the picker offers: Bypass permissions only once allowed in Settings (or while it's the mode). */
+export const modesOffered = (allowBypass: boolean, mode: AgentMode) => MODES.filter((m) => m !== "bypass" || allowBypass || mode === "bypass");
+
+/** A note when Claude Code started in another mode than asked (auto mode not available, settings that forbid bypass). */
+export function modeMismatch(asked: AgentMode, reported: string | undefined): string | undefined {
+  if (!reported || reported === PERMISSION_MODE[asked]) return undefined;
+  return `Claude Code ran in ${PERMISSION_LABEL[reported] ?? reported}, not ${MODE_LABEL[asked]}: ${asked === "auto" ? "auto mode isn't available for this account or project" : asked === "bypass" ? "this project's or your Claude Code settings don't allow bypassing permissions" : "its settings chose another mode"}.`;
+}
+
+/** Sent by a plan's Implement: the plan's session goes on, in the mode picked. */
 export const IMPLEMENT_PROMPT = "Implement the approved plan.";
 
-/** Implement: Mode becomes Edit, and the plan's session is asked to carry it out. */
-export function implementPlan() {
+/** Implement: Mode becomes Accept edits (or Ask before edits), and the plan's session is asked to carry it out. */
+export function implementPlan(mode: AgentMode = "edit") {
   const a = useAgent.getState();
   if (a.running) return;
-  a.setMode("edit");
+  a.setMode(mode);
   void a.send(IMPLEMENT_PROMPT);
 }
 export const MODEL_CHOICES = ["opus", "sonnet", "haiku"];
@@ -371,6 +403,9 @@ interface AgentState extends Conversation {
   /** The composer's mode, agent ("" = default) and model ("" = default). */
   mode: AgentMode;
   setMode: (mode: AgentMode) => void;
+  /** Settings › Claude: Bypass permissions is offered. */
+  allowBypass: boolean;
+  setAllowBypass: (on: boolean) => void;
   agentName: string;
   setAgentName: (name: string) => void;
   modelChoice: string;
@@ -398,7 +433,14 @@ export const useAgent = create<AgentState>((set, get) => ({
   ...EMPTY_CONVERSATION,
   follow: readSetting(FOLLOW_KEY, true),
   fresh: [],
-  mode: ((m) => (MODES.includes(m as AgentMode) ? (m as AgentMode) : "edit"))(readSetting<string>(MODE_KEY, "edit")),
+  mode: ((m) => (MODES.includes(m as AgentMode) && (m !== "bypass" || readSetting(ALLOW_BYPASS_KEY, false)) ? (m as AgentMode) : "edit"))(readSetting<string>(MODE_KEY, "edit")),
+  allowBypass: readSetting(ALLOW_BYPASS_KEY, false),
+  setAllowBypass: (allowBypass) => {
+    writeSetting(ALLOW_BYPASS_KEY, allowBypass || undefined);
+    set({ allowBypass });
+    // turned off while it's the mode: back to Accept edits
+    if (!allowBypass && get().mode === "bypass") get().setMode("edit");
+  },
   agentName: "",
   modelChoice: ((m) => (MODEL_CHOICES.includes(m) ? m : ""))(readSetting<string>(MODEL_KEY, "")),
   skillsOff: [],
@@ -531,6 +573,9 @@ export const useAgent = create<AgentState>((set, get) => ({
           if (e.type === "result") outcome = { ok: e.ok, stopped: false };
           if (e.type === "cancelled") outcome = { ok: false, stopped: true };
           set((s) => ({ ...reduceAgent(s, e), activeFile: nextActiveFile(s.activeFile, e) }));
+          // Claude Code started in another mode than asked: said once, in the conversation
+          const mismatch = e.type === "session" ? modeMismatch(mode, e.permissionMode) : undefined;
+          if (mismatch) set((s) => ({ items: [...s.items, { kind: "error", text: mismatch }] }));
         },
         turn.signal,
       );

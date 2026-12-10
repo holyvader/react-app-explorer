@@ -142,8 +142,9 @@ async function newConversation() {
   const b = panel().getByRole("button", { name: /^New conversation/ });
   if (await b.isEnabled()) await b.click();
 }
-async function pickMode(m: "Ask" | "Plan" | "Edit") {
-  await panel().getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: m }).click();
+const MODE_IDS = { Ask: "ask", Plan: "plan", "Ask before edits": "default", Edit: "edit", Auto: "auto", Bypass: "bypass" } as const;
+async function pickMode(m: keyof typeof MODE_IDS) {
+  await panel().getByRole("combobox", { name: "Mode" }).selectOption(MODE_IDS[m]);
 }
 async function moreOptions() {
   const pop = page.getByRole("dialog", { name: "Model" });
@@ -192,6 +193,36 @@ try {
     const o = await lastOptions();
     check(o.permissionMode === "acceptEdits" && ((o.disallowedTools as string[]) ?? []).includes("AskUserQuestion"), "F6.2 Edit → acceptEdits, AskUserQuestion still disallowed");
   }
+  // Claude Code's modes: Ask before edits asks for each edit; Auto; Bypass only once allowed in Settings
+  await pickMode("Ask before edits");
+  {
+    const asked = panel().getByRole("button", { name: /^Deny/ });
+    await type("one edit [[write asked-edit.txt]]");
+    await asked.waitFor({ timeout: 10000 }).catch(() => {});
+    check(await asked.isVisible().catch(() => false), "M1 Ask before edits → the edit waits for Allow/Deny");
+    await asked.click().catch(() => {});
+    await idle();
+    check(!existsSync(join(proj, "asked-edit.txt")) && (await lastOptions()).permissionMode === "default", "M1 …denied: not written, permissionMode default");
+  }
+  await pickMode("Auto");
+  await send("hi in auto");
+  check((await lastOptions()).permissionMode === "auto", "M2 Auto → permissionMode auto");
+  await send("[[ranas default]] auto, but not available");
+  check(await log().getByText(/Claude Code ran in Ask before edits, not Auto/).isVisible().catch(() => false), "M3 a mode Claude Code didn't start in is said in the conversation");
+  {
+    const modeSelect = panel().getByRole("combobox", { name: "Mode" });
+    check((await modeSelect.locator("option[value=bypass]").count()) === 0, "M4 Bypass permissions isn't offered by default");
+    await page.evaluate(async () => (await import("/src/lib/agent.ts" as string)).useAgent.getState().setAllowBypass(true));
+    check((await modeSelect.locator("option[value=bypass]").count()) === 1, "M4 …and is once allowed");
+    await pickMode("Bypass");
+    check(await panel().getByRole("note").getByText(/Bypass permissions: Claude edits and runs commands without asking/).isVisible().catch(() => false), "M5 Bypass shows a warning above the composer");
+    await send("[[bash ls]]");
+    const o = await lastOptions();
+    check(o.permissionMode === "bypassPermissions" && o.allowDangerouslySkipPermissions === true && (await panel().getByRole("button", { name: /^Allow/ }).count()) === 0, `M5 …bypassPermissions + allowDangerouslySkipPermissions, no question (${JSON.stringify(o)})`);
+    await page.evaluate(async () => (await import("/src/lib/agent.ts" as string)).useAgent.getState().setAllowBypass(false));
+    check((await modeSelect.inputValue()) === "edit", "M4 turning it off goes back to Accept edits");
+  }
+  await pickMode("Edit");
   {
     const pop = await moreOptions();
     await pop.getByRole("combobox", { name: "Model" }).selectOption("opus");
@@ -626,13 +657,13 @@ try {
     check(await log().getByRole("article", { name: "Plan" }).isVisible(), "F7.4 the plan card is back after a reload");
     check(/Tasks 1\/2/.test(await panel().innerText()), "F8.2 …and the Tasks strip");
     await shot("f7-plan");
-    await log().getByRole("article", { name: "Plan" }).getByRole("button", { name: "Implement" }).click();
+    await log().getByRole("article", { name: "Plan" }).getByRole("button", { name: "Implement", exact: true }).click();
     await panel().getByRole("button", { name: /^Stop/ }).waitFor({ timeout: 5000 }).catch(() => {});
     await idle();
     const o = await lastOptions();
     check(o.permissionMode === "acceptEdits" && !!sessionId && o.resume === sessionId, `F7.2 Implement → acceptEdits, resuming the plan's session (${JSON.stringify(o)} vs ${sessionId})`);
-    check((await panel().getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Edit" }).getAttribute("aria-checked")) === "true" || (await panel().getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Edit" }).isChecked()), "F7.2 …and Mode shows Edit");
-    check((await log().getByRole("article", { name: "Plan" }).getByRole("button", { name: "Implement" }).count()) === 0, "F7.3 the older plan has no buttons");
+    check((await panel().getByRole("combobox", { name: "Mode" }).inputValue()) === "edit", "F7.2 …and Mode shows Accept edits");
+    check((await log().getByRole("article", { name: "Plan" }).getByRole("button", { name: "Implement", exact: true }).count()) === 0, "F7.3 the older plan has no buttons");
   }
 
   // ── F9: loops ──────────────────────────────────────────────────────────────────────────────────

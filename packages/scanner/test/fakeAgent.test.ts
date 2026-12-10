@@ -111,6 +111,35 @@ describe("directives", () => {
     expect(texts(events).at(-1)).toBe("fake-bash allowed");
   });
 
+  test("Ask before edits: an edit asks first, and a denied one isn't written", async () => {
+    const denied = await turn("[[write asked.txt]]", { mode: "default" }, (e) => {
+      if (e.type === "permission") queueMicrotask(() => answerPermission(e.id, false));
+    });
+    expect(denied.find((e) => e.type === "permission")).toMatchObject({ tool: "Edit" });
+    expect(existsSync(join(dir, "asked.txt"))).toBe(false);
+    expect(texts(denied).at(-1)).toBe("fake-edit denied");
+    const allowed = await turn("[[write asked.txt]]", { mode: "default" }, (e) => {
+      if (e.type === "permission") queueMicrotask(() => answerPermission(e.id, true));
+    });
+    expect(allowed.some((e) => e.type === "permission")).toBe(true);
+    expect(existsSync(join(dir, "asked.txt"))).toBe(true);
+  });
+
+  test("Accept edits doesn't ask for edits; Bypass and Auto don't ask for commands", async () => {
+    expect((await turn("[[write quiet.txt]]", { mode: "edit" })).some((e) => e.type === "permission")).toBe(false);
+    for (const mode of ["bypass", "auto"]) {
+      const events = await turn("[[bash ls]]", { mode });
+      expect(events.some((e) => e.type === "permission")).toBe(false);
+      expect(texts(events).at(-1)).toBe("fake-bash allowed");
+    }
+    expect(options(await turn("hi", { mode: "bypass" }))).toMatchObject({ permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true });
+  });
+
+  test("[[ranas]]: the session reports another mode than asked", async () => {
+    const events = await turn("[[ranas default]]", { mode: "auto" });
+    expect(events.find((e) => e.type === "session")).toMatchObject({ permissionMode: "default" });
+  });
+
   test("plan: a plan card, no permission question, the turn ends ok", async () => {
     const events = await turn("[[plan]] [[write never.txt]]", { mode: "plan" });
     expect(events.some((e) => e.type === "permission")).toBe(false);

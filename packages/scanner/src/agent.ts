@@ -3,7 +3,7 @@ import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSy
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { query as sdkQuery, type CanUseTool, type HookCallback, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentEvent, AgentMode, AgentStatus, AgentTodo, Snapshot } from "@rae/schema";
+import { AGENT_MODES, type AgentEvent, type AgentMode, type AgentStatus, type AgentTodo, type Snapshot } from "@rae/schema";
 import { builtinFor, ENTRY_NAME } from "./agentLibrary.ts";
 import { fakeAgentOn, fakeQuery } from "./fakeAgent.ts";
 import { pickSnapshot, type RefreshResult } from "./refresh.ts";
@@ -84,7 +84,7 @@ export interface AgentRequest {
   snapshot?: string;
   /** The conversation's baseline (a `baseline` event's id): refreshes carry Claude's changes since then. */
   baseline?: string;
-  /** Ask (read only), Plan (plan mode) or Edit (default: edits in the project go ahead). */
+  /** How Claude may act (AgentMode; default: accept edits). */
   mode?: AgentMode;
   /** A subagent to run the turn as (a built-in, or a `.claude/agents` file's name). */
   agent?: string;
@@ -97,12 +97,29 @@ const ALWAYS_DISALLOWED = ["AskUserQuestion"];
 /** Ask mode: nothing that writes or runs (MCP tools that write still ask through the permission prompt). */
 const ASK_DISALLOWED = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"];
 
+/** Claude Code's permission mode for each of the panel's modes. */
+export const PERMISSION_MODE: Record<AgentMode, NonNullable<Options["permissionMode"]>> = { ask: "default", plan: "plan", default: "default", edit: "acceptEdits", auto: "auto", bypass: "bypassPermissions" };
+
+/** Told to Claude with the mode, so it works within it (not only stopped by it). */
+export const MODE_RULES: Record<AgentMode, string> = {
+  ask: "Mode: Read only. The user wants answers, not changes: don't edit files or run commands (those tools are off); explain, and say what you would change.",
+  plan: "Mode: Plan. Research and write a plan; don't change anything until the user approves it.",
+  default: "Mode: Ask before edits. Every file edit and command is shown to the user for approval first: make each one small and self-explanatory, and if the user denies one, don't retry it another way: ask what they want instead.",
+  edit: "Mode: Accept edits. File edits inside the project go ahead without asking; commands and anything outside the project still ask the user.",
+  auto: "Mode: Auto. A safety classifier approves or denies each action and asks the user when unsure: stay within the task, and if an action is denied, don't work around it.",
+  bypass: "Mode: Bypass permissions. Nothing asks the user: be conservative, stay inside the project, and never run destructive commands (deleting data, force-pushing, changing anything outside the project) without the user saying so in this conversation.",
+};
+
+/** The text appended to Claude Code's system prompt for a mode. */
+export const appendPrompt = (mode: AgentMode | undefined) => `${APPEND_PROMPT}\n\n${MODE_RULES[mode ?? "edit"]}`;
+
 /** The SDK options a request's mode, agent and skills set (merged into the turn's options). */
 export function modeOptions(req: Pick<AgentRequest, "mode" | "agent" | "skillsOff">, dir: string, home?: string): Partial<Options> {
   const mode = req.mode ?? "edit";
   const builtin = req.agent ? builtinFor(dir, req.agent, home) : undefined;
   return {
-    permissionMode: mode === "ask" ? "default" : mode === "plan" ? "plan" : "acceptEdits",
+    permissionMode: PERMISSION_MODE[mode],
+    ...(mode === "bypass" ? { allowDangerouslySkipPermissions: true } : {}),
     disallowedTools: [...ALWAYS_DISALLOWED, ...(mode === "ask" ? ASK_DISALLOWED : [])],
     ...(req.agent ? { agent: req.agent } : {}),
     ...(builtin ? { agents: { [builtin.name]: { description: builtin.description, prompt: builtin.prompt, ...(builtin.tools ? { tools: builtin.tools } : {}), ...(builtin.model ? { model: builtin.model } : {}) } } } : {}),
@@ -534,7 +551,7 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
     canUseTool,
     hooks: { PostToolUse: [{ matcher: [...EDIT_TOOLS].join("|"), hooks: [onEdited] }] },
     includePartialMessages: true,
-    systemPrompt: { type: "preset", preset: "claude_code", append: APPEND_PROMPT },
+    systemPrompt: { type: "preset", preset: "claude_code", append: appendPrompt(req.mode) },
     // mode, agent, skills (Claude's questions are always disallowed: it asks in its reply instead)
     ...modeOptions(req, dir),
     ...(req.resume ? { resume: req.resume } : {}),
@@ -606,7 +623,7 @@ export function parseAgentRequest(body: unknown): AgentRequest | { error: string
   if (b.model !== undefined && (typeof b.model !== "string" || !/^\w[\w.[\]-]{0,99}$/.test(b.model))) return { error: "model must be a model name" };
   if (b.snapshot !== undefined && (typeof b.snapshot !== "string" || !/^[\w.-]+\.json$/.test(b.snapshot) || b.snapshot === "index.json")) return { error: "snapshot must be a snapshot file name" };
   if (b.baseline !== undefined && (typeof b.baseline !== "string" || !/^[0-9a-f-]{36}$/.test(b.baseline))) return { error: "baseline must be a baseline id" };
-  if (b.mode !== undefined && b.mode !== "ask" && b.mode !== "plan" && b.mode !== "edit") return { error: "mode must be ask, plan or edit" };
+  if (b.mode !== undefined && !AGENT_MODES.includes(b.mode as AgentMode)) return { error: `mode must be one of ${AGENT_MODES.join(", ")}` };
   if (b.agent !== undefined && (typeof b.agent !== "string" || !ENTRY_NAME.test(b.agent))) return { error: "agent must be an agent name" };
   if (b.skillsOff !== undefined && (!Array.isArray(b.skillsOff) || b.skillsOff.length > 100 || !b.skillsOff.every((n) => typeof n === "string" && ENTRY_NAME.test(n)))) return { error: "skillsOff must be up to 100 skill names" };
   return {

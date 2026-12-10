@@ -533,7 +533,13 @@ export type AgentEvent =
   | { type: "done" };
 
 /** How a turn may act: Ask (read only), Plan (plan mode), Edit (edits in the project go ahead). */
-export type AgentMode = "ask" | "plan" | "edit";
+/**
+ * How Claude may act (Claude Code's permission modes, plus a read-only one): `ask` read only, `plan`
+ * plan mode, `default` ask before edits, `edit` accept edits, `auto` the classifier decides, `bypass`
+ * no permission checks.
+ */
+export type AgentMode = "ask" | "plan" | "default" | "edit" | "auto" | "bypass";
+export const AGENT_MODES: readonly AgentMode[] = ["ask", "plan", "default", "edit", "auto", "bypass"];
 
 /** A subagent Claude Code can run: a built-in of the app, or a `.claude/agents/<name>.md` file (project or user). */
 export interface AgentDef {
