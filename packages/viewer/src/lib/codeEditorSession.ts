@@ -1,3 +1,4 @@
+import { currentKeymap } from "./keymap.ts";
 import { completionStatus } from "@codemirror/autocomplete";
 import { openSearchPanel } from "@codemirror/search";
 import { type EditorState, type Text, Transaction } from "@codemirror/state";
@@ -180,6 +181,8 @@ const KEYS: KeyBinding[] = [
   { key: "Mod-Alt-l", run: () => (void reformatCurrent(), true) },
   { key: "Shift-Alt-f", run: () => (void reformatCurrent(), true) },
   { key: "Ctrl-g", run: () => (openPalette("line"), true) },
+  // (JetBrains on macOS: ⌘L; its ⌃G adds the next occurrence, lib/ideKeys.ts)
+  { mac: "Mod-l", run: () => currentKeymap() === "jetbrains" && (openPalette("line"), true) },
   // the app's Back / Forward (not indent: Tab and ⇧Tab do that)
   { key: "Mod-[", run: () => (codeBack(), true) },
   { key: "Mod-]", run: () => (codeForward(), true) },

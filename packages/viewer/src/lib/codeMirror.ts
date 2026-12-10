@@ -37,6 +37,9 @@ import { pairedTags } from "./jsxTags.ts";
 import { typeView } from "./typeView.ts";
 import { isJsonFile, isScriptFile, isStyleFile } from "./codeFiles.ts";
 import { type CssVariable, styleCompletion } from "./cssValues.ts";
+import { intellijKeys } from "./ideKeys.ts";
+import { type ContextAction, contextActionsMenu, localActions, optimizeImports, styleIntentions } from "./contextActions.ts";
+import { currentKeymap } from "./keymap.ts";
 
 /*
  * The Code view's editor (CodeMirror 6): TypeScript / JSX colours in the app's syntax tokens, folding,
@@ -490,16 +493,67 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     view.focus();
     startCompletion(view);
   };
-  /** ⌥↵ / ⌘.: the fix of the problem at the caret (a name to import). */
-  const quickFix = (view: EditorView) => {
+  /** A JSX element's missing required props (TypeScript's 2741 / 2739): ` a={} b=""` before its `>` / `/>`. */
+  const addMissingProps = async (view: EditorView, at: number, names: string[]) => {
+    type TagNode = { from: number; to: number; name: string; parent: TagNode | null };
+    let tag = syntaxTree(view.state).resolveInner(at, 1) as unknown as TagNode | null;
+    while (tag && tag.name !== "JSXOpenTag" && tag.name !== "JSXSelfClosingTag") tag = tag.parent;
+    if (!tag) return;
+    const text = view.state.sliceDoc(tag.from, tag.to);
+    const end = tag.to - (text.endsWith("/>") ? 2 : 1);
+    const insertAt = tag.from + view.state.sliceDoc(tag.from, end).trimEnd().length;
+    view.dispatch({ changes: { from: insertAt, insert: " " }, selection: { anchor: insertAt + 1 }, userEvent: "input.complete" });
+    const doc = view.state.doc;
+    const { line, col } = lineCol(doc, insertAt + 1);
+    const r = await hooks.completions(file, line, col, "", true, new AbortController().signal).catch(() => undefined);
+    if (view.state.doc !== doc) return;
+    const byName = new Map((r?.items ?? []).map((i) => [i.label.replace(/\?$/, ""), i]));
+    const tail = (i: CodeCompletion | undefined) => (!i ? "={${}}" : i.attr === "bare" ? "" : i.attr === "string" || (!i.attr && attributeValue(i.type) === '=""') ? '="${}"' : "={${}}");
+    // (`<A/>`: a space before the `/>` too; `<A />` has one)
+    const gap = view.state.sliceDoc(insertAt + 1, insertAt + 2) === "/" ? " " : "";
+    snippet(names.map((n) => `${n}${tail(byName.get(n))}`).join(" ") + gap)(view, null, insertAt + 1, insertAt + 1);
+  };
+  /** Where `async ` goes for the function around `pos` (before `function`, a method's name, an arrow's parameters). */
+  const asyncTarget = (state: EditorState, pos: number): number | undefined => {
+    type N = { from: number; name: string; parent: N | null; firstChild: N | null };
+    for (let n = syntaxTree(state).resolveInner(pos, 1) as unknown as N | null; n; n = n.parent) {
+      if (n.name === "ArrowFunction" || n.name === "FunctionExpression" || n.name === "MethodDeclaration") return n.from;
+      if (n.name === "FunctionDeclaration") {
+        const text = state.sliceDoc(n.from, n.from + 20);
+        return n.from + (/^export\s+(?:default\s+)?/.exec(text)?.[0].length ?? 0);
+      }
+    }
+    return undefined;
+  };
+  /** ⌥↵ / ⌘.: the fixes for the problems at the caret, then the intentions for the code there. */
+  const scriptActions = (view: EditorView): ContextAction[] => {
     const head = view.state.selection.main.head;
-    let hit: { from: number; to: number } | undefined;
+    const out: ContextAction[] = [];
     forEachDiagnostic(view.state, (d, from, to) => {
-      if (!hit && from <= head && head <= to && d.actions?.length && /^ts\((\d+)\)$/.test(d.source ?? "") && MISSING_NAME.has(Number(/\d+/.exec(d.source!)![0]))) hit = { from, to };
+      if (from > head || head > to || !/^ts\(\d+\)$/.test(d.source ?? "")) return;
+      const code = Number(/\d+/.exec(d.source!)![0]);
+      // “Did you mean 'X'?” (2551 a member, 2552 a name): the name as TypeScript spells it
+      // (a capitalised name is more likely one to import: `<Header` isn't a misspelt `Headers`)
+      const fixed = (code === 2551 || code === 2552) && !readOnly ? /Did you mean '([\w$]+)'\?/.exec(d.message)?.[1] : undefined;
+      const name = view.state.sliceDoc(from, to);
+      const spelling: ContextAction | undefined = fixed && /^[\w$]+$/.test(name) ? { label: `Change spelling to '${fixed}'`, kind: "fix", run: (v) => v.dispatch({ changes: { from, to, insert: fixed }, userEvent: "input.fix" }) } : undefined;
+      if (spelling && !/^[A-Z]/.test(name)) out.push(spelling);
+      if (MISSING_NAME.has(code) && !readOnly) {
+        out.push({ label: `Import '${name}'…`, kind: "fix", run: (v) => openImportFix(v, from, to) });
+        if (spelling && /^[A-Z]/.test(name)) out.push(spelling);
+      } else if (spelling && /^[A-Z]/.test(name)) out.push(spelling);
+      else if ((code === 1308 || code === 2311) && !readOnly) {
+        // `await` outside an async function: the function made async
+        const fn = asyncTarget(view.state, from);
+        if (fn !== undefined) out.push({ label: "Make the function async", kind: "fix", run: (v) => v.dispatch({ changes: { from: fn, insert: "async " }, userEvent: "input.fix" }) });
+      } else if ((code === 2741 || code === 2739 || code === 2740) && !readOnly) {
+        const names = code === 2741 ? [/Property '([^']+)' is missing/.exec(d.message)?.[1]] : (/properties from type '[^']*': (.*?)(?:, and \d+ more)?\.?$/.exec(d.message)?.[1]?.split(/,\s*/) ?? []);
+        const list = names.filter((n): n is string => !!n && /^[\w$-]+$/.test(n));
+        if (list.length) out.push({ label: list.length === 1 ? `Add missing prop '${list[0]}'` : `Add missing props (${list.join(", ")})`, kind: "fix", run: (v) => void addMissingProps(v, from, list) });
+      }
     });
-    if (!hit) return false;
-    openImportFix(view, hit.from, hit.to);
-    return true;
+    if (!readOnly) out.push(...localActions(view.state, head));
+    return out;
   };
   /** After `<Comp` was picked (nothing else in the tag yet): ` required="" other={}` with tab stops. */
   const fillRequiredProps = async (view: EditorView, at: number) => {
@@ -675,8 +729,10 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     script ? autocompletion({ override: [complete], positionInfo: infoBesideOrBelow, activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts, optionClass: completionClass }) : [],
     style ? autocompletion({ override: [styleCompletion(/\.less$/i.test(file) ? lessCompletionSource : /\.s[ac]ss$/i.test(file) ? sassCompletionSource : cssCompletionSource, file, hooks.cssVariables)], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts }) : [],
     script || style ? Prec.highest([ctrlSpace, keymap.of(completionKeys)]) : [],
-    script && !readOnly ? Prec.high(keymap.of([{ key: "Alt-Enter", run: quickFix }, { key: "Mod-.", run: quickFix }])) : [],
+    script ? contextActionsMenu(scriptActions) : style ? contextActionsMenu((view) => (readOnly ? [] : styleIntentions(view.state, view.state.selection.main.head).map((i): ContextAction => ({ label: i.label, kind: "intention", run: (v) => v.dispatch({ changes: i.changes, userEvent: "input.intention" }) })))) : [],
     script && hooks.signature && !readOnly ? signatureHints(file, hooks.signature) : [],
+    // IntelliJ's editing keys under the JetBrains keymap (after the hints: ⌥↑ cycles overloads while they show)
+    Prec.high(intellijKeys(() => currentKeymap() === "jetbrains", script && !readOnly ? { optimizeImports } : {})),
     script && /\.[jt]sx$/i.test(file) && !readOnly ? pairedTags() : [],
     isJsonFile(file) && !readOnly ? linter(jsonParseLinter(), { delay: 250 }) : [],
     script ? linter(
