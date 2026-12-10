@@ -1,4 +1,4 @@
-import type { GitOverview, GitRequestList, GitTools, ProjectChange, RequestSource, ScanEvent, Snapshot, SnapshotIndexEntry } from "@rae/schema";
+import type { GitOverview, GitRequestList, GitStatus, GitTools, ProjectChange, RequestSource, ScanEvent, Snapshot, SnapshotIndexEntry } from "@rae/schema";
 import { applyDiff } from "./diff.ts";
 
 export interface SnapshotList {
@@ -194,6 +194,22 @@ export async function revertProject(path: string): Promise<{ reverted: number; b
   return { reverted: data.reverted, backup: data.backup ?? null };
 }
 
+/** The Changes view's files: the project folder's working tree against HEAD or the base branch (read only). */
+export async function fetchGitStatus(path: string, against: GitStatus["against"]): Promise<GitStatus> {
+  const res = await fetch(`/api/git/status?path=${encodeURIComponent(path)}&against=${against}`);
+  const data = (await res.json().catch(() => ({}))) as GitStatus & { error?: string };
+  if (!res.ok) throw new Error(data.error ?? `Couldn't list the changes (${res.status})`);
+  return data;
+}
+
+/** Reverts one file of a project folder to its last commit (a renamed one: its old path too); `backup` holds what was reverted. */
+export async function revertFile(path: string, file: string, from?: string): Promise<{ reverted: number; backup: string | null }> {
+  const res = await fetch("/api/git/revert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, file, ...(from ? { from } : {}) }) });
+  const data = (await res.json().catch(() => ({}))) as { reverted?: number; backup?: string | null; error?: string };
+  if (!res.ok || data.reverted === undefined) throw new Error(data.error ?? `Couldn't revert (${res.status})`);
+  return { reverted: data.reverted, backup: data.backup ?? null };
+}
+
 /** A place in the code from the Code view's checker (scanner/src/codeNav.ts): 1-based line, 0-based UTF-16 columns. */
 export interface CodeLocation {
   file: string;
@@ -363,8 +379,10 @@ export interface FormatterInfo {
   config?: string;
   /** Configured but not installed. */
   missing?: boolean;
-  /** The launcher that would run: allowed by the user once per project (it's the project's code). */
+  /** The launcher that runs (the project's own install). */
   bin?: string;
+  /** ESLint's config and launcher: its fixes run before formatting (Biome lints in its own `check`). */
+  eslint?: { config: string; bin: string };
   indent: { tabs: boolean; width: number };
 }
 
@@ -376,10 +394,10 @@ export async function fetchFormatter(dir: string, file: string): Promise<Formatt
   return body as FormatterInfo;
 }
 
-/** A text formatted with the project's formatter (the file's path picks its config and parser). */
-export async function formatCode(dir: string, file: string, text: string, allow: string): Promise<{ text?: string; formatter?: string; error?: string; notAllowed?: boolean }> {
-  const res = await fetch("/api/code/format", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text, allow }) });
-  return (await res.json()) as { text?: string; formatter?: string; error?: string; notAllowed?: boolean };
+/** A text with the project's linter's safe fixes, formatted with its formatter (the file's path picks its configs and parser). */
+export async function formatCode(dir: string, file: string, text: string): Promise<{ text?: string; formatter?: string; error?: string; lintError?: string }> {
+  const res = await fetch("/api/code/format", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text }) });
+  return (await res.json()) as { text?: string; formatter?: string; error?: string; lintError?: string };
 }
 
 /** Deletes a project file (moved to the Trash on macOS). */

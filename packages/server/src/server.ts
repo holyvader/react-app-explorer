@@ -11,20 +11,21 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { arch, homedir, release, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { gitFetch, gitOverview, gitPath, gitPull, gitRequests, gitReviewThreads, gitSource, gitTools, isRequestUrl, parseDiffRequest, refreshTools } from "@rae/scanner/git";
+import { gitFetch, gitOverview, gitPath, gitPull, gitRequests, gitReviewThreads, gitSource, gitStatus, gitTools, isRequestUrl, parseDiffRequest, refreshTools } from "@rae/scanner/git";
 import { closeCodeNav, codeRequest } from "@rae/scanner/code-nav";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopAllRuns, stopRun, type RunEvent } from "@rae/scanner/scripts";
 import { runScanJob, type ScanEvent } from "@rae/scanner/job";
 import { upgradeIndex } from "@rae/scanner/snapshot-index";
 import { followProject } from "@rae/scanner/watch";
-import { isBranchName } from "@rae/scanner/git";
+import { isBranchName, removeTrees } from "@rae/scanner/git";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent, type AgentEvent } from "@rae/scanner/agent";
 import { refreshSnapshot } from "@rae/scanner/refresh";
 import { startPreview } from "@rae/scanner/preview";
 import { freePort, portListeners } from "@rae/scanner/ports";
 import { SCAN_VERSION } from "@rae/scanner/version";
 import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot, refreshWithDiff } from "@rae/scanner/session-diff";
-import { projectChanges, revertProject } from "@rae/scanner/revert";
+import { projectChanges, revertFile, revertProject } from "@rae/scanner/revert";
+import { prepareBranchRun, removeBranchRun } from "@rae/scanner/branch-run";
 import { parseHistory, readHistory, writeHistory } from "@rae/scanner/agent-history";
 import { libraryRequest } from "@rae/scanner/agent-library";
 
@@ -67,6 +68,10 @@ mkdirSync(snapshotsDir, { recursive: true });
 const storageFile = join(dirname(snapshotsDir), "viewer-storage.json");
 /** The Claude panel's conversations, per project, next to the snapshots folder. */
 const agentHistoryDir = join(dirname(snapshotsDir), "agent-history");
+// "Run this branch": throwaway clones of compared commits, in the app's data (scanner/src/branchRun.ts)
+const branchRunsDir = join(dirname(snapshotsDir), "branch-runs");
+// commits a comparison reads, exported (scanner/src/git.ts exportCommit): in the app's data too
+const treesDir = join(dirname(snapshotsDir), "trees");
 const STORAGE_MAX = 32 * 1024 * 1024;
 
 {
@@ -303,13 +308,47 @@ async function api(req: Request, url: URL): Promise<Response> {
   if (path === "/api/git/revert") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
-    const body = (await req.json().catch(() => ({}))) as { path?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown; file?: unknown; from?: unknown };
     if (typeof body.path !== "string" || !body.path) return json({ error: "path is required" }, 400);
+    if (body.file !== undefined && (typeof body.file !== "string" || !body.file)) return json({ error: "file must be a path" }, 400);
+    if (body.from !== undefined && typeof body.from !== "string") return json({ error: "from must be a path" }, 400);
     if (agentRunning()) return json({ error: "Claude is working on the project: stop it first" }, 409);
     if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
     try {
-      const r = await revertProject(resolve(body.path));
-      log(`git revert: ${body.path}: ${r.reverted} change(s), backup ${r.backup ?? "none"}`);
+      // one file (the Changes view), else the whole project folder
+      const r = typeof body.file === "string" ? await revertFile(resolve(body.path), body.file, (body.from as string | undefined) || undefined) : await revertProject(resolve(body.path));
+      log(`git revert: ${body.path}${typeof body.file === "string" ? ` ${body.file}` : ""}: ${r.reverted} change(s), backup ${r.backup ?? "none"}`);
+      return json(r);
+    } catch (e) {
+      return json({ error: (e as Error).message }, 400);
+    }
+  }
+
+  // Run this branch: the compared commit in a clone of the app's own (POST {path, sha} → BranchRun),
+  // and that clone stopped and removed (POST {dir})
+  // a closed comparison's exported commits deleted (POST {shas})
+  if (path === "/api/git/trees/remove") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const body = (await req.json().catch(() => ({}))) as { shas?: unknown };
+    if (!Array.isArray(body.shas) || !body.shas.every((x) => typeof x === "string")) return json({ error: "shas is required" }, 400);
+    const removed = removeTrees(body.shas as string[], treesDir);
+    if (removed.length) log(`trees removed: ${removed.map((x) => x.slice(0, 8)).join(", ")}`);
+    return json({ removed });
+  }
+  if (path === "/api/git/run-branch" || path === "/api/git/run-branch/remove") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown; sha?: unknown; dir?: unknown };
+    try {
+      if (path.endsWith("/remove")) {
+        if (typeof body.dir !== "string" || !body.dir) return json({ error: "dir is required" }, 400);
+        const r = await removeBranchRun(body.dir, branchRunsDir);
+        return json(r, "error" in r ? 400 : 200);
+      }
+      if (typeof body.path !== "string" || !body.path || typeof body.sha !== "string") return json({ error: "path and sha are required" }, 400);
+      const r = await prepareBranchRun(resolve(body.path), body.sha, branchRunsDir);
+      log(`run branch: ${body.sha.slice(0, 12)} of ${body.path} in ${r.dir}`);
       return json(r);
     } catch (e) {
       return json({ error: (e as Error).message }, 400);
@@ -325,6 +364,12 @@ async function api(req: Request, url: URL): Promise<Response> {
     if (typeof body.path !== "string" || !body.path) return json({ error: "path is required" }, 400);
     log(`git ${path.endsWith("fetch") ? "fetch" : "pull"}: ${body.path}`);
     return json(path.endsWith("fetch") ? await gitFetch(resolve(body.path)) : await gitPull(resolve(body.path)));
+  }
+  // the Changes view: the working tree against HEAD or the base branch (read only)
+  if (path === "/api/git/status") {
+    const q = url.searchParams.get("path");
+    if (!q) return json({ error: "path is required" }, 400);
+    return json(await gitStatus(resolve(q), url.searchParams.get("against") === "base" ? "base" : "head"));
   }
   if (path === "/api/git" || path === "/api/git/requests" || path === "/api/git/tools" || path === "/api/git/source" || path === "/api/git/review") {
     const q = url.searchParams.get("path");
@@ -662,6 +707,7 @@ async function api(req: Request, url: URL): Promise<Response> {
           target,
           {
             outDir: snapshotsDir,
+            treesDir,
             types: body.types !== false,
             mergeSingleExport: body.merge !== false,
             diff,

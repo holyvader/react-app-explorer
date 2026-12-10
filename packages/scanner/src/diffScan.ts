@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { Snapshot, SnapshotDiff } from "@rae/schema";
 import { diffSnapshots } from "./diff.ts";
-import { changedFiles, commitInfo, exportCommit, fetchRequest, GitError, mergeBase, repoOf, resolveRef } from "./git.ts";
+import { changedFiles, commitInfo, exportCommit, fetchRequest, GitError, mergeBase, readOnlyGit, repoOf, resolveRef } from "./git.ts";
 import { addTypes, type ScanOptions, scanStructure } from "./scan.ts";
 
 export interface DiffScanOptions extends ScanOptions {
@@ -28,10 +28,15 @@ export interface DiffScanOptions extends ScanOptions {
  * Scans a folder at two commits and returns the head's snapshot with `diff`. Each commit is exported
  * to a folder of its own (`exportCommit`), so the checkout isn't touched. Both sides are compared
  * without types (types would differ only because one side has them); the head then gets its type
- * pass as asked, with the same diff. Paths are the project's (`rootDir` is the folder asked for);
- * when the head is the checked-out commit, files open from the checkout.
+ * pass as asked, with the same diff. `rootDir` is the folder asked for; files are read from the
+ * exported copies, never the checkout (unless `worktree` asks for it).
  */
-export async function scanDiff(input: string, opts: DiffScanOptions = {}): Promise<Snapshot> {
+export function scanDiff(input: string, opts: DiffScanOptions = {}): Promise<Snapshot> {
+  // nothing in here may change the repository: the guard refuses any git command that could
+  return readOnlyGit("a comparison", () => diffSnapshot(input, opts));
+}
+
+async function diffSnapshot(input: string, opts: DiffScanOptions): Promise<Snapshot> {
   const dir = realpathSync(input);
   const repo = await repoOf(dir);
   if (!repo) throw new GitError(`Not in a git repository: ${dir}`);
@@ -71,7 +76,7 @@ export async function scanDiff(input: string, opts: DiffScanOptions = {}): Promi
   const inside = (p: string) => !prefix || p.startsWith(prefix);
   const files = changes
     .filter((f) => inside(f.path) || (f.from && inside(f.from)))
-    .map((f) => ({ ...f, path: f.path.slice(prefix.length), from: f.from?.slice(prefix.length) }));
+    .map(({ untracked: _u, ...f }) => ({ ...f, path: f.path.slice(prefix.length), from: f.from?.slice(prefix.length) }));
 
   const sides = {
     base: { ref: baseRef, sha: baseTip, subject: baseInfo.subject },
@@ -87,12 +92,9 @@ export async function scanDiff(input: string, opts: DiffScanOptions = {}): Promi
   };
   const diff = diffSnapshots(base.snapshot, head.snapshot, files, sides);
 
-  // the project's paths: the checkout when it is the head, else the exported copy (what the head has)
-  const headRoot = at(headTree);
-  const finish = (s: Snapshot, d: SnapshotDiff): Snapshot => {
-    if (headSha === repo.head && !opts.worktree) for (const n of Object.values(s.nodes)) if (n.absPath?.startsWith(headRoot)) n.absPath = dir + n.absPath.slice(headRoot.length);
-    return { ...s, rootDir: dir, diff: d };
-  };
+  // paths stay the exported copy's (what the head has), even when the head is the checked-out
+  // commit: a comparison never reads (or opens) the checkout's files, uncommitted edits and all
+  const finish = (s: Snapshot, d: SnapshotDiff): Snapshot => ({ ...s, rootDir: dir, diff: d });
   const structure = finish(head.snapshot, diff);
   onStructure?.(structure);
   if (opts.types === false) return structure;

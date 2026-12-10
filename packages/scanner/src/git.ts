@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, relative } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { GitBranch, GitRepo, GitRequest } from "@rae/schema";
 
 export type RepoInfo = Omit<GitRepo, "dirty">;
@@ -66,10 +67,61 @@ function hasDeveloperTools(): boolean {
 /** Forgets the git found (tests, or after the user installed one). */
 export const resetGitPath = () => void (found = undefined);
 
+/*
+ * The read-only guard: while a comparison or a branch view is read (`readOnlyGit`), every git
+ * command is checked against what can't change the user's repository, and anything else is
+ * refused before it runs. Allowed: commands that only read; `read-tree` / `checkout-index` into a
+ * temporary index file of our own (`exportCommit`); `fetch` into our own `refs/rae/fetch/*` ref, and
+ * deleting that ref again. Optional locks (git status refreshing the index) are off too.
+ */
+const readOnly = new AsyncLocalStorage<string>();
+const READS = new Set(["rev-parse", "merge-base", "diff", "show", "ls-tree", "cat-file", "ls-files", "ls-remote", "log", "for-each-ref", "rev-list", "show-ref", "status", "describe", "--version"]);
+const OUR_REF = /^refs\/rae\/fetch\/[\w.-]+$/;
+
+/** Folders of the app's own (throwaway clones): git run inside them can't reach the user's repository. */
+const ownDirs = new Set<string>();
+export const ownGitDir = (dir: string) => void ownDirs.add(dir);
+
+/** Runs `fn` with every git command it makes held to the read-only guard; `what` names it in refusals. */
+export function readOnlyGit<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  return readOnly.run(what, fn);
+}
+
+const inside = (p: string, dir: string) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+
+/** Why a git command isn't allowed under the read-only guard (undefined: it is). */
+export function readOnlyRefusal(cwd: string, args: readonly string[], env?: Record<string, string>): string | undefined {
+  const [cmd = "", ...rest] = args;
+  const plain = rest.filter((a) => !a.startsWith("-"));
+  if (READS.has(cmd)) return undefined;
+  if ([...ownDirs].some((d) => inside(cwd, d))) return undefined;
+  if (cmd === "config") return rest.some((a) => a === "--get" || a === "--get-regexp" || a === "--list" || a === "-l") ? undefined : "config can set values";
+  if (cmd === "symbolic-ref") return plain.length <= 1 && !rest.includes("-d") && !rest.includes("--delete") ? undefined : "symbolic-ref can move a ref";
+  if (cmd === "read-tree" || cmd === "checkout-index") {
+    // only into a temporary index of our own, never the repository's
+    const index = env?.GIT_INDEX_FILE;
+    if (!index || !isAbsolute(index) || /[\\/]\.git([\\/]|$)/.test(index) || inside(index, cwd)) return `${cmd} without an index of its own`;
+    if (cmd === "checkout-index" && !rest.some((a) => a.startsWith("--prefix=") && isAbsolute(a.slice(9)) && !inside(a.slice(9), cwd))) return "checkout-index into the checkout";
+    return undefined;
+  }
+  if (cmd === "fetch") {
+    const specs = plain.slice(1);
+    return specs.length > 0 && specs.every((r) => OUR_REF.test(r.split(":")[1] ?? "")) ? undefined : "fetch into a ref of the repository's";
+  }
+  if (cmd === "update-ref") return rest[0] === "-d" && OUR_REF.test(rest[1] ?? "") && rest.length === 2 ? undefined : "update-ref can move a ref";
+  return `${cmd || "git"} can change the repository`;
+}
+
 /** Runs git in `cwd`; resolves to stdout, rejects with git's message. Arguments are passed as a list, never through a shell. Works under Node and Bun. */
 export function git(cwd: string, args: string[], env?: Record<string, string>, timeoutMs = 120_000): Promise<string> {
   const bin = gitPath();
   if (!bin) return Promise.reject(new GitError(GIT_MISSING));
+  const guarded = readOnly.getStore();
+  if (guarded) {
+    const refused = readOnlyRefusal(cwd, args, env);
+    if (refused) return Promise.reject(new GitError(`Refused while reading ${guarded}: git ${args[0]} (${refused}). Your repository was left as it was.`));
+    env = { ...env, GIT_OPTIONAL_LOCKS: "0" };
+  }
   return new Promise((ok, fail) => {
     execFile(
       bin,
@@ -159,17 +211,38 @@ export async function listRequests(root: string, remote = "origin"): Promise<Req
   return list.sort((a, b) => b.number - a.number);
 }
 
-/** Fetches a pull / merge request's head commit (into FETCH_HEAD only: no branch or ref is created). Returns its sha. */
-export async function fetchRequest(root: string, request: Pick<RequestRef, "ref">, remote = "origin"): Promise<string> {
-  if (!/^refs\/(pull|merge-requests)\/\d+\/head$/.test(request.ref)) throw new GitError(`Not a request ref: ${request.ref}`);
-  await git(root, ["fetch", "--quiet", "--no-tags", remote, request.ref]);
-  return (await git(root, ["rev-parse", "FETCH_HEAD^{commit}"])).trim();
+let fetchCount = 0;
+let fetchHeadFlag: Promise<string[]> | undefined;
+/**
+ * `--no-write-fetch-head` where git has it (2.29+): our fetches leave the user's FETCH_HEAD as it
+ * was (a `git pull` or `git merge FETCH_HEAD` of theirs reads it).
+ */
+function keepFetchHead(root: string): Promise<string[]> {
+  fetchHeadFlag ??= git(root, ["--version"]).then(
+    (v) => {
+      const [major = 0, minor = 0] = (v.match(/(\d+)\.(\d+)/) ?? []).slice(1).map(Number);
+      return major > 2 || (major === 2 && minor >= 29) ? ["--no-write-fetch-head"] : [];
+    },
+    () => [],
+  );
+  return fetchHeadFlag;
 }
 
 /**
- * Fetches a branch's newest commit from `remote` (into FETCH_HEAD only: no local branch or ref is
- * created or moved) and returns its sha.
+ * Fetches a pull / merge request's head commit and returns its sha. Into a ref of its own, removed
+ * after; the user's branches, refs and FETCH_HEAD are left as they were.
  */
+export async function fetchRequest(root: string, request: Pick<RequestRef, "ref">, remote = "origin"): Promise<string> {
+  if (!/^refs\/(pull|merge-requests)\/\d+\/head$/.test(request.ref)) throw new GitError(`Not a request ref: ${request.ref}`);
+  const into = `refs/rae/fetch/${process.pid}-${++fetchCount}`;
+  try {
+    await git(root, ["fetch", "--quiet", "--no-tags", ...(await keepFetchHead(root)), remote, `+${request.ref}:${into}`]);
+    return (await git(root, ["rev-parse", `${into}^{commit}`])).trim();
+  } finally {
+    await git(root, ["update-ref", "-d", into]).catch(() => {});
+  }
+}
+
 /**
  * Whether a branch name is one git allows (`git check-ref-format --branch`'s rules): never an option
  * (`-…`), no whitespace, control characters, `~ ^ : ? * [ \`, `..`, `@{`, `//`, no part starting
@@ -185,16 +258,15 @@ export function isBranchName(name: string): boolean {
   return name.split("/").every((part) => part && !part.startsWith(".") && !part.endsWith(".lock"));
 }
 
-let fetchCount = 0;
 /**
  * Fetches a branch's newest commit from `remote`; its sha. Into a ref of its own (removed after),
- * not FETCH_HEAD: a fetch running at the same time (Fetch, a pull request) rewrites that.
+ * not FETCH_HEAD (left as the user had it, where git allows).
  */
 export async function fetchBranch(root: string, branch: string, remote = "origin"): Promise<string> {
   if (!isBranchName(branch)) throw new GitError(`Not a branch name: ${branch}`);
   const into = `refs/rae/fetch/${process.pid}-${++fetchCount}`;
   try {
-    await git(root, ["fetch", "--quiet", "--no-tags", remote, `+refs/heads/${branch}:${into}`], undefined, 60_000).catch((e: Error) => {
+    await git(root, ["fetch", "--quiet", "--no-tags", ...(await keepFetchHead(root)), remote, `+refs/heads/${branch}:${into}`], undefined, 60_000).catch((e: Error) => {
       throw new GitError(`Couldn't fetch ${branch} from ${remote}: ${e.message.trim().split("\n").pop()}`);
     });
     return (await git(root, ["rev-parse", `${into}^{commit}`])).trim();
@@ -213,6 +285,15 @@ export interface FileChange {
   from?: string;
   additions: number;
   deletions: number;
+  /** Not tracked by git (and not ignored): only when comparing with the working tree. */
+  untracked?: true;
+}
+
+export interface ChangedFilesOptions {
+  /** Count whitespace-only changes too (an editor's Source Control does; a diff scan doesn't). */
+  whitespace?: boolean;
+  /** Only under this folder (relative to the repo root, `/`-separated). */
+  scope?: string;
 }
 
 /**
@@ -221,12 +302,14 @@ export interface FileChange {
  * lines isn't listed (declarations are compared the same way: `codeHash`). Without `head`:
  * between `base` and the working tree (uncommitted changes included), untracked files (not ignored) as added.
  */
-export async function changedFiles(root: string, base: string, head?: string): Promise<FileChange[]> {
+export async function changedFiles(root: string, base: string, head?: string, opts: ChangedFilesOptions = {}): Promise<FileChange[]> {
   const range = head ? [base, head] : [base];
+  const ws = opts.whitespace ? [] : ["-w", "--ignore-blank-lines"];
+  const spec = opts.scope ? ["--", opts.scope] : ["--"];
   const [names, nums, untracked] = await Promise.all([
-    git(root, ["diff", "-z", "-M", "-w", "--ignore-blank-lines", "--name-status", ...range, "--"]),
-    git(root, ["diff", "-z", "-M", "-w", "--ignore-blank-lines", "--numstat", ...range, "--"]),
-    head ? Promise.resolve("") : git(root, ["ls-files", "-z", "--others", "--exclude-standard"]),
+    git(root, ["diff", "-z", "-M", ...ws, "--name-status", ...range, ...spec]),
+    git(root, ["diff", "-z", "-M", ...ws, "--numstat", ...range, ...spec]),
+    head ? Promise.resolve("") : git(root, ["ls-files", "-z", "--others", "--exclude-standard", ...spec]),
   ]);
   const files: FileChange[] = [];
   const parts = names.split("\0");
@@ -266,7 +349,7 @@ export async function changedFiles(root: string, base: string, head?: string): P
     } catch {
       /* unreadable (or binary): no line count */
     }
-    kept.push({ path, status: "added", additions, deletions: 0 });
+    kept.push({ path, status: "added", additions, deletions: 0, untracked: true });
   }
   return kept;
 }
@@ -276,7 +359,7 @@ export async function changedFiles(root: string, base: string, head?: string): P
  * `checkout-index` into a cache folder per commit, reused while it exists. The repo's own
  * node_modules folders are linked in, so packages resolve (and types load) as in the checkout.
  */
-export async function exportCommit(root: string, sha: string, cacheDir = join(tmpdir(), "rae-trees")): Promise<string> {
+export async function exportCommit(root: string, sha: string, cacheDir = defaultTreesDir()): Promise<string> {
   if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new GitError(`Not a commit sha: ${sha}`);
   const dir = join(cacheDir, sha);
   if (existsSync(join(dir, ".rae-tree"))) {
@@ -310,6 +393,25 @@ export const TREES_MAX_AGE_MS = 7 * 24 * 3600_000;
  * Removes exported commits not used for a week, the oldest past the most recent `keep`, and
  * exports left half-done (a temporary folder older than an hour). Never touches anything else.
  */
+/**
+ * Deletes the exported trees of these commits (a comparison closed: Exit compare). Only folders of
+ * the cache holding an export of ours; one in use comes back on the next read.
+ */
+export function removeTrees(shas: readonly string[], cacheDir = defaultTreesDir()): string[] {
+  const gone: string[] = [];
+  for (const sha of new Set(shas)) {
+    if (!/^[0-9a-f]{40,64}$/.test(sha)) continue;
+    const dir = join(cacheDir, sha);
+    if (!existsSync(join(dir, ".rae-tree"))) continue;
+    rmSync(dir, { recursive: true, force: true });
+    gone.push(sha);
+  }
+  return gone;
+}
+
+/** Where commits are exported unless a host says otherwise. */
+export const defaultTreesDir = () => join(tmpdir(), "rae-trees");
+
 export function pruneTrees(cacheDir: string, keep = TREES_KEPT, maxAgeMs = TREES_MAX_AGE_MS, now = Date.now()): string[] {
   let entries: string[];
   try {

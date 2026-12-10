@@ -1,5 +1,9 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
-import { IconBack, IconClose, IconCopy, IconFile, IconFolder, IconForward, IconPin, IconRevealFile, IconSplit } from "@rae/design-system/icons";
+import { IconBack, IconChevronDown, IconChevronUp, IconClose, IconCodeDiff, IconCopy, IconFile, IconFolder, IconForward, IconPin, IconRevealFile, IconSplit } from "@rae/design-system/icons";
+import { goToNextChunk, goToPreviousChunk } from "../../lib/codeMirror.ts";
+import { useGitStatus } from "../../lib/gitStatus.ts";
+import { session } from "../../lib/codeEditorSession.ts";
+import { useDiffChanges } from "../../lib/diffChanges.ts";
 import { type Keymap, keyHint, useKeymap } from "../../lib/keymap.ts";
 import { canRevealFiles, REVEAL_LABEL, revealFile } from "../../lib/revealFile.ts";
 import { copySubmenu, copyText, groups as menuGroups, showInSubmenu } from "../menus/elementMenu.tsx";
@@ -30,12 +34,13 @@ import {
   previewRename,
   reopenClosedTab,
   runSearch,
+  setTabDiff,
   showProblems,
   showTab,
   splitEditor,
   useCodeEditor,
 } from "../../lib/codeEditor.ts";
-import { changeOf, sourceOf } from "../../lib/diff.ts";
+import { changeOf, isComparison, sourceOf } from "../../lib/diff.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
 import { hasCode } from "../../lib/nodeDiff.ts";
 import { opensInCode } from "../../lib/codeFiles.ts";
@@ -44,7 +49,7 @@ import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
 import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
 
 import type { FormatterInfo } from "../../lib/api.ts";
-import { formatterLabel, isAllowed, loadFormatter, useFormatterAsk } from "../../lib/formatter.ts";
+import { formatterLabel, loadFormatter } from "../../lib/formatter.ts";
 import { Editor } from "./CodeEditor.tsx";
 import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 import "../syntax.css";
@@ -195,6 +200,8 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
   const busy = useCodeEditor((s) => s.busy);
   const dirty = useCodeEditor((s) => s.dirty);
   const pinned = useCodeEditor((s) => s.pinned);
+  const diffTabs = useCodeEditor((s) => s.diff);
+  const diffRef = useGitStatus((s) => (s.dir === snapshot.rootDir ? s.status?.compared?.ref : undefined));
   const [tabMenu, setTabMenu] = useState<{ at: { x: number; y: number }; file: string }>();
   const [pathMenu, setPathMenu] = useState<{ x: number; y: number }>();
   // acting on a tab of the other group: it's focused first (every action works on the focused one)
@@ -251,6 +258,7 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
                   <span className="rae-codev__tab-name">{baseName(file)}</span>
                   {labels.get(file) && <span className="rae-codev__tab-dir">{labels.get(file)}</span>}
                   {change && <span className="rae-codev__tab-change">{LETTER[change]}</span>}
+                  {diffTabs[file] && !isComparison(snapshot) && <span className="rae-codev__tab-diff" title={`Shown as a diff against ${diffRef ?? "HEAD"}`}>↔ {diffRef ?? "HEAD"}</span>}
                 </button>
                 <button
                   type="button"
@@ -276,6 +284,7 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
             <ContextMenu at={pathMenu ?? null} onClose={() => setPathMenu(undefined)} title={active} entries={pathMenu ? pathMenuEntries(snapshot, active) : []} />
             {!exact && <ReadOnlyBadge why={readOnlyWhy(snapshot, source.label)} />}
             <ProblemsCount file={active} />
+            <DiffTools snapshot={snapshot} file={active} />
             {dirty[active] && <span className="rae-codev__unsaved">unsaved · {MOD}S</span>}
           </div>
           <div className="rae-codev__scroll">
@@ -386,8 +395,6 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
   }, [snapshot.rootDir, active]);
   const info = fmt?.key === fmtKey ? fmt.info : undefined;
   const fmtName = formatterLabel(info);
-  useFormatterAsk((s) => s.allowed);
-  const allowed = isAllowed(snapshot.rootDir, info);
   return (
     <>
       <StatusSlot side="left">
@@ -418,13 +425,11 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
                   ? "No formatter configured: the editor's indentation"
                   : info.missing
                     ? `${fmtName} is configured (${info.config}) but not installed in this repository`
-                    : allowed
-                      ? `Formatted with ${fmtName} (${info.config}): ⌥${MOD}L reformats, and saving does (Settings → Editor)`
-                      : `${fmtName} (${info.config}) runs the project's own code: ⌥${MOD}L asks to allow it; until then saving doesn't format`
+                    : `Formatted with ${fmtName} (${info.config})${info.eslint || info.name === "biome" ? `, its linter's safe fixes first${info.eslint ? ` (ESLint, ${info.eslint.config})` : ""}` : ""}: ⌥${MOD}L reformats, and saving does (Settings → Editor)`
               }
             >
               {info.indent.tabs ? "Tab" : `${info.indent.width} spaces`}
-              {fmtName ? ` · ${fmtName}${info.missing ? " (not installed)" : allowed ? "" : " (not allowed)"}` : ""}
+              {fmtName ? ` · ${fmtName}${info.missing ? " (not installed)" : ""}` : ""}
             </span>
           )}
           <span className="rae-status__text">{LANGUAGES[ext] ?? (ext.toUpperCase() || "Text")}</span>
@@ -445,6 +450,38 @@ function ProblemsCount({ file }: { file: string }) {
       {errors && warnings ? " · " : ""}
       {warnings ? `${warnings} ${warnings === 1 ? "warning" : "warnings"}` : ""}
     </button>
+  );
+}
+
+/**
+ * A changed file's diff against HEAD (or the base branch: the Changes view's choice): the toggle,
+ * and while it's on, which change the caret is in with the previous / next arrows (F7 / ⇧F7).
+ */
+function DiffTools({ snapshot, file }: { snapshot: Snapshot; file: string }) {
+  const listed = useGitStatus((s) => (s.dir === snapshot.rootDir ? s.status?.files.some((f) => f.path === file) : false));
+  const ref = useGitStatus((s) => (s.dir === snapshot.rootDir ? s.status?.compared?.ref : undefined));
+  const on = useCodeEditor((s) => !!s.diff[file]);
+  const changes = useDiffChanges((s) => (s.file === file ? s : undefined));
+  if (isComparison(snapshot) || (!listed && !on)) return null;
+  const step = (next: boolean) => {
+    const view = session.current?.view;
+    if (!view) return;
+    (next ? goToNextChunk : goToPreviousChunk)(view);
+    view.focus();
+  };
+  return (
+    <span className="rae-codev__diff">
+      <button type="button" className="rae-codev__diff-toggle" data-on={on || undefined} aria-pressed={on} title={on ? "Show the file without the diff" : `Show what changed since ${ref ?? "HEAD"}`} onClick={() => setTabDiff(file, !on)}>
+        <IconCodeDiff size={12} aria-hidden /> {on ? `Diff vs ${ref ?? "HEAD"}` : "Show diff"}
+      </button>
+      {on && changes && (
+        <>
+          <span className="rae-codev__diff-count">{changes.count ? `${changes.at ? `change ${changes.at} of ` : ""}${changes.count}${changes.at ? "" : changes.count === 1 ? " change" : " changes"}` : "no changes"}</span>
+          <ActionIconButton label="Previous change (⇧F7)" icon={<IconChevronUp />} size="2xs" disabled={!changes.count} onClick={() => step(false)} />
+          <ActionIconButton label="Next change (F7)" icon={<IconChevronDown />} size="2xs" disabled={!changes.count} onClick={() => step(true)} />
+        </>
+      )}
+    </span>
   );
 }
 

@@ -646,6 +646,32 @@ export interface GitRepo {
   dirty?: boolean;
 }
 
+/** A file in the Changes view: the working tree against HEAD or the base branch. */
+export interface GitStatusFile {
+  /** Relative to the project folder (the new path for renames). */
+  path: string;
+  /** `untracked`: new, not yet known to git (and not ignored). */
+  status: "added" | "modified" | "deleted" | "renamed" | "untracked";
+  /** Renamed: the old path. */
+  from?: string;
+  additions: number;
+  deletions: number;
+}
+
+/**
+ * What the Changes view lists (GET /api/git/status): the project folder's working tree, uncommitted
+ * and untracked files included, against `HEAD` or the base branch (from the merge-base, as a pull
+ * request would show it). Read only: nothing in the repo changes.
+ */
+export interface GitStatus {
+  repo: GitRepo | null;
+  against: "head" | "base";
+  /** The commit compared with: `HEAD`, or the base branch's name and the merge-base's sha. */
+  compared?: { ref: string; sha: string };
+  files: GitStatusFile[];
+  error?: string;
+}
+
 export interface GitBranch {
   name: string;
   /** refs/heads/x or refs/remotes/origin/x. */

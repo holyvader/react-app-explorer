@@ -31,6 +31,7 @@
     "./preview": "./src/preview/proxy.ts",
     "./ports": "./src/ports.ts",
     "./agent-library": "./src/agentLibrary.ts",
-    "./fake-agent": "./src/fakeAgent.ts"
+    "./fake-agent": "./src/fakeAgent.ts",
+    "./branch-run": "./src/branchRun.ts"
   }
 }

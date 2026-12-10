@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Plugin } from "vite";
 import { codeRequest } from "../scanner/src/codeNav.ts";
-import { gitFetch, gitOverview, gitPull, isBranchName, gitRequests, gitReviewThreads, gitSource, gitTools, parseDiffRequest, refreshTools } from "../scanner/src/gitApi.ts";
+import { gitFetch, gitOverview, gitPull, isBranchName, gitRequests, gitReviewThreads, gitSource, gitStatus, gitTools, parseDiffRequest, refreshTools } from "../scanner/src/gitApi.ts";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopRun } from "../scanner/src/scripts.ts";
 import { startPreview } from "../scanner/src/preview/proxy.ts";
 import { freePort, portListeners } from "../scanner/src/ports.ts";
@@ -12,7 +12,9 @@ import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequ
 import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot, refreshWithDiff } from "../scanner/src/sessionDiff.ts";
 import { libraryRequest } from "../scanner/src/agentLibrary.ts";
-import { projectChanges, revertProject } from "../scanner/src/revert.ts";
+import { projectChanges, revertFile, revertProject } from "../scanner/src/revert.ts";
+import { prepareBranchRun, removeBranchRun } from "../scanner/src/branchRun.ts";
+import { removeTrees } from "../scanner/src/git.ts";
 import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
 import { followProject } from "../scanner/src/watch.ts";
@@ -69,7 +71,10 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *                                                snapshots dir (diff: base / head / request refs)
  *   GET /api/code/definition|usages|hover|typeDefinition?path=&file=&line=&col=&rev=, /problems?path&file, /search?path&q&regex&case&word (Code view)
  *   GET /api/git?path=…, /api/git/requests?path=… → repo, branches; open pull / merge requests
- *   GET /api/git/changes?path=… → uncommitted changes; POST /api/git/revert {path} → back to the last commit (backup first)
+ *   GET /api/git/changes?path=… → uncommitted changes; POST /api/git/revert {path, file?} → back to the last commit (backup first)
+ *   GET /api/git/status?path=…&against=head|base → the Changes view's files
+ *   POST /api/git/trees/remove {shas} → {removed}: a closed comparison's exported commits deleted
+ *   POST /api/git/run-branch {path, sha} → a throwaway clone at the commit (Run this branch); /run-branch/remove {dir}
  *   GET /api/ports?port=… → {listeners: [{pid, command}]}; POST /api/ports/free {port, pids} → {killed} (scanner/src/ports.ts)
  *   POST /api/preview {target, path} → {url}: a proxy for the dev server at target (scanner/src/preview)
  *   GET /api/scripts?path=…   → the folder's package.json scripts, its package manager, its runs
@@ -194,23 +199,68 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       // git, for diff scans: the repo a folder is in and its branches; open pull / merge requests (network)
       server.middlewares.use("/api/git", async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
-        if (url.pathname === "/revert") {
+        // Run this branch (scanner/src/branchRun.ts): {path, sha} → a clone at the commit; /remove {dir}
+        // a closed comparison's exported commits deleted (scanner/src/git.ts removeTrees)
+        if (url.pathname === "/trees/remove") {
           if (req.method !== "POST") return json(res, 405, { error: "POST only" });
           if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
-          let at: unknown;
+          let body: { shas?: unknown };
           try {
-            at = (JSON.parse(await readBody(req)) as { path?: unknown }).path;
+            body = JSON.parse(await readBody(req)) as typeof body;
           } catch {
             return json(res, 400, { error: "Invalid JSON body" });
           }
-          if (typeof at !== "string" || !at) return json(res, 400, { error: "path is required" });
-          if (agentRunning()) return json(res, 409, { error: "Claude is working on the project: stop it first" });
-          if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
+          if (!Array.isArray(body.shas) || !body.shas.every((x) => typeof x === "string")) return json(res, 400, { error: "shas is required" });
+          return json(res, 200, { removed: removeTrees(body.shas as string[]) });
+        }
+        if (url.pathname === "/run-branch" || url.pathname === "/run-branch/remove") {
+          if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+          if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+          let body: { path?: unknown; sha?: unknown; dir?: unknown };
           try {
-            return json(res, 200, await revertProject(resolve(at)));
+            body = JSON.parse(await readBody(req)) as typeof body;
+          } catch {
+            return json(res, 400, { error: "Invalid JSON body" });
+          }
+          try {
+            if (url.pathname === "/run-branch/remove") {
+              if (typeof body.dir !== "string" || !body.dir) return json(res, 400, { error: "dir is required" });
+              const r = await removeBranchRun(body.dir);
+              return json(res, "error" in r ? 400 : 200, r);
+            }
+            if (typeof body.path !== "string" || !body.path || typeof body.sha !== "string") return json(res, 400, { error: "path and sha are required" });
+            return json(res, 200, await prepareBranchRun(resolve(body.path), body.sha));
           } catch (e) {
             return json(res, 400, { error: (e as Error).message });
           }
+        }
+        if (url.pathname === "/revert") {
+          if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+          if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+          let body: { path?: unknown; file?: unknown; from?: unknown };
+          try {
+            body = JSON.parse(await readBody(req)) as typeof body;
+          } catch {
+            return json(res, 400, { error: "Invalid JSON body" });
+          }
+          const at = body.path;
+          if (typeof at !== "string" || !at) return json(res, 400, { error: "path is required" });
+          if (body.file !== undefined && (typeof body.file !== "string" || !body.file)) return json(res, 400, { error: "file must be a path" });
+          if (body.from !== undefined && typeof body.from !== "string") return json(res, 400, { error: "from must be a path" });
+          if (agentRunning()) return json(res, 409, { error: "Claude is working on the project: stop it first" });
+          if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
+          try {
+            // one file (the Changes view), else the whole project folder
+            return json(res, 200, typeof body.file === "string" ? await revertFile(resolve(at), body.file, (body.from as string | undefined) || undefined) : await revertProject(resolve(at)));
+          } catch (e) {
+            return json(res, 400, { error: (e as Error).message });
+          }
+        }
+        // the Changes view: the working tree against HEAD or the base branch (read only)
+        if (url.pathname === "/status") {
+          const q = url.searchParams.get("path");
+          if (!q) return json(res, 400, { error: "path is required" });
+          return json(res, 200, await gitStatus(resolve(q), url.searchParams.get("against") === "base" ? "base" : "head"));
         }
         if (url.pathname === "/changes") {
           const q = url.searchParams.get("path");

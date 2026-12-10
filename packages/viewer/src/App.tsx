@@ -8,7 +8,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentPanel } from "./components/agent/AgentPanel.tsx";
 import { Canvas } from "./components/Canvas.tsx";
 import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
-import { FormatterTrust } from "./components/views/FormatterTrust.tsx";
 import { DeleteFileDialog } from "./components/DeleteFileDialog.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
 import { SettingsModal } from "./components/settings/SettingsModal.tsx";
@@ -29,6 +28,10 @@ import { StatusBar } from "./components/StatusBar.tsx";
 import { viewByKey } from "./lib/views.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
+import { startGitStatus } from "./lib/gitStatus.ts";
+import { beforeLoad, flipWorkspace, isAway, LAST_SNAPSHOT_KEY, parkedSnapshot, useWorkspace } from "./lib/workspace.ts";
+import { watchAway } from "./lib/awayCleanup.ts";
+import { onWorkspaceEscape } from "./lib/leaveWorkspace.ts";
 import { startOutdatedCheck } from "./lib/outdated.ts";
 import { ActivityBar } from "./components/ActivityBar.tsx";
 import { FileTree } from "./components/FileTree.tsx";
@@ -38,7 +41,7 @@ import { read, registerProjectHost } from "./lib/projects.ts";
 import { Notice } from "./components/Notice.tsx";
 import { ScanProgress } from "./components/ScanProgress.tsx";
 import { ProjectsModal } from "./components/ProjectsModal.tsx";
-import { DiffBar } from "./components/DiffBar.tsx";
+import { BranchBar, DiffBar } from "./components/DiffBar.tsx";
 import { Toolbar } from "./components/Toolbar.tsx";
 import { fetchSnapshot, fetchSnapshotList, type SnapshotList } from "./lib/api.ts";
 import { useExplorer } from "./store.ts";
@@ -51,7 +54,6 @@ import { ElementMenuHost } from "./components/menus/ElementMenuHost.tsx";
 import { ErrorBoundary } from "./components/errors/ErrorBoundary.tsx";
 import { RECOVERY } from "./components/errors/recovery.ts";
 
-const LAST_SNAPSHOT_KEY = "rae.lastSnapshot";
 /** The open project was read again once since the page loaded. */
 let startupRefreshDone = false;
 
@@ -90,8 +92,12 @@ export function App() {
       try {
         const snap = await fetchSnapshot(file);
         if (seq !== loadSeq.current) return;
+        // a comparison opens in a workspace of its own (the project kept as it is); the project's
+        // working tree again while comparing: back to it as it was (lib/workspace.ts)
+        if (beforeLoad(snap, file)) return;
         setSnapshot(snap, file);
-        writeSetting(LAST_SNAPSHOT_KEY, file);
+        // what opens next time: the project, never a comparison or a branch view over it
+        if (!isAway(snap)) writeSetting(LAST_SNAPSHOT_KEY, file);
       } catch (e) {
         if (seq === loadSeq.current) setError((e as Error).message);
       } finally {
@@ -123,7 +129,12 @@ export function App() {
   // ⇧F10 / the Menu key: the focused thing's right-click menu (lib/menuKey.ts)
   useEffect(() => {
     window.addEventListener("keydown", onMenuKey);
-    return () => window.removeEventListener("keydown", onMenuKey);
+    // Esc Esc: out of a comparison, back to the project as it was (lib/leaveWorkspace.ts)
+    window.addEventListener("keydown", onWorkspaceEscape, true);
+    return () => {
+      window.removeEventListener("keydown", onMenuKey);
+      window.removeEventListener("keydown", onWorkspaceEscape, true);
+    };
   }, []);
   const listRef = useRef(list);
   useEffect(() => {
@@ -142,6 +153,22 @@ export function App() {
 
   // the open project's files followed: saved changes re-read it quietly (Settings → Follow file changes)
   useEffect(() => startWatching(), []);
+  // the Changes view's list (and the editor's gutter marks against HEAD) kept up to date
+  useEffect(() => startGitStatus(), []);
+  // a closed comparison's exported commits and its Run this branch go with it (lib/awayCleanup.ts)
+  useEffect(
+    () =>
+      watchAway(
+        () => useExplorer.getState().snapshot,
+        parkedSnapshot,
+        (fn) => {
+          const a = useExplorer.subscribe((s, p) => s.snapshot !== p.snapshot && fn());
+          const b = useWorkspace.subscribe(fn);
+          return () => (a(), b());
+        },
+      ),
+    [],
+  );
   // a project built by an older version of the app (cached from before an update) is read again
   useEffect(() => startOutdatedCheck(), []);
 
@@ -205,6 +232,11 @@ export function App() {
           st.setBeside(st.beside === "code" ? undefined : "code");
           return;
         }
+        // ⌃⇧G with a comparison open or kept: between it and the project (lib/workspace.ts), else Changes
+        if (view === "diff" && flipWorkspace()) {
+          e.preventDefault();
+          return;
+        }
         if (side === "tree") st.setTreeOpen(!st.treeOpen);
         else if (side === "details") st.setDetailsOpen(!st.detailsOpen);
         else if (view) showSideView(view);
@@ -240,6 +272,7 @@ export function App() {
       <Flex direction="column" h="100vh" bg="shell.bg">
         <Toolbar list={list} onScan={() => setScanOpen(true)} onScanPath={(path) => void read(path, {})} onManageSnapshots={() => setSnapshotsOpen(true)} />
         {snapshot?.diff && <DiffBar diff={snapshot.diff} />}
+        {snapshot?.commit && !snapshot.diff && <BranchBar commit={snapshot.commit} />}
         {error && (
           <Box px="4" py="2" bg="red.subtle" color="red.fg" fontSize="sm">
             {error}
@@ -398,7 +431,6 @@ export function App() {
       {/* ⌘P / ⌘T / ⌘⇧O / ⌃G in every view, and the title bar's command center */}
       <QuickOpen />
       <ConfirmExpansion />
-      <FormatterTrust />
       <DeleteFileDialog />
     </ReactFlowProvider>
   );
