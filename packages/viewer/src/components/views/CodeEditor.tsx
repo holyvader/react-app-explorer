@@ -27,6 +27,7 @@ import {
   showCallHierarchy,
   startRename,
   useCodeEditor,
+ elementAtLine,
 } from "../../lib/codeEditor.ts";
 import { editorHooks, FROM_DISK, keyOf, minimalChange, reformatCurrent, session, stateKey } from "../../lib/codeEditorSession.ts";
 import { useAgent } from "../../lib/agent.ts";
@@ -303,6 +304,7 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
   return (
     <div className="rae-codev__code" data-readonly={!editable || undefined} aria-label={`Code of ${file}`}>
       <div ref={host} className="rae-codev__cm" hidden={!!note} />
+      {!note && <StickyScroll viewRef={viewRef} snapshot={snapshot} file={file} />}
       {note && <div className="rae-codev__note">{note}</div>}
       {loaded?.truncated && (
         <div className="rae-codev__note">
@@ -405,5 +407,79 @@ function PeekBox({ peek, snapshot, rev }: { peek: CodePeek; snapshot: Snapshot; 
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Sticky scroll (VS Code's): while the top of the view is inside a declaration that starts above
+ * it, its first line stays pinned over the code; a click scrolls back to it.
+ */
+function StickyScroll({ viewRef, snapshot, file }: { viewRef: { current: EditorView | undefined }; snapshot: Snapshot; file: string }) {
+  const [pinned, setPinned] = useState<{ line: number; text: string; gutter: number; indent: number; numPad: number }>();
+  useEffect(() => {
+    // the editor is created by the parent's effect, which runs after this one: wait for it
+    let frame = 0;
+    let view: EditorView | undefined;
+    const update = () => {
+      frame = 0;
+      if (!view) return;
+      const top = view.lineBlockAtHeight(view.scrollDOM.getBoundingClientRect().top - view.documentTop + 22);
+      const topLine = view.state.doc.lineAt(top.from).number;
+      const id = topLine > 1 ? elementAtLine(snapshot, file, topLine) : undefined;
+      const n = id ? snapshot.nodes[id] : undefined;
+      const line = n && n.kind !== "module" && n.loc && n.loc.line < topLine && n.loc.line <= view.state.doc.lines ? n.loc.line : undefined;
+      const doc = view.state.doc;
+      // line up with the editor's own columns: gutter width, then the text's left edge
+      const box = view.dom.getBoundingClientRect();
+      const gutters = view.dom.querySelector(".cm-gutters")?.getBoundingClientRect();
+      const lineEl = view.contentDOM.querySelector<HTMLElement>(".cm-line");
+      const textLeft = lineEl ? lineEl.getBoundingClientRect().left + parseFloat(getComputedStyle(lineEl).paddingLeft || "0") - box.left : 0;
+      const gutter = gutters ? gutters.right - box.left : 42;
+      const indent = Math.max(0, textLeft - gutter);
+      const num = view.dom.querySelector<HTMLElement>(".cm-lineNumbers .cm-gutterElement:not([style*='visibility'])");
+      const numEnd = num ? num.getBoundingClientRect().right - parseFloat(getComputedStyle(num).paddingRight || "0") - box.left : gutter - 14;
+      const numPad = Math.max(0, gutter - numEnd);
+      setPinned((prev) => (line === prev?.line ? prev : line ? { line, text: doc.line(line).text, gutter, indent, numPad } : undefined));
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    const attach = () => {
+      frame = 0;
+      view = viewRef.current;
+      if (!view) {
+        frame = requestAnimationFrame(attach);
+        return;
+      }
+      view.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
+      update();
+    };
+    attach();
+    return () => {
+      view?.scrollDOM.removeEventListener("scroll", onScroll);
+      cancelAnimationFrame(frame);
+    };
+  }, [viewRef, snapshot, file]);
+  if (!pinned) return null;
+  return (
+    <button
+      type="button"
+      className="rae-codev__sticky"
+      title="Go to the start of this declaration"
+      onClick={() => {
+        const view = viewRef.current;
+        if (!view) return;
+        const pos = view.state.doc.line(pinned.line).from;
+        view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: "start" }), selection: { anchor: pos } });
+        view.focus();
+      }}
+    >
+      <span className="rae-codev__sticky-no" style={{ width: pinned.gutter, paddingRight: pinned.numPad }}>
+        {pinned.line}
+      </span>
+      <span className="rae-codev__sticky-text" style={{ paddingLeft: pinned.indent }}>
+        {pinned.text}
+      </span>
+    </button>
   );
 }

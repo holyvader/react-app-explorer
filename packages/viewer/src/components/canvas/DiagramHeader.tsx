@@ -32,6 +32,15 @@ function DiagramCrumbs() {
   const many = useExplorer((s) => (!s.inspectedId && s.selection.length > 1 ? s.selection.length : 0));
   const parts = node?.filePath ? node.filePath.split("/") : [];
   const Icon = node ? KIND_META[node.kind].icon : undefined;
+  // how many elements it's related to (its relations either way, declarations aside)
+  const related = useExplorer((s) => {
+    if (!id || !s.index) return 0;
+    const ids = new Set<string>();
+    for (const e of s.index.out.get(id) ?? []) if (e.kind !== "declares") ids.add(e.to);
+    for (const e of s.index.in.get(id) ?? []) if (e.kind !== "declares") ids.add(e.from);
+    ids.delete(id);
+    return ids.size;
+  });
   return (
     <nav className="rae-crumbs" aria-label="Where the element shown is">
       <span className="rae-crumbs__seg">{root}</span>
@@ -53,7 +62,7 @@ function DiagramCrumbs() {
         </>
       )}
       <span className="rae-crumbs__gap" />
-      {many ? <span className="rae-crumbs__note">{many} selected</span> : !node && <span className="rae-crumbs__note">Nothing selected</span>}
+      {many ? <span className="rae-crumbs__note">{many} selected</span> : !node ? <span className="rae-crumbs__note">Nothing selected</span> : <span className="rae-crumbs__note">{related ? `${related} related` : "nothing related"}</span>}
     </nav>
   );
 }

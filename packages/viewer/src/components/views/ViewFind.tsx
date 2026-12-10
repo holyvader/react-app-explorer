@@ -3,7 +3,7 @@ import { FOLDER_PREFIX } from "../../graph/drawn.ts";
 import { folderPath } from "../../graph/folder.ts";
 import { pinnedTree, renderForest, type StackNode, treeFileChanges } from "../../graph/renderStack.ts";
 import { displayName } from "../../lib/displayName.ts";
-import { findRanges, isFindKey, paintRanges } from "../../lib/findText.ts";
+import { findRanges, isFindKey, paintRanges, OPEN_FIND } from "../../lib/findText.ts";
 import { relationFilterOf, useExplorer } from "../../store.ts";
 import { FindBar } from "../FindBar.tsx";
 import { followInView } from "./follow.ts";
@@ -40,14 +40,25 @@ export function ViewFind() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const st = useExplorer.getState();
-      if (!isFindKey(e) || st.codeView || !st.snapshot || st.viewMode === "code" || st.viewMode === "preview") return;
+      // ⌥⌘F too: the render tree's Filter (VS Code's tree filter key)
+      const treeFilter = st.viewMode === "tree" && (e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey && e.code === "KeyF";
+      if (!(isFindKey(e) || treeFilter) || st.codeView || !st.snapshot || st.viewMode === "code" || st.viewMode === "preview") return;
       e.preventDefault();
       setOpen(true);
       input.current?.focus();
       input.current?.select();
     };
+    // a view's Filter tool (the render tree's, ⌥⌘F there): the same find, opened from a button
+    const onAsk = () => {
+      setOpen(true);
+      requestAnimationFrame(() => (input.current?.focus(), input.current?.select()));
+    };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    window.addEventListener(OPEN_FIND, onAsk);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener(OPEN_FIND, onAsk);
+    };
   }, []);
 
   // what can be found in this view, in its order (an element once), with the tags it's written as

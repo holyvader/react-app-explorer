@@ -48,3 +48,6 @@ export function paintRanges(name: string, ranges: Range[]) {
 
 /** ⌘F / Ctrl+F (not with Shift or Alt). */
 export const isFindKey = (e: KeyboardEvent) => (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f";
+
+/** Opens the view's find (ViewFind) from a tool button: `window.dispatchEvent(new Event(OPEN_FIND))`. */
+export const OPEN_FIND = "rae:open-find";

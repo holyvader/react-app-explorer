@@ -115,7 +115,7 @@ html[data-palette="tinted"] .rae-stack .rae-stack__sliver { background-color: va
 
 /* ---- the render tree (RenderTreeView): the same places as the stack, as an indented tree ---- */
 .rae-rtree__list { width: max-content; min-width: 100%; padding: 4px 0; }
-.rae-rtree__row { position: relative; display: flex; align-items: center; gap: 6px; min-height: calc(30px * var(--rae-text-scale, 1)); box-sizing: border-box; padding-block: calc(6px * var(--rae-text-scale, 1)); padding-right: 10px; border-radius: 4px; cursor: pointer; white-space: nowrap; outline: none; }
+.rae-rtree__row { position: relative; display: flex; align-items: center; gap: 6px; min-height: calc(22px * var(--rae-text-scale, 1)); box-sizing: border-box; padding-block: calc(2px * var(--rae-text-scale, 1)); padding-right: 10px; border-radius: 4px; cursor: pointer; white-space: nowrap; outline: none; }
 .rae-rtree__line { display: flex; align-items: center; gap: 6px; min-height: 18px; }
 .rae-rtree__row > .rae-view__acts { align-self: center; margin-left: 4px; }
 /* changed: the name itself in the diff colour, beside its letter */
@@ -148,8 +148,9 @@ html[data-palette="tinted"] .rae-stack .rae-stack__sliver { background-color: va
 /* handed in as a prop: its name as a badge before the name (code colours: a prop is an attribute) */
 .rae-rtree__prop { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px; font: 500 calc(10.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--chakra-colors-syntax-keyword); background: color-mix(in oklch, var(--chakra-colors-syntax-keyword) 16%, transparent); }
 /* a condition: a "when …" pill that folds what's under it */
-.rae-rtree__when { min-height: calc(28px * var(--rae-text-scale, 1)); }
-.rae-rtree__pill { display: inline-flex; align-items: center; gap: 4px; height: 20px; padding: 0 8px 0 4px; margin-left: 2px; border-radius: 10px; font: 500 calc(11.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--chakra-colors-syntax-literal); background: color-mix(in oklch, var(--chakra-colors-syntax-literal) 15%, transparent); }
+.rae-rtree__when { min-height: calc(22px * var(--rae-text-scale, 1)); }
+/* a condition: a quiet amber "◇ when …" row, not a filled pill (the mockup's) */
+.rae-rtree__pill { display: inline-flex; align-items: center; gap: 4px; height: 18px; padding: 0 4px 0 2px; margin-left: 2px; font: 500 calc(11.5px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--chakra-colors-syntax-literal); opacity: 0.9; }
 /* a component's own render, shown around what it was handed ("renders itself"): tinted, marked own */
 .rae-rtree__row[data-own] { background: color-mix(in oklch, var(--chakra-colors-bg-muted) 75%, transparent); }
 .rae-rtree__row[data-own]:hover { background: var(--chakra-colors-bg-muted); }

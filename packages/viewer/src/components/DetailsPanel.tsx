@@ -8,6 +8,7 @@ import { KIND_META, fileNote, routeCaption } from "../lib/kinds.tsx";
 import { SIDEBAR_WIDTH, useExplorer, useRelationFilter } from "../store.ts";
 import { isFolder } from "../graph/drawn.ts";
 import { SidebarTabs } from "./SidebarTabs.tsx";
+import "./details/details.css";
 import { DetailsStrip } from "./DetailsStrip.tsx";
 import { FolderDetails } from "./FolderDetails.tsx";
 import { EmptyDetails } from "./details/EmptyDetails.tsx";
@@ -140,22 +141,20 @@ export function DetailsPanel() {
       }}
     >
       <PanelBar label={<SidebarTabs />} sticky>
-        <DetailsViewActions id={node.id} />
         <ActionIconButton label="Minimize the details" icon={<IconDetailsClose />} size="2xs" color="fg.subtle" onClick={() => useExplorer.getState().setDetailsOpen(false)} />
         <ActionIconButton label="Close" icon={<IconClose />} size="2xs" color="fg.subtle" onClick={closeDetails} />
       </PanelBar>
       <PanelHeader>
-        <Flex gap="2.5" align="center" minW="0" onContextMenu={(e) => openElementMenu(e, node.id)}>
-          <KindTile kind={node.kind} size={20}>
-            <Icon size={20} />
-          </KindTile>
-          <Text textStyle="panelTitle" truncate title={node.filePath}>
-            {displayName(node)}
-          </Text>
-        </Flex>
-
-        {/* what it is: kind, boundary, Next.js role, then plain tags */}
-        <Wrap gap="5px" mt="2.5" align="center">
+        {/* the name and what it is (kind, boundary, Next.js role, tags) on one row, wrapping when narrow */}
+        <Wrap gap="5px" align="center" rowGap="1.5">
+          <Flex gap="2" align="center" minW="0" maxW="full" mr="1" onContextMenu={(e) => openElementMenu(e, node.id)}>
+            <KindTile kind={node.kind} size={20}>
+              <Icon size={20} />
+            </KindTile>
+            <Text textStyle="panelTitle" truncate title={node.filePath}>
+              {displayName(node)}
+            </Text>
+          </Flex>
           <KindChip kind={node.kind}>{kindWord}</KindChip>
           {indexFolderOf(node) && <TagChip color="fg.muted" mono>index</TagChip>}
           {boundaryOf(node) && <BoundaryChip boundary={boundaryOf(node)!} />}
@@ -173,14 +172,7 @@ export function DetailsPanel() {
         </Wrap>
 
         <Flex mt="2.5" align="center" gap="2" minW="0">
-          <Text fontFamily="mono" fontSize={textPx(11.5)} color="fg.muted" truncate flex="1" title={node.filePath}>
-            {node.filePath}
-            {node.loc && node.kind !== "module" && (
-              <Text as="span" color="fg.subtle">
-                :{node.loc.line}
-              </Text>
-            )}
-          </Text>
+          <PathCrumbs path={node.filePath} line={node.loc && node.kind !== "module" ? node.loc.line : undefined} />
           {node.absPath && (
             <ActionIconButton
               label="Copy"
@@ -196,6 +188,8 @@ export function DetailsPanel() {
           )}
           <ContextMenu at={copyAt ?? null} onClose={() => setCopyAt(undefined)} title="Copy" entries={copyAt ? (((m) => (m?.type === "submenu" ? m.entries : []))(copySubmenu([node.id]))) : []} />
         </Flex>
+
+        <DetailsViewActions id={node.id} />
 
         {change && snapshot.diff && <DiffBanner node={node} change={change} />}
 
@@ -486,5 +480,32 @@ function ReadBy({ ids }: { ids: string[] }) {
     <Text as="span" fontSize="xs" color="fg.subtle" title={names.join(", ")}>
       · read by {ids.length}
     </Text>
+  );
+}
+
+/** The path as a breadcrumb (folders › file:line): a folder shows its own details. */
+function PathCrumbs({ path, line }: { path: string; line?: number }) {
+  const parts = path.split("/");
+  return (
+    <nav className="rae-dcrumbs" aria-label="Path" title={path}>
+      {parts.map((p, i) => {
+        const last = i === parts.length - 1;
+        return (
+          <span key={i} className="rae-dcrumbs__item">
+            {i > 0 && <span className="rae-dcrumbs__sep">›</span>}
+            {last ? (
+              <span className="rae-dcrumbs__file">
+                {p}
+                {line !== undefined && <span className="rae-dcrumbs__line">:{line}</span>}
+              </span>
+            ) : (
+              <button type="button" className="rae-dcrumbs__seg" title={`${parts.slice(0, i + 1).join("/")}: its details`} onClick={() => (useExplorer.getState().select(undefined), useExplorer.getState().inspect(`dir:${parts.slice(0, i + 1).join("/")}`))}>
+                {p}
+              </button>
+            )}
+          </span>
+        );
+      })}
+    </nav>
   );
 }

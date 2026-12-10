@@ -1,40 +1,33 @@
-import { ActionIconButton, ContextMenu } from "@rae/design-system";
-import { IconCode, IconViewOptions } from "@rae/design-system/icons";
-import { useState } from "react";
-import { hasCode } from "../../lib/nodeDiff.ts";
 import { useExplorer } from "../../store.ts";
-import { showInSubmenu } from "../menus/elementMenu.tsx";
+import { openInView } from "../views/follow.ts";
+import type { ViewMode } from "../../store.ts";
+
+const SHOW_IN: { view: ViewMode; label: string; title: string }[] = [
+  { view: "diagram", label: "Diagram", title: "Show it on the diagram" },
+  { view: "tree", label: "Render", title: "Show it in the render tree" },
+  { view: "calls", label: "Calls", title: "Show its call tree" },
+  { view: "code", label: "Code", title: "Open its code" },
+];
 
 /**
- * The details bar's own actions for the element shown: its code in a dialog, and "Show in" the
- * other main views and the project tree, as every element menu's Show in ▸ offers them.
+ * "Show in", under the details header: the four main views as labelled text buttons (the mockup's
+ * Diagram · Render · Calls · Code), the view on screen marked. Element menus keep their Show in ▸.
  */
 export function DetailsViewActions({ id }: { id: string }) {
   const node = useExplorer((s) => s.snapshot?.nodes[id]);
   const viewMode = useExplorer((s) => s.viewMode);
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number }>();
-  if (!node) return null;
-  // (the view on screen is left out of the list: asked for when the menu opens)
-  void viewMode;
-  const showIn = showInSubmenu(id);
-  const views = showIn?.type === "submenu" ? showIn.entries : [];
+  if (!node || node.kind === "external") return null;
   return (
-    <>
-      {hasCode(node) && <ActionIconButton label="Show the code" icon={<IconCode />} size="2xs" color="fg.subtle" onClick={() => useExplorer.getState().showCode(id)} />}
-      {views.length > 0 && (
-        <ActionIconButton
-          label="Show in"
-          icon={<IconViewOptions />}
-          size="2xs"
-          color="fg.subtle"
-          aria-haspopup="menu"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            setMenuAt({ x: r.left, y: r.bottom + 2 });
-          }}
-        />
-      )}
-      <ContextMenu at={menuAt ?? null} onClose={() => setMenuAt(undefined)} title="Show in" entries={menuAt ? views : []} />
-    </>
+    <div className="rae-showin" role="group" aria-label="Show in">
+      <span className="rae-showin__label">Show in</span>
+      {SHOW_IN.map(({ view, label, title }, i) => (
+        <span key={view} className="rae-showin__item">
+          {i > 0 && <span className="rae-showin__sep">·</span>}
+          <button type="button" className="rae-showin__btn" aria-current={view === viewMode || undefined} disabled={view === "code" && !node.filePath} title={title} onClick={() => openInView(id, view)}>
+            {label}
+          </button>
+        </span>
+      ))}
+    </div>
   );
 }
