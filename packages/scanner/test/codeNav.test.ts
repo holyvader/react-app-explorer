@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { closeCodeNav, codeRequest, completionsAt, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
 
@@ -180,6 +180,27 @@ describe("code navigation (tsgo)", () => {
     expect(keys.every((i) => i.kind === "string")).toBe(true);
     expect((await at(6, 22, "reservationDetails.fu")).map((i) => i.label)).toEqual(["reservationDetails.future.services.seatManager.title"]);
     expect((await at(8, 26, "")).map((i) => i.label).sort()).toEqual(["md", "sm"]);
+    closeCodeNav();
+  }, 60_000);
+
+  test("module paths list folders and files by their last part; a default export imports as default; an overtaken request isn't run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-paths-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, module: "esnext", moduleResolution: "bundler" }, include: ["**/*.ts"] }));
+    mkdirSync(join(dir, "components"));
+    writeFileSync(join(dir, "components", "btn.ts"), "export default function FancyButton() { return 1; }\nexport const named = 2;\n");
+    writeFileSync(join(dir, "a.ts"), ['import x from "./components/b";', "Fanc", 'import y from "./";', ""].join("\n"));
+    const files = (await completionsAt(dir, "a.ts", 1, 29, "p", "b")).items;
+    expect(files.map((i) => [i.label, i.kind])).toEqual([["btn", "file"]]);
+    const folders = (await completionsAt(dir, "a.ts", 3, 17, "p", "")).items;
+    expect(folders.find((i) => i.label === "components")?.kind).toBe("folder");
+    const fancy = (await completionsAt(dir, "a.ts", 2, 4, "p", "Fanc")).items.find((i) => i.label === "FancyButton");
+    expect(fancy).toMatchObject({ import: "./components/btn", importDefault: true });
+    const named = (await completionsAt(dir, "a.ts", 2, 0, "p", "", true)).items.find((i) => i.label === "named");
+    expect(named?.importDefault).toBeUndefined();
+    // two at once: the first, overtaken before its turn, answers nothing
+    const [first, second] = await Promise.all([completionsAt(dir, "a.ts", 2, 4, "p", "Fanc"), completionsAt(dir, "a.ts", 2, 4, "p", "Fanc")]);
+    expect(first).toEqual({ items: [], incomplete: true });
+    expect(second.items.length).toBeGreaterThan(0);
     closeCodeNav();
   }, 60_000);
 

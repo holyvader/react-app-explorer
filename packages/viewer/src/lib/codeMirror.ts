@@ -60,7 +60,7 @@ export function offsetOf(doc: Text, line: number, col = 0): number {
  * The caret inside a string literal (a JSX attribute's too): its text from the opening quote to the
  * caret, what string completion matches. Not in a template with `${` before the caret.
  */
-export function stringAt(state: EditorState, node: { name: string; from: number; to: number }, pos: number): { from: number; to: number; text: string } | undefined {
+export function stringAt(state: EditorState, node: StringNode, pos: number): { from: number; to: number; text: string; quote: string; path: boolean } | undefined {
   if (node.name !== "String" && node.name !== "TemplateString" && node.name !== "AttributeValue" && node.name !== "JSXAttributeValue") return undefined;
   const quote = state.sliceDoc(node.from, node.from + 1);
   if (!/["'`]/.test(quote) || pos <= node.from) return undefined;
@@ -69,7 +69,22 @@ export function stringAt(state: EditorState, node: { name: string; from: number;
   if (node.to - node.from > 1 && end === quote && pos >= node.to) return undefined;
   const text = state.sliceDoc(node.from + 1, pos);
   if (text.includes("\n") || (quote === "`" && text.includes("${"))) return undefined;
-  return { from: node.from + 1, to: pos, text };
+  // a module path: the word is its last part (`./components/Bu` → `Bu`), what the checker lists
+  if (isModuleString(state, node)) {
+    const cut = text.lastIndexOf("/") + 1;
+    return { from: node.from + 1 + cut, to: pos, text: text.slice(cut), quote, path: true };
+  }
+  return { from: node.from + 1, to: pos, text, quote, path: false };
+}
+
+type StringNode = { name: string; from: number; to: number; parent?: StringNode | null };
+
+/** A string that names a module: `from "…"`, `import("…")`, `require("…")`. */
+function isModuleString(state: EditorState, str: StringNode): boolean {
+  const parent = str.parent;
+  if (parent?.name === "ImportDeclaration" || parent?.name === "ExportDeclaration" || parent?.name === "DynamicImport") return true;
+  const call = parent?.name === "ArgList" ? parent.parent : undefined;
+  return call?.name === "CallExpression" && /^(?:import|require)\s*\($/.test(state.sliceDoc(call.from, parent!.from + 1));
 }
 
 const IDENT = /[A-Za-z_$][\w$]*/g;
@@ -102,10 +117,7 @@ export function moduleAt(state: EditorState, pos: number): { from: number; to: n
   const node = syntaxTree(state).resolveInner(pos, 1);
   const str = node.name === "String" ? node : node.parent?.name === "String" ? node.parent : undefined;
   if (!str || str.to - str.from < 3) return undefined;
-  const parent = str.parent;
-  const call = parent?.name === "ArgList" ? parent.parent : undefined;
-  const isPath = parent?.name === "ImportDeclaration" || parent?.name === "ExportDeclaration" || (call?.name === "CallExpression" && state.sliceDoc(call.from, call.from + 6) === "import");
-  if (!isPath) return undefined;
+  if (!isModuleString(state, str)) return undefined;
   return { from: str.from + 1, to: str.to - 1, name: state.sliceDoc(str.from + 1, str.to - 1) };
 }
 
@@ -371,11 +383,13 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
   const script = isScriptFile(file);
   const style = isStyleFile(file);
   // the last answer, narrowed here as you type (asked again when it was cut, or the word moved)
-  let last: { from: number; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; line: number; col: number } | undefined;
+  let last: { from: number; mode?: "members" | "values"; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; line: number; col: number } | undefined;
   // ⌃Space again at the same word: globals and names to import match by humps too
   let moreAt: number | undefined;
-  // a string the checker had no values for: not asked again as you type in it (⌃Space still asks)
-  let noValuesIn: number | undefined;
+  // a string the checker had no values for: not asked again as you type in it (⌃Space still asks);
+  // known by where it starts and the line's text before it (an edit above or before it: another)
+  let noValuesIn: string | undefined;
+  const stringKey = (state: EditorState, from: number) => `${from}\u0000${state.sliceDoc(state.doc.lineAt(from).from, from)}`;
   const complete = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
     if (!hooks.checker()) return null;
     const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1);
@@ -386,23 +400,25 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     if (!word) return null;
     const before = str ? "" : ctx.state.sliceDoc(Math.max(0, word.from - 1), word.from);
     if (str) {
-      if (!ctx.explicit && noValuesIn === str.from) return null;
+      if (!ctx.explicit && noValuesIn === stringKey(ctx.state, str.from)) return null;
     } else if (!ctx.explicit && word.from === word.to && before !== ".") return null;
     const typed = word.text;
     const more = moreAt === word.from;
-    const reuse = last && last.from === word.from && typed.startsWith(last.word) && !last.incomplete && (last.more || !more);
+    const mode = before === "." ? "members" : str ? "values" : undefined;
+    const reuse = last && last.from === word.from && last.mode === mode && typed.startsWith(last.word) && !last.incomplete && (last.more || !more);
     if (!reuse) {
       const ctl = new AbortController();
       ctx.addEventListener("abort", () => ctl.abort());
       const { line, col } = lineCol(ctx.state.doc, ctx.pos);
       const r = await hooks.completions(file, line, col, typed, more, ctl.signal).catch(() => undefined);
       if (ctx.aborted || !r) return null;
-      last = { from: word.from, word: typed, more, items: r.items, owner: r.owner, incomplete: r.incomplete, line, col };
-      if (str) noValuesIn = r.items.length || r.incomplete ? undefined : str.from;
+      last = { from: word.from, mode, word: typed, more, items: r.items, owner: r.owner, incomplete: r.incomplete, line, col };
+      if (str) noValuesIn = r.items.length || r.incomplete ? undefined : stringKey(ctx.state, str.from);
     }
     const at = last!;
-    const options = toOptions(at.items, typed, more, before === "." ? "members" : str ? "values" : undefined, ctx.state.doc, at.owner).map((o) => ({
+    const options = toOptions(at.items, typed, more, mode, ctx.state.doc, at.owner).map((o) => ({
       ...o,
+      ...(str ? { quote: str.quote, path: str.path } : {}),
       // docs beside the list: the name as resolved at the caret; one to import has only its module
       info: async () => {
         // a string value has no declaration of its own to show

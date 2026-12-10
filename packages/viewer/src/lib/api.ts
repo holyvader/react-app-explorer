@@ -309,6 +309,8 @@ export interface CodeCompletion {
   source?: string;
   /** Not imported yet: the module picking it imports it from. */
   import?: string;
+  /** That module's default export: `import Name from`. */
+  importDefault?: boolean;
   params?: string;
   type?: string;
   deprecated?: boolean;

@@ -48,6 +48,8 @@ interface Session {
   rev?: string;
   timer?: ReturnType<typeof setTimeout>;
   queue: Promise<unknown>;
+  /** Completion requests made: one overtaken by a newer before its turn isn't run (the editor dropped it). */
+  asked?: number;
   /** Unsaved buffers (absolute path → text), as the Code view's editor has them. */
   buffers: Map<string, string>;
   /** Every path ever given a buffer: the checker keeps a layer over them, so it's always given all
@@ -350,6 +352,8 @@ export interface CodeCompletion {
   source?: string;
   /** Not imported yet: the module picking it imports it from. */
   import?: string;
+  /** That module's default export: `import Name from`. */
+  importDefault?: boolean;
   /** A function's parameters (`<T>(key: string, initial: T)`) and what it returns. */
   params?: string;
   type?: string;
@@ -358,9 +362,11 @@ export interface CodeCompletion {
   own?: boolean;
 }
 
-const COMPLETION_KINDS: Record<number, string> = { 2: "method", 3: "function", 4: "function", 5: "property", 6: "variable", 7: "class", 8: "interface", 9: "namespace", 10: "property", 13: "enum", 14: "keyword", 20: "enum", 21: "constant", 22: "type", 25: "type" };
+const COMPLETION_KINDS: Record<number, string> = { 17: "file", 19: "folder", 2: "method", 3: "function", 4: "function", 5: "property", 6: "variable", 7: "class", 8: "interface", 9: "namespace", 10: "property", 13: "enum", 14: "keyword", 20: "enum", 21: "constant", 22: "type", 25: "type" };
 /** Sent at most; past it the list is `incomplete` and the editor asks again as you type. */
 const COMPLETIONS_MAX = 200;
+/** A member list or a string's values: sent whole up to this, the editor narrowing them. */
+const VALUES_MAX = 3000;
 /** Rows given their signature, type and deprecation (about a screen and a half). */
 const DETAIL_MAX = 40;
 const TYPE_MAX = 160;
@@ -499,17 +505,66 @@ async function receiverOf(project: Awaited<ReturnType<typeof prepare>>["project"
   return { ids, name, types };
 }
 
+/** The files of a program, by snapshot (to find the file a module to import names). */
+const programFiles = new WeakMap<object, Promise<readonly string[]>>();
+
+/**
+ * Names to import that are their module's default export (`export default function FancyButton`):
+ * the project's modules only, found by the path the module names (`./btn`, `@/components/Button`).
+ */
+async function markDefaultImports(project: Awaited<ReturnType<typeof prepare>>["project"], path: string, rows: CodeCompletion[]) {
+  const wanted = rows.filter((r) => r.import && r.group === "project");
+  if (!wanted.length) return;
+  let files = programFiles.get(project.program);
+  if (!files) programFiles.set(project.program, (files = project.program.getSourceFileNames()));
+  const all = await files;
+  const exportsOf = new Map<string, Promise<ReadonlyMap<string, unknown> | undefined>>();
+  for (const r of wanted) {
+    const mod = r.import!;
+    let p = exportsOf.get(mod);
+    if (!p) {
+      p = (async () => {
+        // `./btn` from this file's folder; an alias (`@/x`, `#/x`, `~/x`): its path after the alias
+        const tail = mod.startsWith(".") ? join(dirname(path), mod).split(sep).join("/") : `/${mod.replace(/^(?:@|#|~)\//, "")}`;
+        const file = all.find((f) => {
+          const bare = f.replace(/\.(?:d\.)?[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
+          return mod.startsWith(".") ? bare === tail || onDisk(bare) === tail : bare.endsWith(tail);
+        });
+        if (!file) return undefined;
+        const sym = await project.checker.getSymbolOfSourceFile(file);
+        return sym ? ((await sym.getExports()) as ReadonlyMap<string, unknown>) : undefined;
+      })();
+      exportsOf.set(mod, p);
+    }
+    const ex = await p;
+    if (ex && !ex.has(r.label) && ex.has("default")) r.importDefault = true;
+  }
+}
+
 export function completionsAt(root: string, file: string, line: number, col: number, rev?: string, word = "", more = false): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string }> {
+  const s = sessionFor(root);
+  const ticket = (s.asked = (s.asked ?? 0) + 1);
   return serial(root, async () => {
     try {
-      const { project, path, offset, sf } = await prepare(root, file, line, col, rev, true);
-      const info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
-      const entries = info?.entries ?? [];
+      if (ticket !== s.asked) return { items: [], incomplete: true };
+      const prepared = await prepare(root, file, line, col, rev);
+      let { project, sf } = prepared;
+      const { path, offset } = prepared;
       const dot = offset - word.length - 1;
-      // inside a string: the values its contextual type allows (`t("home.title")`, `size="sm"`)
+      // inside a string: the values its contextual type allows (`t("home.title")`, `size="sm"`), a module path's files
       const lit = nodeAt(sf, offset);
       const inString = (lit.kind === SyntaxKind.StringLiteral || lit.kind === SyntaxKind.NoSubstitutionTemplateLiteral) && lit.getStart(sf) < offset;
-      const receiver = !inString && fileText(path).text[dot] === "." ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
+      const member = !inString && fileText(path).text[dot] === ".";
+      // names to import (prepared after an edit, the slow part): only where they're listed
+      const imports = !inString && !member && (!!word || more);
+      if (imports) {
+        prepared.s.snapshot = await prepared.s.snapshot!.update({ prepareAutoImports: path });
+        project = (await prepared.s.snapshot.getDefaultProjectForFile(path)) ?? project;
+        sf = ((await project.program.getSourceFile(path)) as unknown as TsNode | undefined) ?? sf;
+      }
+      const info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
+      const entries = info?.entries ?? [];
+      const receiver = member ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
       // a member list (after `.`) or nothing typed yet with no names to import: everything; else
       // names to import only once something is typed (thousands of them)
       const candidates: (CodeCompletion & { symbol?: TsSymbol })[] = [];
@@ -524,7 +579,8 @@ export function completionsAt(root: string, file: string, line: number, col: num
         // an imported name: the declaration it stands for (its file, its type, its kind)
         let symbol = e.symbol;
         if (symbol && symbol.flags & SymbolFlags.Alias) symbol = (await project.checker.getAliasedSymbol(symbol).catch(() => undefined)) ?? symbol;
-        const kind = inString ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
+        // (a module path's folders and files keep their kind)
+        const kind = inString && e.kind !== 17 && e.kind !== 19 ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
         const decl = symbol?.declarations?.[0];
         let where: { source?: string; group: CompletionGroup };
         if (toImport) {
@@ -559,7 +615,9 @@ export function completionsAt(root: string, file: string, line: number, col: num
         if (own.includes(true) && own.includes(false)) candidates.forEach((c, i) => own[i] && (c.own = true));
       }
       const ranked = rankCompletions(candidates, word, more);
-      const shown = ranked.slice(0, COMPLETIONS_MAX).map((r) => r.item);
+      // a member list or a string's values whole (the editor narrows them as you type); else the best
+      const max = member || inString ? VALUES_MAX : COMPLETIONS_MAX;
+      const shown = ranked.slice(0, max).map((r) => r.item);
       // signature, type and @deprecated for the first rows (the rest show name and source)
       const detailed = shown.slice(0, DETAIL_MAX).filter((c) => c.symbol && c.kind !== "keyword");
       const values = detailed.filter((c) => c.symbol!.flags & SymbolFlags.Value && !(c.symbol!.flags & SymbolFlags.Class));
@@ -580,7 +638,10 @@ export function completionsAt(root: string, file: string, line: number, col: num
           values[i]!.type = cut(fn.returns);
         } else values[i]!.type = cut(text);
       }
-      for (const c of detailed) if ((await project.checker.getJsDocTagsOfSymbol(c.symbol!)).some((x) => x.name === "deprecated")) c.deprecated = true;
+      const tags = await Promise.all(detailed.map((c) => project.checker.getJsDocTagsOfSymbol(c.symbol!).catch(() => [])));
+      detailed.forEach((c, i) => tags[i]!.some((x) => x.name === "deprecated") && (c.deprecated = true));
+      // a default export to import: `import Name from "…"`, not `{ Name }`
+      await markDefaultImports(project, path, shown.slice(0, DETAIL_MAX)).catch(() => {});
       return {
         items: shown.map((c) => {
           const { symbol, ...row } = c;
@@ -589,7 +650,8 @@ export function completionsAt(root: string, file: string, line: number, col: num
         }),
         ...(receiver?.name ? { owner: receiver.name } : {}),
         // cut here, or TypeScript's own answer was partial (names to import come over several requests)
-        ...(ranked.length > COMPLETIONS_MAX || info?.isIncomplete ? { incomplete: true } : {}),
+        // (nothing typed: the names to import come once something is)
+        ...(ranked.length > max || info?.isIncomplete || (!imports && !inString && !member) ? { incomplete: true } : {}),
       };
     } catch (e) {
       return { items: [], error: (e as Error).message };

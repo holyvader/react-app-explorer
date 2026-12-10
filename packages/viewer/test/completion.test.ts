@@ -3,12 +3,12 @@ import { EditorState, Text } from "@codemirror/state";
 import { javascript } from "@codemirror/lang-javascript";
 import { syntaxTree } from "@codemirror/language";
 import { matchName, rankCompletions } from "@rae/schema/match";
-import { importChange, shortSource, toOptions } from "../src/lib/completion.ts";
+import { escapeIn, importChange, shortSource, toOptions } from "../src/lib/completion.ts";
 import { stringAt } from "../src/lib/codeMirror.ts";
 
-const apply = (src: string, name: string, mod: string, typeOnly = false) => {
+const apply = (src: string, name: string, mod: string, typeOnly = false, asDefault = false) => {
   const doc = Text.of(src.split("\n"));
-  const c = importChange(doc, name, mod, typeOnly) as { from: number; insert: string } | undefined;
+  const c = importChange(doc, name, mod, typeOnly, asDefault) as { from: number; insert: string } | undefined;
   return c ? src.slice(0, c.from) + c.insert + src.slice(c.from) : undefined;
 };
 
@@ -108,5 +108,41 @@ describe("string values (inside quotes)", () => {
   test("values are one section, picked whole (⇥ up to the closing quote)", () => {
     const rows = toOptions([{ label: "home.title", kind: "string", group: "project", scope: true }], "home", false, "values");
     expect(rows.map((r) => [r.label, r.section && (r.section as { name: string }).name, r.value])).toEqual([["home.title", "Values", true]]);
+  });
+});
+
+describe("iteration 2: paths, escaping, default imports, the matcher's worst case", () => {
+  const at = (src: string) => {
+    const pos = src.indexOf("|");
+    const doc = src.replace("|", "");
+    const state = EditorState.create({ doc, extensions: [javascript({ jsx: true, typescript: true })] });
+    const r = stringAt(state, syntaxTree(state).resolveInner(pos, -1), pos);
+    return r && { text: r.text, path: r.path, from: r.from - doc.indexOf(r.quote) - 1 };
+  };
+  test("a module path's word is its last part", () => {
+    expect(at('import { B } from "./components/Bu|";')).toEqual({ text: "Bu", path: true, from: 13 });
+    expect(at('export * from "@/li|";')).toEqual({ text: "li", path: true, from: 2 });
+    expect(at('const m = import("./x/|");')).toEqual({ text: "", path: true, from: 4 });
+    expect(at('const m = require("re|");')).toEqual({ text: "re", path: true, from: 0 });
+    expect(at('t("a/b|");')).toEqual({ text: "a/b", path: false, from: 0 });
+  });
+  test("a value is escaped for its quote", () => {
+    expect(escapeIn('say "hi"', '"')).toBe('say \\"hi\\"');
+    expect(escapeIn("it's", "'")).toBe("it\\'s");
+    expect(escapeIn("a\\b", '"')).toBe("a\\\\b");
+    expect(escapeIn("${x}`", "`")).toBe("\\${x}\\`");
+    expect(escapeIn("plain", '"')).toBe("plain");
+  });
+  test("a default export imports as `import Name from`, beside named ones, not twice", () => {
+    expect(apply('import { a } from "./btn";\nx', "Fancy", "./btn", false, true)).toBe('import Fancy, { a } from "./btn";\nx');
+    expect(apply('import { a } from "./other";\nx', "Fancy", "./btn", false, true)).toBe('import { a } from "./other";\nimport Fancy from "./btn";\nx');
+    expect(apply('import Fancy from "./btn";\nx', "Fancy", "./btn", false, true)).toBeUndefined();
+  });
+  test("pathological names don't blow up (memoised dead ends)", () => {
+    const t0 = performance.now();
+    expect(matchName("......z", ".".repeat(120))).toBeUndefined();
+    expect(matchName("../../q", "../".repeat(34))).toBeUndefined();
+    expect(matchName("aaaaaaaaz", "aA".repeat(31))).toBeUndefined();
+    expect(performance.now() - t0).toBeLessThan(500);
   });
 });
