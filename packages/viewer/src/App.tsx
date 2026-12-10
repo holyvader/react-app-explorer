@@ -18,7 +18,10 @@ import { CodeView } from "./components/views/CodeView.tsx";
 import { PreviewView } from "./components/views/PreviewView.tsx";
 import { BottomPanel } from "./components/panel/BottomPanel.tsx";
 import { togglePanel } from "./lib/panel.ts";
-import { isMac } from "./lib/keymap.ts";
+import { isMac, keyHint } from "./lib/keymap.ts";
+import { Watermark } from "./components/views/Watermark.tsx";
+
+const MOD = isMac ? "⌘" : "Ctrl+";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { viewByKey } from "./lib/views.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
@@ -272,7 +275,19 @@ export function App() {
                 )}
                 {/* ⌘F: find an element in the view shown */}
                 <ViewFind />
-                {viewMode === "diagram" && visible.length === 0 && (
+                {/* the empty diagram: a watermark, as an empty editor's (adding is from the tree) */}
+                {!CANVAS_ADD && viewMode === "diagram" && visible.length === 0 && (
+                  <Watermark
+                    rows={[
+                      ["Drag from the Project tree"],
+                      ["Find an element", `${MOD}P`],
+                      ["Switch views", `${MOD}1…5`],
+                      ["Show the panel", keyHint("panel")],
+                      ["Ask Claude", keyHint("claude")],
+                    ]}
+                  />
+                )}
+                {CANVAS_ADD && viewMode === "diagram" && visible.length === 0 && (
                   <Flex position="absolute" inset="0" align="center" justify="center" pointerEvents="none">
                     <Box pointerEvents="all">
                       <EmptyState

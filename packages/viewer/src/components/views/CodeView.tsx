@@ -49,6 +49,7 @@ import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 import "../syntax.css";
 import "./codeView.css";
 import { ViewStrip } from "./ViewStrip.tsx";
+import { Watermark } from "./Watermark.tsx";
 
 const LETTER = { added: "A", changed: "M", removed: "D" } as const;
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -71,7 +72,6 @@ const CODE_KEYS = [
   { keys: [`${MOD}\\`], does: "Split the editor" },
   { keys: [`${MOD}[`, `${MOD}]`], does: "Back / Forward" },
 ];
-const ALT = isMac ? "⌥" : "Alt+";
 
 const baseName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
 const dirName = (file: string) => (file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "");
@@ -131,11 +131,16 @@ export function CodeView() {
       ) : (
         <>
         <ViewStrip label="Open files" />
-        <div className="rae-view--empty rae-codev__empty">
-          <p>Open a file from the Project tree (or {MOD}P): it opens here in a tab.</p>
-          <p className="rae-codev__hint">
-            {MOD}click a name (or F12) to go to its declaration · ⇧F12 or {ALT}F7 to find its usages · {MOD}[ / {MOD}] to go back and forward
-          </p>
+        <div className="rae-codev__empty-area">
+          <Watermark
+            rows={[
+              ["Open a file", `${MOD}P`],
+              ["Go to a symbol", `${MOD}T`],
+              ["Find in files", `${MOD}⇧F`],
+              ["Go to declaration", keyHint("declaration")],
+              ["Find usages", keyHint("usages")],
+            ]}
+          />
         </div>
         </>
       )}

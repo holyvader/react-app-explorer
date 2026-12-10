@@ -1,24 +1,28 @@
-import { ActionIconButton, Button, ContextMenu, type MenuEntry, SegmentedControl, Spinner } from "@rae/design-system";
-import { IconInspect, IconPlay, IconRestart, IconViewPreview } from "@rae/design-system/icons";
+import { ActionIconButton, Button, ContextMenu, type MenuEntry, Select, Spinner } from "@rae/design-system";
+import { IconBack, IconForward, IconInspect, IconPlay, IconRestart, IconViewPreview } from "@rae/design-system/icons";
 import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkerAnswers } from "../../lib/codeEditor.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf, sourceOf } from "../../lib/diff.ts";
 import { crumbsOf, marksOf, matchItems, type RouteContext, routeAt } from "../../lib/preview.ts";
 import { PreviewCrumbs } from "./PreviewCrumbs.tsx";
-import { useScripts } from "../../lib/scripts.ts";
+import { isInstall, useScripts } from "../../lib/scripts.ts";
 import { readSetting, usePersistentState, writeSetting } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
+import { isMac } from "../../lib/keymap.ts";
 import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
 import { ViewStrip, ViewTab } from "./ViewStrip.tsx";
+import { Watermark } from "./Watermark.tsx";
 
 /** How to pick a component on the page (the status bar's keys). */
 const PREVIEW_KEYS = [
   { keys: ["⌥click"], does: "Select the component under the pointer" },
   { keys: ["Right-click"], does: "The component's menu" },
   { keys: ["⇧right-click"], does: "The page's own menu" },
-  { keys: ["Inspect"], does: "Pick one component with a click, then back to the app" },
+  { keys: [isMac ? "⌘⇧C" : "Ctrl+Shift+C"], does: "Inspect: pick one component with a click, then back to the app" },
 ];
+/** DevTools' element picker key. */
+const INSPECT_KEY = isMac ? "⌘⇧C" : "Ctrl+Shift+C";
 import { ReadOnlyBadge } from "./ReadOnlyBadge.tsx";
 import { NodeTooltip, type TipState } from "../NodeTooltip.tsx";
 import { revealInTree } from "../../lib/treeReveal.ts";
@@ -105,7 +109,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   // one pick at a time (the app takes clicks otherwise): not kept
   const [inspect, setInspect] = useState(false);
   const afterPick = useRef(() => {});
-  const [labels, setLabels] = usePersistentState<"changed" | "all">("rae.previewLabels", "changed");
+  const [labels, setLabels] = usePersistentState<"changed" | "all" | "none">("rae.previewLabels", "changed");
   const [page, setPage] = useState<{ href: string; items: PreviewItem[]; lang?: string }>({ href: "", items: [] });
   // route parameters a proxy fills in that the URL doesn't show (name → value), kept per project
   const [hidden, setHidden] = usePersistentState<Record<string, string>>(`rae.hiddenParams:${root}`, {});
@@ -146,6 +150,18 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   useEffect(() => {
     afterPick.current = () => setInspect(false);
   });
+  // ⌘⇧C: Inspect on / off, as DevTools' picker (while this view is shown and connected)
+  useEffect(() => {
+    if (!active || !proxyUrl) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.code === "KeyC") {
+        e.preventDefault();
+        setInspect((on) => !on);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [active, proxyUrl]);
   const proxyOrigin = useRef<string>(undefined);
   const targetRef = useRef(target);
   useEffect(() => {
@@ -244,6 +260,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   const crumbs = useMemo(() => crumbsOf(snapshot, page.items, matched, page.href, shown ?? undefined, routeCtx), [snapshot, page, matched, shown, routeCtx]);
   const go = (p: string) => setStart((s) => ({ path: p.startsWith("/") ? p : `/${p}`, n: s.n + 1 }));
   const devScript = info ? DEV_SCRIPTS.find((s) => info.scripts[s]) : undefined;
+  const scripts = info ? [...(devScript ? [devScript] : []), ...Object.keys(info.scripts).filter((n) => n !== devScript && !isInstall(n))].slice(0, 5) : [];
 
   return (
     <div className="rae-view rae-preview" style={active ? undefined : { display: "none" }} inert={!active} aria-hidden={!active || undefined}>
@@ -271,6 +288,11 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
         {proxyUrl && <ViewTab icon={<IconViewPreview size={13} aria-hidden />}>{path || "/"}</ViewTab>}
       </ViewStrip>
       <div className="rae-preview__bar">
+        {/* a browser's: back, forward, reload, then one address field (origin chip + path) */}
+        <ActionIconButton label="Back" icon={<IconBack />} size="2xs" disabled={!proxyUrl} onClick={() => send({ rae: "preview", type: "history", go: -1 })} />
+        <ActionIconButton label="Forward" icon={<IconForward />} size="2xs" disabled={!proxyUrl} onClick={() => send({ rae: "preview", type: "history", go: 1 })} />
+        <ActionIconButton label="Reload" icon={<IconRestart />} size="2xs" disabled={!proxyUrl} onClick={() => go(path)} />
+        <div className="rae-preview__omni">
         <input
           className="rae-preview__target"
           aria-label="Dev server address"
@@ -291,23 +313,26 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           ))}
         </datalist>
         <input className="rae-preview__path" aria-label="Path" key={path} defaultValue={path} disabled={!proxyUrl} onKeyDown={(e) => e.key === "Enter" && go(e.currentTarget.value.trim() || "/")} />
-        <ActionIconButton label="Reload" icon={<IconRestart />} size="2xs" disabled={!proxyUrl} onClick={() => go(path)} />
+        </div>
         <span className="rae-preview__sep" />
         <ActionIconButton
-          label={inspect ? "Inspect: on — click a component to select it (then it turns off; ⌥-click picks any time)" : "Inspect: pick a component to see its details (or ⌥-click one any time)"}
+          label={inspect ? `Inspect (${INSPECT_KEY}): on — click a component to select it (then it turns off; ⌥-click picks any time)` : `Inspect (${INSPECT_KEY}): pick a component to see its details (or ⌥-click one any time)`}
           icon={<IconInspect />}
           size="2xs"
           variant={inspect ? "subtle" : "ghost"}
           aria-pressed={inspect}
           onClick={() => setInspect(!inspect)}
         />
-        <SegmentedControl
-          label="Component names"
+        <Select
+          label="Outline: which components are named on the page"
+          size="xs"
+          width="170px"
           value={labels}
-          onValueChange={(v) => setLabels(v as "changed" | "all")}
+          onValueChange={(v) => setLabels(v as "changed" | "all" | "none")}
           options={[
-            { value: "changed", label: "Changed", title: "Names on changed components only (others on hover)" },
-            { value: "all", label: "All names", title: "Every project component on screen by name" },
+            { value: "changed", label: "Outline: Changed" },
+            { value: "all", label: "Outline: All components" },
+            { value: "none", label: "Outline: None" },
           ]}
         />
         {build && build !== "dev" && (
@@ -331,13 +356,19 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       </div>
       {proxyUrl && page.href && <PreviewCrumbs snapshot={snapshot} pathname={pathname} crumbs={crumbs} shown={shown ?? undefined} onOpen={selectInInspector} ctx={routeCtx} onHidden={setHidden} pageUrl={pageUrlOf(target, path)} />}
       {!target ? (
-        <div className="rae-preview__empty">
-          <p>Start the app's dev server to see it here, or type its address above.</p>
-          {devScript && (
-            <Button size="xs" variant="outline" onClick={() => void useScripts.getState().run(devScript)}>
-              <IconPlay size={13} /> Run {devScript}
-            </Button>
-          )}
+        <div className="rae-preview__empty rae-preview__empty--mark">
+          {/* an empty browser's watermark: the scripts to start, dev first */}
+          <Watermark rows={[["Start the app's dev server, or type its address above"], ["Inspect a component", INSPECT_KEY]]}>
+            {scripts.length > 0 && (
+              <div className="rae-preview__scripts">
+                {scripts.map((name) => (
+                  <Button key={name} size="xs" variant={name === devScript ? "outline" : "ghost"} onClick={() => void useScripts.getState().run(name)}>
+                    <IconPlay size={13} /> {name}
+                  </Button>
+                ))}
+              </div>
+            )}
+          </Watermark>
         </div>
       ) : proxy?.target === target && proxy.error ? (
         <div className="rae-preview__empty">

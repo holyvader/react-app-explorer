@@ -1,9 +1,12 @@
 /* Live preview (PreviewView.tsx): a bar over the app's page in a frame. The marks are drawn inside the page (scanner/src/preview/hook.ts). */
 .rae-preview__bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg); flex-shrink: 0; min-width: 0; font-size: calc(12px * var(--rae-text-scale, 1)); }
-.rae-preview__target, .rae-preview__path { all: unset; box-sizing: border-box; height: 24px; padding: 0 8px; border: 1px solid var(--chakra-colors-border); border-radius: 5px; background: var(--chakra-colors-bg); font: calc(12px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--fg); }
-.rae-preview__target { width: 210px; }
-.rae-preview__path { flex: 1; min-width: 80px; max-width: 420px; }
-.rae-preview__target:focus-visible, .rae-preview__path:focus-visible { border-color: var(--sel); }
+/* one address field, as a browser's omnibox: the origin as a chip, then the path */
+.rae-preview__omni { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 120px; max-width: 560px; height: 26px; padding: 0 3px; border: 1px solid var(--chakra-colors-border); border-radius: 6px; background: var(--chakra-colors-bg); }
+.rae-preview__omni:focus-within { border-color: var(--sel); }
+.rae-preview__target, .rae-preview__path { all: unset; box-sizing: border-box; height: 20px; padding: 0 6px; font: calc(12px * var(--rae-text-scale, 1))/1 var(--chakra-fonts-mono); color: var(--fg); }
+.rae-preview__target { width: 170px; flex-shrink: 1; min-width: 60px; border-radius: 4px; background: var(--chakra-colors-bg-muted); color: var(--chakra-colors-fg-muted); text-overflow: ellipsis; }
+.rae-preview__target:focus { color: var(--fg); }
+.rae-preview__path { flex: 1; min-width: 40px; }
 .rae-preview__path:disabled { opacity: .5; }
 .rae-preview__sep { width: 1px; height: 18px; background: var(--chakra-colors-border); }
 .rae-preview__frame { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
@@ -46,3 +49,5 @@ button.rae-crumbs__param:focus-visible { outline: 2px solid var(--sel); outline-
 .rae-hidden__rows > li, .rae-hidden__add { display: flex; align-items: center; gap: 6px; }
 .rae-hidden__name { min-width: 72px; }
 .rae-hidden__value { flex: 1; max-width: none; }
+.rae-preview__empty--mark { position: relative; padding: 0; }
+.rae-preview__scripts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 420px; }

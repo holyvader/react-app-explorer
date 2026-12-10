@@ -4,8 +4,8 @@ import { useEffect, useMemo, useRef } from "react";
 import type { PlacedElement } from "../../graph/layout.ts";
 
 /** The minimap's size on screen (px). */
-const W = 200;
-const H = 150;
+const W = 150;
+const H = 92;
 /** Room around the diagram inside the minimap (px). */
 const PAD = 6;
 /** Largest scale (minimap px per diagram px). */
@@ -17,7 +17,8 @@ type Rect = { x: number; y: number; w: number; h: number; kind: string; frame: b
 
 /**
  * The diagram in small, bottom right: every placed element drawn on one `<canvas>`, the view as a
- * box over it (drag to move the view, wheel to zoom). Replaces React Flow's MiniMap, which renders
+ * box over it (drag to move the view, wheel to zoom). Frameless, 150×92, and only while the diagram
+ * is bigger than the view (VS Code's): when all of it is on screen it fades out (`data-fits`). Replaces React Flow's MiniMap, which renders
  * an SVG element per node and subscribes each one to the store: on a 4,000-element diagram that was
  * 4,000 selectors run on every zoom step and 3,400 elements mounted when the files open up
  * (e2e/zoomProfile.ts). This draws once per placement or theme change; the view box moves on the
@@ -54,7 +55,7 @@ export function Minimap({ placed }: { placed: readonly PlacedElement[] }) {
     // a small diagram stays small (one card filled the whole box)
     const s = Math.min((W - 2 * PAD) / bw, (H - 2 * PAD) / bh, MAX_SCALE);
     // centred: flow (x, y) → minimap (ox + (x - x0) * s, oy + (y - y0) * s)
-    return { rects, map: { s, x0, y0, ox: (W - bw * s) / 2, oy: (H - bh * s) / 2 } };
+    return { rects, map: { s, x0, y0, bw, bh, ox: (W - bw * s) / 2, oy: (H - bh * s) / 2 } };
   }, [placed]);
 
   // the diagram, drawn again when it or the colours change
@@ -111,6 +112,7 @@ export function Minimap({ placed }: { placed: readonly PlacedElement[] }) {
       const { transform, width, height } = store.getState();
       if (!map) {
         el.style.display = "none";
+        rootRef.current?.setAttribute("data-fits", "");
         return;
       }
       const [tx, ty, zoom] = transform;
@@ -119,6 +121,12 @@ export function Minimap({ placed }: { placed: readonly PlacedElement[] }) {
       el.style.top = `${map.oy + (-ty / zoom - map.y0) * map.s}px`;
       el.style.width = `${(width / zoom) * map.s}px`;
       el.style.height = `${(height / zoom) * map.s}px`;
+      const vx = -tx / zoom;
+      const vy = -ty / zoom;
+      const fits = vx <= map.x0 && vy <= map.y0 && vx + width / zoom >= map.x0 + map.bw && vy + height / zoom >= map.y0 + map.bh;
+      const root = rootRef.current;
+      if (root && fits) root.dataset.fits = "";
+      else if (root) delete root.dataset.fits;
     };
     place();
     let last = store.getState().transform;
