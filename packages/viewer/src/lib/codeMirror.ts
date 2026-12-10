@@ -378,6 +378,33 @@ export function hoverDom(info: CodeHover): HTMLElement {
     p.textContent = info.docs;
     box.append(p);
   }
+  if (info.props?.length) {
+    // a component's props, as a JSX element takes them (required first)
+    const list = document.createElement("div");
+    list.className = "rae-codev__hover-props";
+    const head = document.createElement("div");
+    head.className = "rae-codev__hover-kind";
+    head.textContent = "props";
+    list.append(head);
+    for (const p of info.props) {
+      const row = document.createElement("div");
+      row.className = "rae-codev__hover-prop";
+      const sig = document.createElement("code");
+      sig.className = "rae-code";
+      const name = document.createElement("b");
+      name.textContent = p.name + (p.optional ? "?" : "");
+      sig.append(name, `: ${p.type}`);
+      row.append(sig);
+      if (p.docs) {
+        const d = document.createElement("span");
+        d.className = "rae-codev__hover-prop-docs";
+        d.textContent = p.docs;
+        row.append(d);
+      }
+      list.append(row);
+    }
+    box.append(list);
+  }
   for (const tag of info.tags ?? []) {
     if (tag.name === "example") continue;
     const p = document.createElement("p");
@@ -426,7 +453,8 @@ export interface CodeHooks {
   /** Parameter hints at a position (the call around it). */
   signature?: SignatureAsk;
   /** The docs panel of a completion row. */
-  completionDetail: (file: string, line: number, col: number, name: string) => Promise<(CodeHover & { source?: string }) | undefined>;
+  /** `from`: one to import, from that module. */
+  completionDetail: (file: string, line: number, col: number, name: string, from?: string) => Promise<(CodeHover & { source?: string }) | undefined>;
   problems: (file: string, doc: Text) => Promise<(CodeProblem | CodeHint)[] | undefined>;
   /** The custom properties (`--name:`) the project's stylesheets declare, for completion. */
   cssVariables?: () => Promise<CssVariable[]>;
@@ -534,7 +562,8 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
       // a component picked at a tag: its required props filled in, as tab stops
       // (a component: a function or class, not an object like `motion`; not the import quick fix's pick)
       // (`const Card = () => …` too: a variable with a call signature; `Dialog` as an object isn't)
-      ...(at.tag && !fixing && /^[A-Z]/.test(o.item.label) && (o.item.kind === "function" || o.item.kind === "class" || !!o.item.params) ? { afterPick: fillRequiredProps } : {}),
+      // (one to import has no type yet: its props are looked up once it is imported)
+      ...(at.tag && !fixing && /^[A-Z]/.test(o.item.label) && (o.item.kind === "function" || o.item.kind === "class" || !!o.item.params || !!o.item.import) ? { afterPick: fillRequiredProps } : {}),
       ...(attr ? { attr: true } : {}),
       ...(str ? { quote: str.quote, path: str.path } : {}),
       // docs beside the list: the name as resolved at the caret; one to import has only its module
@@ -542,11 +571,13 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
         // a string value has no declaration of its own to show
         if (o.value) return null;
         if (o.item.import) {
-          const box = document.createElement("div");
+          // its declaration from the module (a project's own), then the import picking it adds
+          const d = o.item.group === "project" ? await hooks.completionDetail(file, at.line, at.col, o.label, o.item.import) : undefined;
+          const box = d?.type ? hoverDom(d) : document.createElement("div");
           box.className = "rae-codev__hover";
           const code = document.createElement("div");
-          code.className = "rae-code rae-codev__hover-code";
-          code.textContent = `import { ${o.label} } from "${o.item.import}"`;
+          code.className = "rae-code rae-codev__hover-code rae-codev__hover-import";
+          code.textContent = o.item.importDefault ? `import ${o.label} from "${o.item.import}"` : `import { ${o.label} } from "${o.item.import}"`;
           const note = document.createElement("div");
           note.className = "rae-codev__hover-source";
           note.textContent = "Not imported yet: picking it adds this import.";

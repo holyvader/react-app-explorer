@@ -236,10 +236,10 @@ export const editorHooks: CodeHooks = {
     await flushBuffers();
     return fetchSignature(st.snapshot.rootDir, file, line, col, st.snapshotName, signal, explicit);
   },
-  completionDetail: async (file, line, col, name) => {
+  completionDetail: async (file, line, col, name, from) => {
     const st = useExplorer.getState();
     if (!st.snapshot) return undefined;
-    return fetchCompletionDetail(st.snapshot.rootDir, file, line, col, name, st.snapshotName).catch(() => undefined);
+    return fetchCompletionDetail(st.snapshot.rootDir, file, line, col, name, st.snapshotName, from).catch(() => undefined);
   },
   problems: async (file, doc) => {
     const st = useExplorer.getState();

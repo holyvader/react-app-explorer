@@ -540,27 +540,32 @@ async function filesByLastPart(project: Awaited<ReturnType<typeof prepare>>["pro
 }
 
 /**
+ * A project module's exports, found by the path an import from `path` names it (`./btn`,
+ * `@/components/Button`); a package's or one not found: none.
+ */
+async function moduleExports(project: Project, path: string, mod: string): Promise<ReadonlyMap<string, TsSymbol> | undefined> {
+  try {
+    const byLast = await filesByLastPart(project);
+    // `./btn` from this file's folder; an alias (`@/x`, `#/x`, `~/x`): its path after the alias
+    const tail = mod.startsWith(".") ? join(dirname(path), mod).split(sep).join("/") : `/${mod.replace(/^(?:@|#|~)\//, "")}`;
+    const found = (byLast.get(tail.slice(tail.lastIndexOf("/") + 1).toLowerCase()) ?? []).find(({ bare }) => (mod.startsWith(".") ? bare === tail || onDisk(bare) === tail : bare.endsWith(tail)));
+    if (!found) return undefined;
+    const sym = await project.checker.getSymbolOfSourceFile(found.file);
+    return sym ? ((await sym.getExports()) as ReadonlyMap<string, TsSymbol>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Names to import that are their module's default export (`export default function FancyButton`):
  * the project's modules only, found by the path the module names (`./btn`, `@/components/Button`).
  */
 async function markDefaultImports(project: Awaited<ReturnType<typeof prepare>>["project"], path: string, rows: CodeCompletion[]) {
   const wanted = rows.filter((r) => r.import && r.group === "project");
   if (!wanted.length) return;
-  const byLast = await filesByLastPart(project);
-  const exportsOf = new Map<string, Promise<ReadonlyMap<string, unknown> | undefined>>();
-  for (const mod of new Set(wanted.map((r) => r.import!))) {
-    exportsOf.set(
-      mod,
-      (async () => {
-        // `./btn` from this file's folder; an alias (`@/x`, `#/x`, `~/x`): its path after the alias
-        const tail = mod.startsWith(".") ? join(dirname(path), mod).split(sep).join("/") : `/${mod.replace(/^(?:@|#|~)\//, "")}`;
-        const found = (byLast.get(tail.slice(tail.lastIndexOf("/") + 1).toLowerCase()) ?? []).find(({ bare }) => (mod.startsWith(".") ? bare === tail || onDisk(bare) === tail : bare.endsWith(tail)));
-        if (!found) return undefined;
-        const sym = await project.checker.getSymbolOfSourceFile(found.file);
-        return sym ? ((await sym.getExports()) as ReadonlyMap<string, unknown>) : undefined;
-      })().catch(() => undefined),
-    );
-  }
+  const exportsOf = new Map<string, Promise<ReadonlyMap<string, TsSymbol> | undefined>>();
+  for (const mod of new Set(wanted.map((r) => r.import!))) exportsOf.set(mod, moduleExports(project, path, mod));
   for (const r of wanted) {
     const ex = await exportsOf.get(r.import!);
     if (ex && !ex.has(r.label) && ex.has("default")) r.importDefault = true;
@@ -721,7 +726,7 @@ export function completionsAt(root: string, file: string, line: number, col: num
  * The docs panel of a completion row: the name as it would be at the caret (resolved there), its
  * full type, docs and tags, and where it's declared. A name not imported yet has none: its module.
  */
-export function completionDetail(root: string, file: string, line: number, col: number, name: string, rev?: string): Promise<CodeHover & { source?: string }> {
+export function completionDetail(root: string, file: string, line: number, col: number, name: string, rev?: string, from?: string): Promise<CodeHover & { source?: string }> {
   return serial(root, async () => {
     try {
       const { project, path, offset, sf } = await prepare(root, file, line, col, rev);
@@ -732,12 +737,17 @@ export function completionDetail(root: string, file: string, line: number, col: 
       if (text[dot] === ".") {
         const recv = await receiverOf(project, sf, path, dot).catch(() => undefined);
         for (const t of recv?.types ?? []) if ((sym = await project.checker.getPropertyOfType(t, name))) break;
+      } else if (from) {
+        // one to import: its module's export (or its default, `export default function Name`)
+        const ex = await moduleExports(project, path, from);
+        sym = ex?.get(name) ?? ex?.get("default");
       } else sym = await project.checker.resolveName(name, SymbolFlags.Value | SymbolFlags.Type | SymbolFlags.Namespace, { document: path, position: offset } as never);
       if (!sym) return { name };
       if (sym.flags & SymbolFlags.Alias) sym = (await project.checker.getAliasedSymbol(sym)) ?? sym;
       const d = await describeSymbol(project, sym);
+      const props = await componentProps(project, sym, name).catch(() => undefined);
       const decl = sym.declarations?.[0]?.path;
-      return { name, ...d, ...(decl ? { source: sourceOf(root, path, onDisk(decl)).source ?? "this file" } : {}) };
+      return { name, ...d, ...(props ? { props } : {}), ...(decl ? { source: sourceOf(root, path, onDisk(decl)).source ?? "this file" } : {}) };
     } catch (e) {
       return { error: (e as Error).message };
     }
@@ -989,7 +999,56 @@ export interface CodeHover {
   type?: string;
   docs?: string;
   tags?: { name: string; text?: string }[];
+  /** A component's props (its first parameter's own properties): required first. */
+  props?: CodeProp[];
   error?: string;
+}
+
+export interface CodeProp {
+  name: string;
+  type: string;
+  optional?: boolean;
+  docs?: string;
+}
+
+const PROPS_MAX = 12;
+
+/**
+ * A component's props as the docs beside the list show them: its first parameter's properties
+ * declared in the project (not React's or the DOM's), required first.
+ */
+async function componentProps(project: Project, sym: TsSymbol, name: string): Promise<CodeProp[] | undefined> {
+  if (!/^[A-Z]/.test(name) || !(sym.flags & (SymbolFlags.Function | SymbolFlags.Variable | SymbolFlags.Class))) return undefined;
+  const { checker } = project;
+  const t = await checker.getTypeOfSymbol(sym);
+  if (!t) return undefined;
+  const sig = (await checker.getSignaturesOfType(t, sym.flags & SymbolFlags.Class ? SignatureKind.Construct : SignatureKind.Call))[0];
+  const param = sig && (await sig.getParameters())[0];
+  if (!param) return undefined;
+  let pt = await checker.getTypeOfSymbol(param);
+  if (pt) pt = (await checker.getNonNullableType(pt)) ?? pt;
+  if (!pt || !(pt.flags & TypeFlags.Object || pt.flags & TypeFlags.Intersection)) return undefined;
+  const own = (await checker.getPropertiesOfType(pt)).filter((p) => (p.declarations ?? []).some((d) => !d.path.includes("/node_modules/")));
+  if (!own.length) return undefined;
+  const types = await checker.getTypeOfSymbol([...own]);
+  const props = await Promise.all(
+    own.map(async (p, i): Promise<CodeProp> => {
+      const ty = types[i];
+      const text = ty ? await checker.typeToString(ty, undefined, TypeFormatFlags.UseAliasDefinedOutsideCurrentScope) : "any";
+      // (tsgo gives a property signature no docs: its declaration's own `/** … */`, from the text)
+      let docs = await checker.getDocumentationCommentOfSymbol(p).catch(() => "");
+      const decl = !docs && p.declarations?.find((d) => !d.path.includes("/node_modules/"));
+      if (decl) {
+        const node = (await decl.resolve(project).catch(() => undefined)) as TsNode | undefined;
+        const m = node && /^\s*\/\*\*([\s\S]*?)\*\//.exec(fileText(decl.path).text.slice(node.pos, node.end));
+        if (m) docs = m[1]!.replace(/^\s*\* ?/gm, "").trim();
+      }
+      docs = docs.split("\n")[0] ?? "";
+      const optional = !!(p.flags & SymbolFlags.Optional);
+      return { name: p.name, type: cut(optional ? text.replace(/ \| undefined$/, "") : text), ...(optional ? { optional } : {}), ...(docs ? { docs } : {}) };
+    }),
+  );
+  return props.sort((a, b) => Number(!!a.optional) - Number(!!b.optional)).slice(0, PROPS_MAX);
 }
 
 const KIND_NAMES: [number, string][] = [
@@ -1517,7 +1576,7 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
     if (op === "completions") return { status: 200, body: await completionsAt(resolve(p.root), p.file, p.line, p.col, p.rev, (q.get("word") ?? "").slice(0, 100), q.get("more") === "1") };
     const name = q.get("name");
     if (!name) return { status: 400, body: { error: "name is required" } };
-    return { status: 200, body: await completionDetail(resolve(p.root), p.file, p.line, p.col, name, p.rev) };
+    return { status: 200, body: await completionDetail(resolve(p.root), p.file, p.line, p.col, name, p.rev, q.get("from") ?? undefined) };
   }
   if (op === "signature") {
     const p = parseCodeNavQuery(q);

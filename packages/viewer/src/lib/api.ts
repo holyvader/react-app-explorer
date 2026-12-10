@@ -227,6 +227,8 @@ export interface CodeHover {
   type?: string;
   docs?: string;
   tags?: { name: string; text?: string }[];
+  /** A component's own props, required first (scanner's codeNav `CodeProp`). */
+  props?: { name: string; type: string; optional?: boolean; docs?: string }[];
   error?: string;
 }
 
@@ -349,8 +351,8 @@ export async function fetchCompletions(dir: string, file: string, line: number, 
 }
 
 /** The docs panel of a completion row: the name resolved at the caret (type, docs, tags, where declared). */
-export async function fetchCompletionDetail(dir: string, file: string, line: number, col: number, name: string, rev?: string): Promise<CodeHover & { source?: string }> {
-  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), name, ...(rev ? { rev } : {}) });
+export async function fetchCompletionDetail(dir: string, file: string, line: number, col: number, name: string, rev?: string, from?: string): Promise<CodeHover & { source?: string }> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), name, ...(rev ? { rev } : {}), ...(from ? { from } : {}) });
   const res = await fetch(`/api/code/completionDetail?${q}`);
   return (await res.json()) as CodeHover & { source?: string };
 }

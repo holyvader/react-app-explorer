@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { closeCodeNav, codeRequest, completionsAt, signatureHelp, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
+import { closeCodeNav, codeRequest, completionsAt, completionDetail, signatureHelp, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
 
 const root = join(import.meta.dir, "../../fixtures/next-app");
 
@@ -306,6 +306,26 @@ describe("code navigation (tsgo)", () => {
       expect(r.incomplete).toBe(true);
     } finally {
       setBuffer(root, "components/ZzTag.tsx", null);
+    }
+  }, 60_000);
+
+  test("a component's docs beside the list carry its own props, required first", async () => {
+    const src = [
+      'type P = { /** Shown above the list. */ title?: string; /** How many. */ count: number; onPick: (id: string) => void } & React.HTMLAttributes<HTMLDivElement>;',
+      "export function ZzCard(p: P) { return <div>{p.count}</div>; }",
+      "export const x = <ZzCard />;",
+      "",
+    ].join("\n");
+    setBuffer(root, "components/ZzProps.tsx", src);
+    try {
+      const d = await completionDetail(root, "components/ZzProps.tsx", 3, 20, "ZzCard", "t1");
+      expect(d.props?.map((p) => [p.name, !!p.optional])).toEqual([["count", false], ["onPick", false], ["title", true]]);
+      expect(d.props?.find((p) => p.name === "title")).toMatchObject({ type: "string", docs: "Shown above the list." });
+      // one not imported yet: from its module
+      const far = await completionDetail(root, "app/page.tsx", 16, 9, "TodoItem", "t1", "@/components/TodoItem");
+      expect(far.props?.map((p) => p.name)).toContain("todo");
+    } finally {
+      setBuffer(root, "components/ZzProps.tsx", null);
     }
   }, 60_000);
 
