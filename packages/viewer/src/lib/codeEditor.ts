@@ -88,6 +88,8 @@ interface CodeEditorState {
   side: "left" | "right";
   /** Pinned tabs (a tab's "Pin tab"): first in their group, kept by Close others / to the right / all / saved. */
   pinned: string[];
+  /** Tabs shown as a diff against HEAD (or the base branch: the Changes view's choice), editable. */
+  diff: Record<string, true>;
 }
 
 export type GroupSide = "left" | "right";
@@ -181,7 +183,7 @@ const fetchCodeNav: typeof askCodeNav = async (...args) => {
 const tabsKey = (root: string) => `rae.codeTabs:${root}`;
 const HISTORY_MAX = 100;
 
-export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0, dirty: {}, side: "left", pinned: [] }));
+export const useCodeEditor = create<CodeEditorState>(() => ({ tabs: [], caret: {}, reveal: 0, past: [], future: [], closed: [], problems: {}, written: 0, dirty: {}, side: "left", pinned: [], diff: {} }));
 
 function persist() {
   const { root, tabs, active, other, side, pinned } = useCodeEditor.getState();
@@ -200,7 +202,7 @@ function loadProject(root: string | undefined) {
   const tabs = strings(saved.tabs);
   const otherTabs = strings(saved.other?.tabs);
   const other = tabs.length && otherTabs.length ? { tabs: otherTabs, active: otherTabs.includes(saved.other?.active ?? "") ? saved.other!.active : otherTabs[0] } : undefined;
-  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], other, side: other && saved.side === "right" ? "right" : "left", caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {}, rename: undefined, dirty: {}, conflict: undefined, closing: undefined, pinned: strings(saved.pinned) });
+  useCodeEditor.setState({ root, tabs, active: tabs.includes(saved.active ?? "") ? saved.active : tabs[0], other, side: other && saved.side === "right" ? "right" : "left", caret: {}, past: [], future: [], results: undefined, busy: undefined, closed: [], palette: undefined, peek: undefined, problems: {}, rename: undefined, dirty: {}, conflict: undefined, closing: undefined, pinned: strings(saved.pinned), diff: {} });
 }
 
 const here = (): CodePos | undefined => {
@@ -228,6 +230,12 @@ export function openCode(at: CodePos, record = true) {
   persist();
 }
 
+/** A tab shown as a diff against what the Changes view compares with (HEAD by default), or as plain code again. */
+export function setTabDiff(file: string, on: boolean) {
+  const { [file]: _, ...rest } = useCodeEditor.getState().diff;
+  useCodeEditor.setState({ diff: on ? { ...rest, [file]: true } : rest });
+}
+
 /** Shows a tab already open, where its caret was (not a history step). */
 export function showTab(file: string) {
   const s = useCodeEditor.getState();
@@ -253,7 +261,9 @@ export function closeTab(file: string) {
   const { [file]: _, ...rest } = s.caret;
   const caret = elsewhere ? s.caret : rest;
   const pinned = elsewhere ? s.pinned : s.pinned.filter((t) => t !== file);
-  useCodeEditor.setState({ tabs, active, caret, pinned, reveal: s.reveal + 1, closed: [...s.closed.filter((c) => c !== file), file].slice(-HISTORY_MAX) });
+  const { [file]: _d, ...undiffed } = s.diff;
+  const diff = elsewhere ? s.diff : undiffed;
+  useCodeEditor.setState({ tabs, active, caret, pinned, diff, reveal: s.reveal + 1, closed: [...s.closed.filter((c) => c !== file), file].slice(-HISTORY_MAX) });
   if (!tabs.length && s.other) closeGroup();
   persist();
 }

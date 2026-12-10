@@ -7,6 +7,7 @@ import { isMac } from "../lib/keymap.ts";
 import { hidePanel, showPanel, usePanel } from "../lib/panel.ts";
 import { useScripts } from "../lib/scripts.ts";
 import { pickSideView } from "../lib/sideViews.ts";
+import { useGitStatus } from "../lib/gitStatus.ts";
 
 const MOD = isMac ? "⌘" : "Ctrl+";
 const SHIFT_MOD = isMac ? "⌘⇧" : "Ctrl+Shift+";
@@ -14,8 +15,8 @@ const CTRL_SHIFT = isMac ? "⌃⇧" : "Ctrl+Shift+";
 
 /**
  * The left edge, as in VS Code's activity bar: Explorer (the project's files, routes, libraries,
- * outline), Search (find in files), Changes (a comparison's changed files, else what to compare
- * with; a badge with the count), Scripts (the bottom panel's Scripts tab; a badge while some run),
+ * outline), Search (find in files), Changes (a comparison's changed files, else your changes against
+ * HEAD and what to compare with; a badge with the count), Scripts (the bottom panel's Scripts tab; a badge while some run),
  * and Settings at the foot. The active one's icon again folds the side panel away, and back.
  * ⌘⇧E / ⌘⇧F / ⌃⇧G pick the first three (App.tsx).
  */
@@ -27,7 +28,9 @@ export function ActivityBar() {
   const scriptsShown = usePanel((s) => s.open && s.tab === "scripts");
   const running = useScripts((s) => Object.values(s.runs).filter((r) => r.summary.status === "running").length);
   const comparing = !!snapshot && isComparison(snapshot);
-  const changes = comparing && snapshot.diff ? Object.keys(snapshot.diff.nodes).length + Object.keys(snapshot.diff.removed).length : 0;
+  // a comparison's changed elements; else the files changed against HEAD (or the base branch)
+  const local = useGitStatus((s) => (s.dir && s.dir === snapshot?.rootDir ? (s.status?.files.length ?? 0) : 0));
+  const changes = comparing && snapshot.diff ? Object.keys(snapshot.diff.nodes).length + Object.keys(snapshot.diff.removed).length : local;
   return (
     <Flex role="tablist" aria-label="Side views" aria-orientation="vertical" direction="column" align="center" gap="1" py="1.5" w="40px" flexShrink={0} bg="panel.bg" borderRightWidth="1px" borderColor="border">
       {snapshot && (
@@ -35,7 +38,7 @@ export function ActivityBar() {
           <Item label={`Explorer (${SHIFT_MOD}E)`} active={open && view === "project"} icon={<IconFiles />} onClick={() => pickSideView("project")} />
           <Item label={`Search (${SHIFT_MOD}F)`} active={open && view === "search"} icon={<IconSearch />} onClick={() => pickSideView("search")} />
           <Item
-            label={comparing ? `Changes (${CTRL_SHIFT}G)` : `Changes: compare with a branch or pull request (${CTRL_SHIFT}G)`}
+            label={comparing ? `Changes (${CTRL_SHIFT}G)` : `Changes: what you changed${local ? ` (${local} ${local === 1 ? "file" : "files"})` : ""}, or compare a branch (${CTRL_SHIFT}G)`}
             active={open && view === "diff"}
             icon={<IconDiff />}
             badge={changes || undefined}

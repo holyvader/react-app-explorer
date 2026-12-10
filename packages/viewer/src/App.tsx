@@ -29,6 +29,7 @@ import { StatusBar } from "./components/StatusBar.tsx";
 import { viewByKey } from "./lib/views.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
+import { startGitStatus } from "./lib/gitStatus.ts";
 import { startOutdatedCheck } from "./lib/outdated.ts";
 import { ActivityBar } from "./components/ActivityBar.tsx";
 import { FileTree } from "./components/FileTree.tsx";
@@ -141,6 +142,8 @@ export function App() {
 
   // the open project's files followed: saved changes re-read it quietly (Settings → Follow file changes)
   useEffect(() => startWatching(), []);
+  // the Changes view's list (and the editor's gutter marks against HEAD) kept up to date
+  useEffect(() => startGitStatus(), []);
   // a project built by an older version of the app (cached from before an update) is read again
   useEffect(() => startOutdatedCheck(), []);
 
