@@ -31,6 +31,7 @@ import {
 import { tags as t } from "@lezer/highlight";
 import type { CodeCompletion, CodeHover, CodeProblem } from "./api.ts";
 import { completionClass, completionParts, picking, type RaeCompletion, toOptions } from "./completion.ts";
+import { type SignatureAsk, signatureHints } from "./signatureHelp.ts";
 import { typeView } from "./typeView.ts";
 import { isJsonFile, isScriptFile, isStyleFile } from "./codeFiles.ts";
 import { type CssVariable, styleCompletion } from "./cssValues.ts";
@@ -54,6 +55,37 @@ export function lineCol(doc: Text, pos: number): { line: number; col: number } {
 export function offsetOf(doc: Text, line: number, col = 0): number {
   const l = doc.line(Math.max(1, Math.min(line, doc.lines)));
   return Math.min(l.from + Math.max(0, col), l.to);
+}
+
+/**
+ * The caret inside a string literal (a JSX attribute's too): its text from the opening quote to the
+ * caret, what string completion matches. Not in a template with `${` before the caret.
+ */
+export function stringAt(state: EditorState, node: StringNode, pos: number): { from: number; to: number; text: string; quote: string; path: boolean } | undefined {
+  if (node.name !== "String" && node.name !== "TemplateString" && node.name !== "AttributeValue" && node.name !== "JSXAttributeValue") return undefined;
+  const quote = state.sliceDoc(node.from, node.from + 1);
+  if (!/["'`]/.test(quote) || pos <= node.from) return undefined;
+  // after the closing quote: not inside
+  const end = state.sliceDoc(node.to - 1, node.to);
+  if (node.to - node.from > 1 && end === quote && pos >= node.to) return undefined;
+  const text = state.sliceDoc(node.from + 1, pos);
+  if (text.includes("\n") || (quote === "`" && text.includes("${"))) return undefined;
+  // a module path: the word is its last part (`./components/Bu` → `Bu`), what the checker lists
+  if (isModuleString(state, node)) {
+    const cut = text.lastIndexOf("/") + 1;
+    return { from: node.from + 1 + cut, to: pos, text: text.slice(cut), quote, path: true };
+  }
+  return { from: node.from + 1, to: pos, text, quote, path: false };
+}
+
+type StringNode = { name: string; from: number; to: number; parent?: StringNode | null };
+
+/** A string that names a module: `from "…"`, `import("…")`, `require("…")`. */
+function isModuleString(state: EditorState, str: StringNode): boolean {
+  const parent = str.parent;
+  if (parent?.name === "ImportDeclaration" || parent?.name === "ExportDeclaration" || parent?.name === "DynamicImport") return true;
+  const call = parent?.name === "ArgList" ? parent.parent : undefined;
+  return call?.name === "CallExpression" && /^(?:import|require)\s*\($/.test(state.sliceDoc(call.from, parent!.from + 1));
 }
 
 const IDENT = /[A-Za-z_$][\w$]*/g;
@@ -86,10 +118,7 @@ export function moduleAt(state: EditorState, pos: number): { from: number; to: n
   const node = syntaxTree(state).resolveInner(pos, 1);
   const str = node.name === "String" ? node : node.parent?.name === "String" ? node.parent : undefined;
   if (!str || str.to - str.from < 3) return undefined;
-  const parent = str.parent;
-  const call = parent?.name === "ArgList" ? parent.parent : undefined;
-  const isPath = parent?.name === "ImportDeclaration" || parent?.name === "ExportDeclaration" || (call?.name === "CallExpression" && state.sliceDoc(call.from, call.from + 6) === "import");
-  if (!isPath) return undefined;
+  if (!isModuleString(state, str)) return undefined;
   return { from: str.from + 1, to: str.to - 1, name: state.sliceDoc(str.from + 1, str.to - 1) };
 }
 
@@ -333,6 +362,8 @@ export interface CodeHooks {
   hover: (file: string, line: number, col: number) => Promise<CodeHover | undefined>;
   /** Completions for the word typed before a position (`more`: ⌃Space again). */
   completions: (file: string, line: number, col: number, word: string, more: boolean, signal: AbortSignal) => Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean }>;
+  /** Parameter hints at a position (the call around it). */
+  signature?: SignatureAsk;
   /** The docs panel of a completion row. */
   completionDetail: (file: string, line: number, col: number, name: string) => Promise<(CodeHover & { source?: string }) | undefined>;
   problems: (file: string, doc: Text) => Promise<CodeProblem[] | undefined>;
@@ -355,33 +386,49 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
   const script = isScriptFile(file);
   const style = isStyleFile(file);
   // the last answer, narrowed here as you type (asked again when it was cut, or the word moved)
-  let last: { from: number; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; line: number; col: number } | undefined;
+  let last: { from: number; mode?: "members" | "values"; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; line: number; col: number } | undefined;
   // ⌃Space again at the same word: globals and names to import match by humps too
   let moreAt: number | undefined;
+  // a string the checker had no values for: not asked again as you type in it (⌃Space still asks);
+  // known by where it starts and the line's text before it (an edit above or before it: another)
+  let noValuesIn: string | undefined;
+  const stringKey = (state: EditorState, from: number) => `${from}\u0000${state.sliceDoc(state.doc.lineAt(from).from, from)}`;
   const complete = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
     if (!hooks.checker()) return null;
-    const word = ctx.matchBefore(/[\w$]*/);
-    if (!word) return null;
-    const before = ctx.state.sliceDoc(Math.max(0, word.from - 1), word.from);
-    if (!ctx.explicit && word.from === word.to && before !== ".") return null;
     const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1);
-    if (/String|Comment/.test(node.name) && !ctx.explicit) return null;
+    // inside quotes: the values the type allows, the whole text typed so far the word (`home.ti`)
+    const str = stringAt(ctx.state, node, ctx.pos);
+    if (!str && /Comment/.test(node.name) && !ctx.explicit) return null;
+    const word = str ?? ctx.matchBefore(/[\w$]*/);
+    if (!word) return null;
+    const before = str ? "" : ctx.state.sliceDoc(Math.max(0, word.from - 1), word.from);
+    if (str) {
+      if (!ctx.explicit && noValuesIn === stringKey(ctx.state, str.from)) return null;
+    } else if (!ctx.explicit && word.from === word.to && before !== ".") return null;
     const typed = word.text;
     const more = moreAt === word.from;
-    const reuse = last && last.from === word.from && typed.startsWith(last.word) && !last.incomplete && (last.more || !more);
+    const mode = before === "." ? "members" : str ? "values" : undefined;
+    const reuse = last && last.from === word.from && last.mode === mode && typed.startsWith(last.word) && !last.incomplete && (last.more || !more);
     if (!reuse) {
       const ctl = new AbortController();
       ctx.addEventListener("abort", () => ctl.abort());
       const { line, col } = lineCol(ctx.state.doc, ctx.pos);
       const r = await hooks.completions(file, line, col, typed, more, ctl.signal).catch(() => undefined);
       if (ctx.aborted || !r) return null;
-      last = { from: word.from, word: typed, more, items: r.items, owner: r.owner, incomplete: r.incomplete, line, col };
+      last = { from: word.from, mode, word: typed, more, items: r.items, owner: r.owner, incomplete: r.incomplete, line, col };
+      if (str) noValuesIn = r.items.length || r.incomplete ? undefined : stringKey(ctx.state, str.from);
     }
     const at = last!;
-    const options = toOptions(at.items, typed, more, before === ".", ctx.state.doc, at.owner).map((o) => ({
+    // a JSX attribute's name (no `=` after it yet): picked as `name=""` / `name={}`
+    const attr = !str && node.name === "JSXIdentifier" && node.parent?.name === "JSXAttribute" && node.parent.from === node.from && !/^[\w$-]*\s*=/.test(ctx.state.sliceDoc(word.to, word.to + 80));
+    const options = toOptions(at.items, typed, more, mode, ctx.state.doc, at.owner).map((o) => ({
       ...o,
+      ...(attr ? { attr: true } : {}),
+      ...(str ? { quote: str.quote, path: str.path } : {}),
       // docs beside the list: the name as resolved at the caret; one to import has only its module
       info: async () => {
+        // a string value has no declaration of its own to show
+        if (o.value) return null;
         if (o.item.import) {
           const box = document.createElement("div");
           box.className = "rae-codev__hover";
@@ -478,6 +525,7 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     script ? autocompletion({ override: [complete], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts, optionClass: completionClass }) : [],
     style ? autocompletion({ override: [styleCompletion(/\.less$/i.test(file) ? lessCompletionSource : /\.s[ac]ss$/i.test(file) ? sassCompletionSource : cssCompletionSource, file, hooks.cssVariables)], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts }) : [],
     script || style ? Prec.highest([ctrlSpace, keymap.of(completionKeys)]) : [],
+    script && hooks.signature && !readOnly ? signatureHints(file, hooks.signature) : [],
     isJsonFile(file) && !readOnly ? linter(jsonParseLinter(), { delay: 250 }) : [],
     script ? linter(
       async (view) => {

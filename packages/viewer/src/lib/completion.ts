@@ -5,14 +5,14 @@
  * (`rankCompletions` in @rae/schema/match); the editor narrows the same list as you type, and asks
  * again only when the last answer was cut.
  */
-import { type Completion, type CompletionSection, insertCompletionText, pickedCompletion } from "@codemirror/autocomplete";
+import { type Completion, type CompletionSection, insertCompletionText, pickedCompletion, startCompletion } from "@codemirror/autocomplete";
 import type { ChangeSpec, Text } from "@codemirror/state";
 import { readSetting, writeSetting } from "./settings.ts";
 import type { EditorView } from "@codemirror/view";
 import { rankCompletions, SECTIONS, sectionOf } from "@rae/schema/match";
 import type { CodeCompletion } from "./api.ts";
 
-export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string };
+export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string; /** A string value (inside quotes). */ value?: boolean; /** Its string's quote. */ quote?: string; /** A module path's part. */ path?: boolean; /** A JSX attribute's name. */ attr?: boolean };
 
 /**
  * How much a name is used, for the list's order: each pick counts (kept, per the object's type
@@ -58,54 +58,96 @@ export function usesOf(doc: Text | undefined, owner: string | undefined, label: 
 
 const SECTION_OBJECTS: CompletionSection[] = SECTIONS.map((name, rank) => ({ name, rank }));
 const MEMBERS: CompletionSection = { name: "Members", rank: 0 };
+const VALUES: CompletionSection = { name: "Values", rank: 0 };
 
 /** The letter on a row's square. */
-const LETTERS: Record<string, string> = { function: "f", method: "m", class: "c", interface: "I", type: "T", variable: "v", constant: "v", property: "p", enum: "E", namespace: "n", keyword: "k" };
+const LETTERS: Record<string, string> = { string: "s", function: "f", method: "m", class: "c", interface: "I", type: "T", variable: "v", constant: "v", property: "p", enum: "E", namespace: "n", keyword: "k" };
 
 /** How the next pick is applied: ⇥ replaces the rest of the word too (set by the key, read by `apply`). */
 export const picking = { replaceWord: false };
 
-/** The rows for what was typed, best first; after a `.` (`members`) one section, the members. */
-export function toOptions(items: readonly CodeCompletion[], word: string, more: boolean, members = false, doc?: Text, owner?: string): RaeCompletion[] {
+/**
+ * The rows for what was typed, best first. One section after a `.` (`members`: the members) and
+ * inside quotes (`values`: the strings the type allows, `home.title`, `"sm"`).
+ */
+export function toOptions(items: readonly CodeCompletion[], word: string, more: boolean, mode?: "members" | "values", doc?: Text, owner?: string): RaeCompletion[] {
+  const members = mode === "members";
+  const values = mode === "values";
   const at = members ? owner : undefined;
-  const rows = items.map((i) => ({ ...i, ...(members ? { group: "project" as const, scope: true } : {}), uses: usesOf(doc, at, i.label, members) }));
+  const rows = items.map((i) => ({ ...i, ...(members || values ? { group: "project" as const, scope: true } : {}), uses: values ? 0 : usesOf(doc, at, i.label, members) }));
   return rankCompletions(rows, word, more).map(({ item, match }) => ({
     label: item.label,
     type: item.kind,
-    section: members ? MEMBERS : SECTION_OBJECTS[sectionOf(item)],
+    section: members ? MEMBERS : values ? VALUES : SECTION_OBJECTS[sectionOf(item)],
     item,
     ranges: match.ranges,
     owner: at,
+    ...(values ? { value: true } : {}),
     apply: applyCompletion,
   }));
 }
 
 function applyCompletion(view: EditorView, completion: Completion, from: number, to: number) {
-  const { item, owner } = completion as RaeCompletion;
-  notePick(owner, item.label);
+  const { item, owner, value, path, attr } = completion as RaeCompletion;
+  if (!value) notePick(owner, item.label);
   let end = to;
   if (picking.replaceWord) {
     const line = view.state.doc.lineAt(to);
-    end = to + (/^[\w$]*/.exec(line.text.slice(to - line.from))?.[0].length ?? 0);
+    // a value: the rest of the string up to its closing quote (a path: its part, up to a `/`); else the rest of the name
+    end = to + ((path ? /^[^"'`\n/]*/ : value ? /^[^"'`\n]*/ : /^[\w$]*/).exec(line.text.slice(to - line.from))?.[0].length ?? 0);
   }
-  view.dispatch({ ...insertCompletionText(view.state, item.insert ?? item.label, from, end), annotations: pickedCompletion.of(completion), userEvent: "input.complete" });
+  // a folder: `name/`, and its files listed at once (a `/` already there is stepped over)
+  const folder = path && item.kind === "folder";
+  const slash = folder && view.state.sliceDoc(end, end + 1) !== "/" ? "/" : "";
+  // (a value comes escaped for a string already: `say \"hi\"`)
+  const name = item.insert ?? item.label;
+  // a prop: `name=""` and its values listed, `name={}`; a boolean, or one of unknown type: the name
+  const tail = attr && item.kind === "property" ? (item.attr ? ATTR_TAIL[item.attr] : attributeValue(item.type)) : "";
+  const text = name + slash + tail;
+  const spec = insertCompletionText(view.state, text, from, end);
+  const caret = folder && !slash ? from + text.length + 1 : tail ? from + name.length + 2 : undefined;
+  view.dispatch({ ...spec, ...(caret !== undefined ? { selection: { anchor: caret } } : {}), annotations: pickedCompletion.of(completion), userEvent: "input.complete" });
+  if (folder || tail === '=""') startCompletion(view);
   // not imported yet: the import too (the same undo step: history joins quick changes)
   if (item.import) {
-    const change = importChange(view.state.doc, item.label, item.import, item.kind === "interface" || item.kind === "type");
+    const change = importChange(view.state.doc, item.label, item.import, item.kind === "interface" || item.kind === "type", item.importDefault);
     if (change) view.dispatch({ changes: change, userEvent: "input.complete" });
   }
 }
 
+const ATTR_TAIL = { string: '=""', expr: "={}", bare: "" } as const;
+
 /**
- * The change that imports `name` from `module`: into the file's import of that module when it has
+ * What a picked JSX attribute gets after its name, by its printed type (when the checker didn't say): a string (or strings) `=""`, a
+ * boolean nothing (`disabled`), anything else `={}`; nothing when the type isn't known.
+ */
+export function attributeValue(type: string | undefined): "" | '=""' | "={}" {
+  if (!type) return "";
+  const t = type.replace(/ \| undefined$/, "").replace(/^undefined \| /, "");
+  if (t === "boolean" || t === "true" || t === "false") return "";
+  // (a long union comes cut: `"a" | "b" | "c…`, judged by its whole parts)
+  const parts = t.endsWith("…") ? t.split(" | ").slice(0, -1) : t.split(" | ");
+  if (!parts.length) return "";
+  if (parts.every((x) => x === "string" || /^"(?:[^"\\]|\\.)*"$/.test(x) || /^`[^`]*`$/.test(x))) return '=""';
+  return "={}";
+}
+
+/**
+ * The change that imports `name` from `module` (`asDefault`: its default export, `import name from`): into the file's import of that module when it has
  * one (`import { a } from "m"` → `{ a, name }`), else a new line after the last import, in the
  * file's quotes and semicolons. Undefined when it's imported already.
  */
-export function importChange(doc: Text, name: string, module: string, typeOnly: boolean): ChangeSpec | undefined {
+export function importChange(doc: Text, name: string, module: string, typeOnly: boolean, asDefault = false): ChangeSpec | undefined {
   const text = doc.toString();
   const esc = module.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (asDefault) {
+    // imported by that name already; else into the module's `import { … }` as `name, { … }`
+    if (new RegExp(`import\\s+(?:type\\s+)?${name.replace(/\$/g, "\\$")}(?![\\w$])[^;\\n]*?from\\s*(["'])${esc}\\1`).test(text)) return undefined;
+    const braces = new RegExp(`import\\s+(type\\s+)?\\{[^}]*\\}\\s*from\\s*(["'])${esc}\\2`).exec(text);
+    if (braces && !braces[1]) return { from: braces.index + "import ".length, insert: `${name}, ` };
+  }
   const named = new RegExp(`import\\s+(type\\s+)?(?:[\\w$]+\\s*,\\s*)?\\{([^}]*)\\}\\s*from\\s*(["'])${esc}\\3`, "g");
-  for (const m of text.matchAll(named)) {
+  for (const m of asDefault ? [] : text.matchAll(named)) {
     const names = m[2]!.split(",").map((n) => n.trim().replace(/^type\s+/, "").split(/\s+as\s+/).pop());
     if (names.includes(name)) return undefined;
     // a value into an `import type { … }` would be wrong: a new import instead
@@ -120,7 +162,7 @@ export function importChange(doc: Text, name: string, module: string, typeOnly: 
   const imports = [...text.matchAll(/^import\b[^;]*?(?:from\s*)?(["'])[^"'\n]+\1;?[^\S\n]*$/gm)];
   const quote = imports[0]?.[1] ?? '"';
   const semi = imports.length ? imports[0]![0].trimEnd().endsWith(";") : true;
-  const line = `import ${typeOnly ? "type " : ""}{ ${name} } from ${quote}${module}${quote}${semi ? ";" : ""}`;
+  const line = `import ${typeOnly ? "type " : ""}${asDefault ? name : `{ ${name} }`} from ${quote}${module}${quote}${semi ? ";" : ""}`;
   const last = imports.at(-1);
   if (last) return { from: last.index + last[0].length, insert: `\n${line}` };
   // none yet: after a leading directive ("use client"), else at the top

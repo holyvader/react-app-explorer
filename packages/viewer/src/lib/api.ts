@@ -230,6 +230,22 @@ export interface CodeHover {
   error?: string;
 }
 
+/** Parameter hints at a position (scanner's codeNav `CodeSignatureHelp`). */
+export interface CodeSignatureHelp {
+  signatures?: { name: string; params: { label: string; docs?: string }[]; returns?: string; docs?: string }[];
+  active?: number;
+  param?: number;
+  line?: number;
+  col?: number;
+  error?: string;
+}
+
+export async function fetchSignature(dir: string, file: string, line: number, col: number, rev?: string, signal?: AbortSignal, explicit = false): Promise<CodeSignatureHelp> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}), ...(explicit ? { explicit: "1" } : {}) });
+  const res = await fetch(`/api/code/signature?${q}`, { signal });
+  return (await res.json()) as CodeSignatureHelp;
+}
+
 /** The type and docs of the name at a position (the Code view's hover). */
 export async function fetchHover(dir: string, file: string, line: number, col: number, rev?: string, signal?: AbortSignal): Promise<CodeHover> {
   const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}) });
@@ -309,6 +325,10 @@ export interface CodeCompletion {
   source?: string;
   /** Not imported yet: the module picking it imports it from. */
   import?: string;
+  /** That module's default export: `import Name from`. */
+  importDefault?: boolean;
+  /** A JSX attribute's value, by its type: `name=""`, `name={}`, the name alone. */
+  attr?: "string" | "expr" | "bare";
   params?: string;
   type?: string;
   deprecated?: boolean;
