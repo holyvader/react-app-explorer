@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { projectFile } from "../src/lib/codeFiles.ts";
+import { insideProject, projectFile } from "../src/lib/codeFiles.ts";
 
 describe("projectFile: the Code view's tabs are files inside the project, relative", () => {
   const root = "/work/app";
@@ -20,5 +20,16 @@ describe("projectFile: the Code view's tabs are files inside the project, relati
     expect(projectFile(undefined, "/work/app/x.ts")).toBeUndefined();
     expect(projectFile(root, "")).toBeUndefined();
     expect(projectFile(root, 42)).toBeUndefined();
+  });
+});
+
+describe("insideProject", () => {
+  test("relative paths inside the scanned folder only", () => {
+    expect(insideProject("src/a.ts")).toBe(true);
+    expect(insideProject("..config.ts")).toBe(true);
+    expect(insideProject("../../packages/analytics/src/x.ts")).toBe(false);
+    expect(insideProject("/abs/x.ts")).toBe(false);
+    expect(insideProject("C:\\x.ts")).toBe(false);
+    expect(insideProject("")).toBe(false);
   });
 });
