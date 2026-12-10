@@ -5,7 +5,7 @@ import { openLinked } from "./follow.ts";
 import { fuzzyScore } from "../../lib/fuzzy.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
 import { hasCode } from "../../lib/nodeDiff.ts";
-import { opensInCode } from "../../lib/codeFiles.ts";
+import { insideProject, opensInCode } from "../../lib/codeFiles.ts";
 import { useExplorer } from "../../store.ts";
 
 const LIMIT = 60;
@@ -51,7 +51,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
 
-  const files = useMemo(() => (snapshot ? Object.values(snapshot.nodes).filter((n) => n.kind === "module" && opensInCode(n)) : []), [snapshot]);
+  const files = useMemo(() => (snapshot ? Object.values(snapshot.nodes).filter((n) => n.kind === "module" && opensInCode(n) && insideProject(n.filePath)) : []), [snapshot]);
   const fileIds = useMemo(() => new Map(files.map((n) => [n.filePath, n.id])), [files]);
   const symbols = useMemo(() => {
     if (!snapshot || !file) return [] as GraphNode[];
@@ -62,7 +62,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
 
   const declarations = useMemo(() => {
     if (!snapshot || palette !== "project") return [] as GraphNode[];
-    return Object.values(snapshot.nodes).filter((n) => n.kind !== "module" && n.kind !== "external" && n.kind !== "route" && n.loc && hasCode(n));
+    return Object.values(snapshot.nodes).filter((n) => n.kind !== "module" && n.kind !== "external" && n.kind !== "route" && n.loc && hasCode(n) && insideProject(n.filePath));
   }, [snapshot, palette]);
 
   const items = useMemo((): Item[] => {
