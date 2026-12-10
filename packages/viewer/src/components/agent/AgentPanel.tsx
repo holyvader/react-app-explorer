@@ -1,9 +1,9 @@
-import { ActionIconButton, Box, Button, chakra, EmptyState, Flex, Panel, PanelBar, SegmentedControl, Spinner, TagChip, Text, Textarea, textPx } from "@rae/design-system";
+import { ActionIconButton, Box, Button, chakra, EmptyState, Flex, Panel, PanelBar, Select, Spinner, TagChip, Text, Textarea, textPx } from "@rae/design-system";
 import { IconAgent, IconArrowUp, IconBack, IconCheck, IconClose, IconFile, IconHistory, IconLibrary, IconNewChat, IconPermission, IconRepeat, IconRescan, IconScripts, IconSearch, IconStop, IconWarning } from "@rae/design-system/icons";
 import type { AgentMode } from "@rae/schema";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AgentRef, elementForPath, SELECTION_MAX, selectionKey, selectionRefs } from "../../lib/agentRefs.ts";
-import { type AgentItem, fromRecord, MODE_LABEL, MODE_PLACEHOLDER, MODES, useAgent } from "../../lib/agent.ts";
+import { type AgentItem, fromRecord, MODE_HINT, MODE_LABEL, MODE_PLACEHOLDER, modesOffered, useAgent } from "../../lib/agent.ts";
 import { runLoop, stopLoop, useLoop } from "../../lib/agentLoop.ts";
 import { totalCost } from "../../lib/followClaude.ts";
 import { keyHint } from "../../lib/keymap.ts";
@@ -572,6 +572,7 @@ function Composer() {
   const selected = useExplorer((s) => s.selection.length);
   const selectionOff = useAgent((s) => !!s.selectionOff);
   const focusToken = useAgent((s) => s.focusToken);
+  const allowBypass = useAgent((s) => s.allowBypass);
   const mode = useAgent((s) => s.mode);
   const revising = useAgent((s) => s.revising);
   const insert = useAgent((s) => s.insert);
@@ -603,7 +604,8 @@ function Composer() {
     else void send(text);
     setText("");
   };
-  const cycleMode = () => setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]!);
+  const offered = modesOffered(allowBypass, mode);
+  const cycleMode = () => setMode(offered[(offered.indexOf(mode) + 1) % offered.length]!);
   const placeholder = running
     ? "Claude is working…"
     : revising && mode === "plan"
@@ -628,6 +630,11 @@ function Composer() {
             <RefChip key={r.id} r={r} linkable onRemove={() => detach(r.id)} />
           ))}
         </Flex>
+      )}
+      {mode === "bypass" && (
+        <Text mb="2" fontSize={textPx(11.5)} color="red.fg" role="note">
+          Bypass permissions: Claude edits and runs commands without asking you.
+        </Text>
       )}
       {armed && (
         <Flex align="center" gap="1.5" h="22px" mb="2" pl="2" pr="0.5" rounded="l1" bg="bg.subtle" borderWidth="1px" borderColor="border.muted" fontSize={textPx(11.5)} role="group" aria-label="Loop armed">
@@ -681,8 +688,16 @@ function Composer() {
         </Box>
       </Box>
       <Flex align="center" gap="2" mt="2">
-        <Box title={`Mode (${keyHint("modeCycle")} cycles it)`}>
-          <SegmentedControl label="Mode" value={mode} onValueChange={(v) => setMode(v as AgentMode)} options={MODES.map((m) => ({ value: m, label: MODE_LABEL[m], disabled: busy }))} />
+        <Box title={`${MODE_LABEL[mode]}: ${MODE_HINT[mode]} (${keyHint("modeCycle")} cycles the modes)`} data-mode={mode}>
+          <Select
+            size="xs"
+            label="Mode"
+            width="150px"
+            value={mode}
+            disabled={busy}
+            onValueChange={(v) => setMode(v as AgentMode)}
+            options={offered.map((m) => ({ value: m, label: MODE_LABEL[m], group: m === "ask" || m === "plan" ? "Look" : "Change" }))}
+          />
         </Box>
         <AgentPicker disabled={busy} />
         <LoopOptions disabled={busy} />

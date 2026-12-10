@@ -56,6 +56,7 @@ export function echoOptions(o: Options): string {
   const settings = typeof o.settings === "object" ? o.settings : undefined;
   const picked: Record<string, unknown> = {
     permissionMode: o.permissionMode,
+    allowDangerouslySkipPermissions: o.allowDangerouslySkipPermissions,
     agent: o.agent,
     model: o.model,
     disallowedTools: o.disallowedTools,
@@ -95,7 +96,13 @@ async function* run(prompt: string, o: Options): AsyncGenerator<SDKMessage> {
   const ask = async (tool: string, input: Record<string, unknown>, id: string): Promise<{ behavior: string; interrupt?: boolean }> =>
     (await o.canUseTool?.(tool, input, { signal: signal ?? new AbortController().signal, toolUseID: id } as never)) ?? { behavior: "deny" };
 
-  yield msg({ type: "system", subtype: "init", model: o.model ?? "fake-model", cwd, permissionMode: o.permissionMode ?? "default", tools: [], mcp_servers: [], apiKeySource: "none", claude_code_version: "fake", slash_commands: [] });
+  // `[[ranas <mode>]]`: Claude Code reports another mode than asked (auto mode not available…)
+  const ranAs = parseDirectives(prompt).find((d) => d.name === "ranas")?.args[0];
+  const mode = ranAs ?? o.permissionMode ?? "default";
+  // as Claude Code: edits ask in default mode; commands ask unless bypassing (or auto, whose classifier allows)
+  const editsAsk = mode === "default";
+  const commandsAsk = mode !== "bypassPermissions" && mode !== "auto";
+  yield msg({ type: "system", subtype: "init", model: o.model ?? "fake-model", cwd, permissionMode: mode, tools: [], mcp_servers: [], apiKeySource: "none", claude_code_version: "fake", slash_commands: [] });
   yield text(echoOptions(o));
   const turn = promptTurn(prompt);
   let last = "Done.";
@@ -111,6 +118,11 @@ async function* run(prompt: string, o: Options): AsyncGenerator<SDKMessage> {
       const id = `fake-${randomUUID()}`;
       const abs = join(cwd, rel);
       yield toolUse(id, "Edit", { file_path: abs, old_string: "", new_string: "// fake edit" });
+      if (editsAsk && (await ask("Edit", { file_path: abs, old_string: "", new_string: "// fake edit" }, id)).behavior !== "allow") {
+        yield toolResult(id, true);
+        yield text((last = "fake-edit denied"));
+        continue;
+      }
       mkdirSync(dirname(abs), { recursive: true });
       appendFileSync(abs, `// fake edit ${++edits}\n`);
       for (const matcher of o.hooks?.PostToolUse ?? []) {
@@ -123,7 +135,7 @@ async function* run(prompt: string, o: Options): AsyncGenerator<SDKMessage> {
       const command = d.args.join(" ");
       const id = `fake-${randomUUID()}`;
       yield toolUse(id, "Bash", { command });
-      const r = await ask("Bash", { command }, id);
+      const r = commandsAsk ? await ask("Bash", { command }, id) : { behavior: "allow" };
       yield toolResult(id, r.behavior !== "allow");
       yield text((last = `fake-bash ${r.behavior === "allow" ? "allowed" : "denied"}`));
     } else if (d.name === "plan") {

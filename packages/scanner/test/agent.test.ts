@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { agentRunning, answerPermission, createFollower, findClaude, modeOptions, parseAgentRequest, PLAN_DENY, PLAN_FALLBACK, plansDirectoryFor, resolvePlanText, runAgent, stopAgent, summarize, toEvents, type AgentEvent } from "../src/agent.ts";
+import { agentRunning, answerPermission, appendPrompt, MODE_RULES, createFollower, findClaude, modeOptions, parseAgentRequest, PLAN_DENY, PLAN_FALLBACK, plansDirectoryFor, resolvePlanText, runAgent, stopAgent, summarize, toEvents, type AgentEvent } from "../src/agent.ts";
+import { AGENT_MODES } from "@rae/schema";
 
 // A stand-in for the SDK's query(): plays a scripted session against the options runAgent passes.
 type Script = (options: Options) => AsyncGenerator<SDKMessage>;
@@ -362,6 +363,19 @@ describe("modes, agents, skills", () => {
     expect(modeOptions({ mode: "plan" }, dir)).toMatchObject({ permissionMode: "plan", disallowedTools: ["AskUserQuestion"] });
     expect(modeOptions({}, dir)).toMatchObject({ permissionMode: "acceptEdits", disallowedTools: ["AskUserQuestion"] });
     expect(modeOptions({}, dir)).not.toHaveProperty("settings");
+    expect(modeOptions({ mode: "default" }, dir)).toMatchObject({ permissionMode: "default", disallowedTools: ["AskUserQuestion"] });
+    expect(modeOptions({ mode: "auto" }, dir)).toMatchObject({ permissionMode: "auto", disallowedTools: ["AskUserQuestion"] });
+    expect(modeOptions({ mode: "edit" }, dir)).not.toHaveProperty("allowDangerouslySkipPermissions");
+    expect(modeOptions({ mode: "bypass" }, dir)).toMatchObject({ permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true });
+  });
+  test("each mode's rules are told to Claude after the app's own prompt", () => {
+    for (const m of AGENT_MODES) expect(appendPrompt(m)).toEndWith(MODE_RULES[m]);
+    expect(appendPrompt(undefined)).toContain("Mode: Accept edits.");
+    expect(appendPrompt("default")).toContain("don't retry it another way");
+  });
+  test("a request's mode must be one of the modes", () => {
+    for (const m of AGENT_MODES) expect(parseAgentRequest({ path: "/p", prompt: "x", mode: m })).toMatchObject({ mode: m });
+    expect(parseAgentRequest({ path: "/p", prompt: "x", mode: "dontAsk" })).toHaveProperty("error");
   });
   test("skillsOff → settings.skillOverrides; none off → no settings", () => {
     expect(modeOptions({ skillsOff: ["greet"] }, dir).settings).toEqual({ skillOverrides: { greet: "off" } });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { AgentEvent } from "@rae/schema";
-import { type Conversation, EMPTY_CONVERSATION, reduceAgent } from "../src/lib/agent.ts";
+import { type Conversation, EMPTY_CONVERSATION, modeMismatch, modesOffered, reduceAgent } from "../src/lib/agent.ts";
 import { parseBlocks } from "../src/lib/markdown.ts";
 import { reveal } from "../src/lib/reveal.ts";
 import { elementForPath, refsOf, selectionKey, selectionRefs, withRefs } from "../src/lib/agentRefs.ts";
@@ -262,5 +262,20 @@ describe("fix round 2", () => {
     expect(followed(session)).toEqual({ dir: "/p", settings: {}, key: "/p|worktree", session: true });
     // a branch is read from git: not followed
     expect(followed({ ...base, commit: { sha: "x" } } as never)).toBeUndefined();
+  });
+});
+
+describe("modes", () => {
+  test("Bypass permissions is offered only once allowed (or while it's the mode)", () => {
+    expect(modesOffered(false, "edit")).toEqual(["ask", "plan", "default", "edit", "auto"]);
+    expect(modesOffered(true, "edit")).toContain("bypass");
+    expect(modesOffered(false, "bypass")).toContain("bypass");
+  });
+  test("a note only when Claude Code ran in another mode than asked", () => {
+    expect(modeMismatch("edit", "acceptEdits")).toBeUndefined();
+    expect(modeMismatch("ask", "default")).toBeUndefined();
+    expect(modeMismatch("auto", undefined)).toBeUndefined();
+    expect(modeMismatch("auto", "default")).toBe("Claude Code ran in Ask before edits, not Auto: auto mode isn't available for this account or project.");
+    expect(modeMismatch("bypass", "acceptEdits")).toContain("don't allow bypassing permissions");
   });
 });

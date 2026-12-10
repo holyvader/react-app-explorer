@@ -30,6 +30,7 @@ import { FORMAT_ON_SAVE_KEY } from "../../lib/formatter.ts";
 import { usePersistentState } from "../../lib/settings.ts";
 import { type Keymap, KEYMAPS, useKeymap } from "../../lib/keymap.ts";
 import { useExplorer } from "../../store.ts";
+import { useAgent } from "../../lib/agent.ts";
 import { EDITOR_LANGUAGES, resetEditorThemes, setEditorDefaultTheme, setEditorLanguageTheme, useEditorThemes } from "../../lib/editorThemes.ts";
 import { EditorPreview, TokenCustomizer } from "./EditorColours.tsx";
 import { languageValue, useDefaultOptions, useLanguageOptions } from "../../lib/editorThemeOptions.ts";
@@ -40,7 +41,7 @@ const LAYOUT_MODES = [
   { value: "tree", label: "Tree" },
   { value: "square", label: "Squares" },
 ];
-const SECTIONS = ["Appearance", "Project", "Diagram", "Code health", "Editor", "Editor colours", "This diagram"] as const;
+const SECTIONS = ["Appearance", "Project", "Diagram", "Code health", "Editor", "Editor colours", "Claude", "This diagram"] as const;
 type Section = (typeof SECTIONS)[number];
 
 /**
@@ -137,6 +138,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const bigFile = useExplorer((s) => s.bigFile);
   const layoutMode = useExplorer((s) => s.layoutMode);
   const watchFiles = useExplorer((s) => s.watchFiles);
+  const allowBypass = useAgent((s) => s.allowBypass);
   const hasDiagram = useExplorer((s) => s.visible.length > 0);
   const { setShowAssets, setAnimateEdges, setConfirmAbove, setAddWithFile, setBigFile, setLayoutMode, clear, setSettingsOpen } = useExplorer.getState();
 
@@ -216,6 +218,14 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       hint: "Saved changes re-read the project in the background: only the files that changed (the working tree, or a comparison with uncommitted changes)",
       keywords: "watch watcher rescan refresh reload live auto files changes",
       switch: { checked: watchFiles, onChange: (on: boolean) => useExplorer.getState().setWatchFiles(on) },
+    },
+    {
+      id: "allow-bypass",
+      section: "Claude",
+      label: "Offer Bypass permissions mode",
+      hint: "Adds it to the Claude panel's modes: Claude then runs commands and edits without asking you. Off by default, as in Claude Code",
+      keywords: "claude agent mode permissions bypass dangerously skip yolo auto approve",
+      switch: { checked: allowBypass, onChange: (on: boolean) => useAgent.getState().setAllowBypass(on) },
     },
     {
       id: "layout",
