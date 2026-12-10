@@ -1,6 +1,7 @@
-import { IconChevronDown, IconChevronRight, IconClose, IconFolder, IconLibrary } from "@rae/design-system/icons";
+import { IconChevronDown, IconChevronRight, IconClose, IconFolder, IconLibrary, IconStyleFile } from "@rae/design-system/icons";
 import { type KeyboardEvent, type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { buildTree, changesTree, openKeys, type TreeNode, visibleRows } from "../../graph/tree.ts";
+import { isStyleFile } from "../../lib/codeFiles.ts";
 import { bigFileOf, fileSize } from "../../lib/bigFile.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import type { NodeKind } from "@rae/schema";
@@ -62,22 +63,25 @@ export interface ElementTreeProps {
 
 const TICK: Record<TickState, string> = { off: "", on: "✓", all: "✓", file: "–", partial: "–" };
 
-/** The filter's kind chips, in this order (only kinds the project has are offered). */
-const KIND_FILTERS: { kind: NodeKind; label: string }[] = [
+/** What the filter's chips pick: an element kind, or `style` (CSS-like files, apart from the script files). */
+type FilterKind = NodeKind | "style";
+
+/** The filter's kind chips, in this order (only kinds the project has are offered). Routes have their own section. */
+const KIND_FILTERS: { kind: FilterKind; label: string }[] = [
   { kind: "component", label: "Components" },
   { kind: "hook", label: "Hooks" },
   { kind: "function", label: "Functions" },
   { kind: "serverAction", label: "Server actions" },
   { kind: "type", label: "Types" },
-  { kind: "route", label: "Routes" },
   { kind: "module", label: "Files" },
+  { kind: "style", label: "Styles" },
   { kind: "external", label: "Libraries" },
 ];
 
-/** A row's element kind, for the kind filter: files are modules, libraries externals; folders and groups none. */
-function kindOfRow(n: TreeNode, nodes: Record<string, { kind: NodeKind }> | undefined): NodeKind | undefined {
+/** A row's kind, for the kind filter: files are modules (stylesheets `style`), libraries externals; folders and groups none. */
+function kindOfRow(n: TreeNode, nodes: Record<string, { kind: NodeKind }> | undefined): FilterKind | undefined {
   if (n.kind === "route") return "route";
-  if (n.kind === "file") return "module";
+  if (n.kind === "file") return isStyleFile(n.path) ? "style" : "module";
   if (n.kind === "library") return "external";
   if (n.kind === "decl" && n.id) return nodes?.[n.id]?.kind;
   return undefined;
@@ -105,12 +109,18 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
   // the text after the commands' prefix, when the filter starts with it
   const command = commands && query.startsWith(commands.prefix) ? query.slice(commands.prefix.length).trim() : null;
   // the filter's kinds: none chosen = every kind
-  const [kinds, setKinds] = useState<ReadonlySet<NodeKind>>(new Set());
+  const [kinds, setKinds] = useState<ReadonlySet<FilterKind>>(new Set());
   // the filter box hidden: its text and kinds no longer filter
   if (hideFilter && query) setQuery("");
   if (hideFilter && kinds.size) setKinds(new Set());
-  const presentKinds = useMemo(() => new Set(Object.values(snapshot?.nodes ?? {}).map((n) => n.kind)), [snapshot]);
-  const accept = useMemo(() => (kinds.size ? (n: TreeNode) => kinds.has(kindOfRow(n, snapshot?.nodes) as NodeKind) : undefined), [kinds, snapshot]);
+  const presentKinds = useMemo(() => {
+    const out = new Set<FilterKind>();
+    for (const n of Object.values(snapshot?.nodes ?? {})) out.add(n.kind === "module" && isStyleFile(n.filePath) ? "style" : n.kind);
+    return out;
+  }, [snapshot]);
+  const accept = useMemo(() => (kinds.size ? (n: TreeNode) => kinds.has(kindOfRow(n, snapshot?.nodes) as FilterKind) : undefined), [kinds, snapshot]);
+  // only files (or styles) asked for: nothing inside a file can match, so files don't open
+  const filesOnly = kinds.size > 0 && [...kinds].every((k) => k === "module" || k === "style");
   const list = useRef<HTMLDivElement>(null);
   // the last row picked: ⇧-click picks the run from it
   const pickAnchor = useRef<string | null>(null);
@@ -131,7 +141,8 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
   const filterKey = `${query}|${[...kinds].join(",")}`;
   const [closed, setClosed] = useState<{ filter: string; keys: ReadonlySet<string> }>({ filter: "", keys: new Set() });
   const closedNow = closed.filter === filterKey ? closed.keys : undefined;
-  const { rows, truncated } = useMemo(() => visibleRows(roots, open, query, keep, accept, closedNow), [roots, open, query, keep, accept, closedNow]);
+  const shownRoots = useMemo(() => (filesOnly ? withoutFileChildren(roots) : roots), [roots, filesOnly]);
+  const { rows, truncated } = useMemo(() => visibleRows(shownRoots, open, query, keep, accept, closedNow), [shownRoots, open, query, keep, accept, closedNow]);
 
   // browse mode: a newly selected element's row comes into sight (its folders opened)
   const [revealed, setRevealed] = useState<string>();
@@ -259,7 +270,7 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
       {command === null && (
         <div className="rae-tree-kinds" hidden={hideFilter} role="group" aria-label="Filter by kind">
           {KIND_FILTERS.filter((k) => presentKinds.has(k.kind)).map((k) => {
-            const Icon = KIND_META[k.kind].icon;
+            const Icon = k.kind === "style" ? IconStyleFile : KIND_META[k.kind].icon;
             const on = kinds.has(k.kind);
             return (
               <button
@@ -424,4 +435,9 @@ function pathTo(roots: TreeNode[], id: string): string[] | undefined {
     return undefined;
   };
   return walk(roots, []);
+}
+
+/** The tree with files' declarations left out (the kind filter on files only). */
+function withoutFileChildren(nodes: TreeNode[]): TreeNode[] {
+  return nodes.map((n) => (n.kind === "file" ? (n.children.length ? { ...n, children: [] } : n) : n.children.length ? { ...n, children: withoutFileChildren(n.children) } : n));
 }
