@@ -101,6 +101,6 @@ describe("edge menu", () => {
   });
 });
 
-test("key hints follow the keymap", () => {
-  expect(keyHint("rename")).toBe("F2");
+test("key hints follow the keymap (JetBrains unless VS Code was picked)", () => {
+  expect(keyHint("rename")).toBe("Shift+F6");
 });

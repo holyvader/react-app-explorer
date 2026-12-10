@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { SyntaxKind } from "typescript/ast";
 import { getNameOfDeclaration } from "typescript/ast/utils";
-import { API, type Project, type Snapshot as TsSnapshot, type Symbol as TsSymbol, SymbolFlags, type Type as TsType, TypeFormatFlags } from "typescript/async";
+import { API, type Project, type Signature as TsSignature, SignatureKind, TypeFlags, type Snapshot as TsSnapshot, type Symbol as TsSymbol, SymbolFlags, type Type as TsType, TypeFormatFlags } from "typescript/async";
 import { type CompletionGroup, rankCompletions } from "@rae/schema/match";
 import { formatterFor, formatText } from "./formatter.ts";
 import { legacyConfigLayer } from "./tsconfigCompat.ts";
@@ -48,6 +48,10 @@ interface Session {
   rev?: string;
   timer?: ReturnType<typeof setTimeout>;
   queue: Promise<unknown>;
+  /** Completion requests made: one overtaken by a newer before its turn isn't run (the editor dropped it). */
+  asked?: number;
+  /** Parameter hint requests made: the same. */
+  hinted?: number;
   /** Unsaved buffers (absolute path → text), as the Code view's editor has them. */
   buffers: Map<string, string>;
   /** Every path ever given a buffer: the checker keeps a layer over them, so it's always given all
@@ -350,6 +354,10 @@ export interface CodeCompletion {
   source?: string;
   /** Not imported yet: the module picking it imports it from. */
   import?: string;
+  /** That module's default export: `import Name from`. */
+  importDefault?: boolean;
+  /** A JSX attribute's value, by its type: `name=""` (strings), `name={}`, or the name alone (a boolean). */
+  attr?: "string" | "expr" | "bare";
   /** A function's parameters (`<T>(key: string, initial: T)`) and what it returns. */
   params?: string;
   type?: string;
@@ -358,9 +366,11 @@ export interface CodeCompletion {
   own?: boolean;
 }
 
-const COMPLETION_KINDS: Record<number, string> = { 2: "method", 3: "function", 4: "function", 5: "property", 6: "variable", 7: "class", 8: "interface", 9: "namespace", 10: "property", 13: "enum", 14: "keyword", 20: "enum", 21: "constant", 22: "type", 25: "type" };
+const COMPLETION_KINDS: Record<number, string> = { 17: "file", 19: "folder", 2: "method", 3: "function", 4: "function", 5: "property", 6: "variable", 7: "class", 8: "interface", 9: "namespace", 10: "property", 13: "enum", 14: "keyword", 20: "enum", 21: "constant", 22: "type", 25: "type" };
 /** Sent at most; past it the list is `incomplete` and the editor asks again as you type. */
 const COMPLETIONS_MAX = 200;
+/** A member list or a string's values: sent whole up to this, the editor narrowing them. */
+const VALUES_MAX = 3000;
 /** Rows given their signature, type and deprecation (about a screen and a half). */
 const DETAIL_MAX = 40;
 const TYPE_MAX = 160;
@@ -499,14 +509,110 @@ async function receiverOf(project: Awaited<ReturnType<typeof prepare>>["project"
   return { ids, name, types };
 }
 
-export function completionsAt(root: string, file: string, line: number, col: number, rev?: string, word = "", more = false): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string }> {
+/** How a prop of this type is written in JSX: strings `=""`, booleans alone, anything else `={}`. */
+async function attrStyle(project: Awaited<ReturnType<typeof prepare>>["project"], type: TsType): Promise<"string" | "expr" | "bare"> {
+  const t = await project.checker.getNonNullableType(type);
+  const parts = t.isUnionType() ? await t.getTypes() : [t];
+  if (parts.every((p) => p.flags & TypeFlags.BooleanLike)) return "bare";
+  if (parts.every((p) => p.flags & TypeFlags.StringLike)) return "string";
+  return "expr";
+}
+
+/** A program's files by their path without extension (and `/index`), by their last part: per file list. */
+let fileIndex: { key: string; byLast: Map<string, { bare: string; file: string }[]> } | undefined;
+async function filesByLastPart(project: Awaited<ReturnType<typeof prepare>>["project"]) {
+  const all = await project.program.getSourceFileNames();
+  // (the program changes with each edit; its files rarely: known by their count and ends)
+  const key = `${all.length}\u0000${all[0]}\u0000${all[all.length - 1]}`;
+  if (fileIndex?.key !== key) {
+    const byLast = new Map<string, { bare: string; file: string }[]>();
+    for (const file of all) {
+      const bare = file.replace(/\.(?:d\.)?[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
+      // (lower-cased: the checker's paths are, on a case-insensitive disk)
+      const last = bare.slice(bare.lastIndexOf("/") + 1).toLowerCase();
+      let list = byLast.get(last);
+      if (!list) byLast.set(last, (list = []));
+      list.push({ bare, file });
+    }
+    fileIndex = { key, byLast };
+  }
+  return fileIndex.byLast;
+}
+
+/**
+ * A project module's exports, found by the path an import from `path` names it (`./btn`,
+ * `@/components/Button`); a package's or one not found: none.
+ */
+async function moduleExports(project: Project, path: string, mod: string): Promise<ReadonlyMap<string, TsSymbol> | undefined> {
+  try {
+    const byLast = await filesByLastPart(project);
+    // `./btn` from this file's folder; an alias (`@/x`, `#/x`, `~/x`): its path after the alias
+    const tail = mod.startsWith(".") ? join(dirname(path), mod).split(sep).join("/") : `/${mod.replace(/^(?:@|#|~)\//, "")}`;
+    const found = (byLast.get(tail.slice(tail.lastIndexOf("/") + 1).toLowerCase()) ?? []).find(({ bare }) => (mod.startsWith(".") ? bare === tail || onDisk(bare) === tail : bare.endsWith(tail)));
+    if (!found) return undefined;
+    const sym = await project.checker.getSymbolOfSourceFile(found.file);
+    return sym ? ((await sym.getExports()) as ReadonlyMap<string, TsSymbol>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Names to import that are their module's default export (`export default function FancyButton`):
+ * the project's modules only, found by the path the module names (`./btn`, `@/components/Button`).
+ */
+async function markDefaultImports(project: Awaited<ReturnType<typeof prepare>>["project"], path: string, rows: CodeCompletion[]) {
+  const wanted = rows.filter((r) => r.import && r.group === "project");
+  if (!wanted.length) return;
+  const exportsOf = new Map<string, Promise<ReadonlyMap<string, TsSymbol> | undefined>>();
+  for (const mod of new Set(wanted.map((r) => r.import!))) exportsOf.set(mod, moduleExports(project, path, mod));
+  for (const r of wanted) {
+    const ex = await exportsOf.get(r.import!);
+    if (ex && !ex.has(r.label) && ex.has("default")) r.importDefault = true;
+  }
+}
+
+const JSX_TAGS = new Set<number>([SyntaxKind.JsxOpeningElement, SyntaxKind.JsxSelfClosingElement, SyntaxKind.JsxElement, SyntaxKind.JsxOpeningFragment]);
+
+export function completionsAt(root: string, file: string, line: number, col: number, rev?: string, word = "", more = false): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; tag?: boolean; error?: string }> {
+  const s = sessionFor(root);
+  const ticket = (s.asked = (s.asked ?? 0) + 1);
   return serial(root, async () => {
     try {
-      const { project, path, offset, sf } = await prepare(root, file, line, col, rev, true);
-      const info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
-      const entries = info?.entries ?? [];
+      if (ticket !== s.asked) return { items: [], incomplete: true };
+      const prepared = await prepare(root, file, line, col, rev);
+      let { project, sf } = prepared;
+      const { path, offset } = prepared;
       const dot = offset - word.length - 1;
-      const receiver = fileText(path).text[dot] === "." ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
+      // inside a string: the values its contextual type allows (`t("home.title")`, `size="sm"`), a module path's files
+      const lit = nodeAt(sf, offset);
+      const inString = (lit.kind === SyntaxKind.StringLiteral || lit.kind === SyntaxKind.NoSubstitutionTemplateLiteral) && lit.getStart(sf) < offset;
+      const member = !inString && fileText(path).text[dot] === ".";
+      // names to import (prepared after an edit, the slow part): only where they're listed
+      let imports = !inString && !member && (!!word || more);
+      const withImports = async () => {
+        prepared.s.snapshot = await prepared.s.snapshot!.update({ prepareAutoImports: path });
+        project = (await prepared.s.snapshot.getDefaultProjectForFile(path)) ?? project;
+        sf = ((await project.program.getSourceFile(path)) as unknown as TsNode | undefined) ?? sf;
+      };
+      if (imports) await withImports();
+      let info;
+      try {
+        info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
+      } catch (e) {
+        // some places list names to import with nothing typed (a JSX tag after `<`): prepared, asked again
+        if (imports || !/not prepared for auto-imports/.test((e as Error).message)) throw e;
+        imports = true;
+        await withImports();
+        info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
+      }
+      // a JSX tag's name (`<|`, `<Tod|`): components and HTML elements only, no keywords or plain values
+      const lt = offset - word.length - 1;
+      let tagAt: TsNode | undefined = !inString && /\.[jt]sx$/i.test(path) && fileText(path).text[lt] === "<" ? nodeAt(sf, lt) : undefined;
+      for (let up = 0; tagAt && up < 3 && !JSX_TAGS.has(tagAt.kind); up++) tagAt = tagAt.parent;
+      const tag = !!tagAt && JSX_TAGS.has(tagAt.kind);
+      const entries = (info?.entries ?? []).filter((e) => !tag || (e.kind !== 14 && (/^[A-Z_$]/.test(e.name) || COMPLETION_KINDS[e.kind as number] === "property" || !!(e.symbol && e.symbol.flags & SymbolFlags.Alias))));
+      const receiver = member ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
       // a member list (after `.`) or nothing typed yet with no names to import: everything; else
       // names to import only once something is typed (thousands of them)
       const candidates: (CodeCompletion & { symbol?: TsSymbol })[] = [];
@@ -521,7 +627,10 @@ export function completionsAt(root: string, file: string, line: number, col: num
         // an imported name: the declaration it stands for (its file, its type, its kind)
         let symbol = e.symbol;
         if (symbol && symbol.flags & SymbolFlags.Alias) symbol = (await project.checker.getAliasedSymbol(symbol).catch(() => undefined)) ?? symbol;
-        const kind = (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
+        // (a module path's folders and files keep their kind)
+        // (`</` + `section>`: the closing tag's name)
+        // (an HTML element is a property of JSX.IntrinsicElements; `motion` is a value)
+        const kind = (tag && !/^[A-Z_$]/.test(e.name) && COMPLETION_KINDS[e.kind as number] === "property" && !(e.symbol && e.symbol.flags & SymbolFlags.Alias)) || e.name.endsWith(">") ? "tag" : inString && e.kind !== 17 && e.kind !== 19 ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
         const decl = symbol?.declarations?.[0];
         let where: { source?: string; group: CompletionGroup };
         if (toImport) {
@@ -532,6 +641,12 @@ export function completionsAt(root: string, file: string, line: number, col: num
         else where = { group: e.sortText && e.sortText < "15" ? "project" : "global" };
         // a global is a global wherever it's declared (`process` in @types/node)
         if (!toImport && e.sortText && e.sortText.replace(/^z/, "") >= "15") where.group = "global";
+        // a tag's name: a global (`Map`, `URL`, lib.dom's `Attr`) is no component, nor a type (`ButtonProps`,
+        // an enum); an imported object is (`motion` for `<motion.div>`), a plain imported function isn't
+        if (tag && where.group === "global" && kind !== "tag") continue;
+        if (tag && symbol && !(symbol.flags & SymbolFlags.Value)) continue;
+        if (tag && (kind === "interface" || kind === "type" || kind === "enum")) continue;
+        if (tag && !/^[A-Z_$]/.test(e.name) && kind !== "tag" && symbol && symbol.flags & (SymbolFlags.Function | SymbolFlags.Class)) continue;
         candidates.push({
           label: e.name,
           ...(kind ? { kind } : {}),
@@ -556,14 +671,22 @@ export function completionsAt(root: string, file: string, line: number, col: num
         if (own.includes(true) && own.includes(false)) candidates.forEach((c, i) => own[i] && (c.own = true));
       }
       const ranked = rankCompletions(candidates, word, more);
-      const shown = ranked.slice(0, COMPLETIONS_MAX).map((r) => r.item);
+      // a member list or a string's values whole (the editor narrows them as you type); else the best
+      const max = member || inString ? VALUES_MAX : COMPLETIONS_MAX;
+      const shown = ranked.slice(0, max).map((r) => r.item);
       // signature, type and @deprecated for the first rows (the rest show name and source)
       const detailed = shown.slice(0, DETAIL_MAX).filter((c) => c.symbol && c.kind !== "keyword");
       const values = detailed.filter((c) => c.symbol!.flags & SymbolFlags.Value && !(c.symbol!.flags & SymbolFlags.Class));
       const types = values.length ? await project.checker.getTypeOfSymbol(values.map((c) => c.symbol!)) : [];
+      // a JSX element's attributes: how each prop's value is written, from its type
+      let jsx: TsNode | undefined = nodeAt(sf, Math.max(0, offset - 1));
+      const TAG = [SyntaxKind.JsxAttributes, SyntaxKind.JsxOpeningElement, SyntaxKind.JsxSelfClosingElement];
+      for (let up = 0; jsx && up < 3 && !TAG.includes(jsx.kind); up++) jsx = jsx.parent;
+      const inJsx = !inString && !member && !!jsx && TAG.includes(jsx.kind);
       for (let i = 0; i < values.length; i++) {
         const t = types[i];
         if (!t) continue;
+        if (inJsx && values[i]!.kind === "property") values[i]!.attr = await attrStyle(project, t).catch(() => undefined);
         const text = await project.checker.typeToString(t, undefined, TypeFormatFlags.UseAliasDefinedOutsideCurrentScope);
         // a class declared as a value (`declare var Foo: { new (): Foo; prototype… }`): a class
         if (/^\{ new\b/.test(text) || text.startsWith("typeof ")) {
@@ -577,7 +700,10 @@ export function completionsAt(root: string, file: string, line: number, col: num
           values[i]!.type = cut(fn.returns);
         } else values[i]!.type = cut(text);
       }
-      for (const c of detailed) if ((await project.checker.getJsDocTagsOfSymbol(c.symbol!)).some((x) => x.name === "deprecated")) c.deprecated = true;
+      const tags = await Promise.all(detailed.map((c) => project.checker.getJsDocTagsOfSymbol(c.symbol!).catch(() => [])));
+      detailed.forEach((c, i) => tags[i]!.some((x) => x.name === "deprecated") && (c.deprecated = true));
+      // a default export to import: `import Name from "…"`, not `{ Name }`
+      await markDefaultImports(project, path, shown.slice(0, DETAIL_MAX)).catch(() => {});
       return {
         items: shown.map((c) => {
           const { symbol, ...row } = c;
@@ -585,8 +711,10 @@ export function completionsAt(root: string, file: string, line: number, col: num
           return row;
         }),
         ...(receiver?.name ? { owner: receiver.name } : {}),
+        ...(tag ? { tag: true } : {}),
         // cut here, or TypeScript's own answer was partial (names to import come over several requests)
-        ...(ranked.length > COMPLETIONS_MAX || info?.isIncomplete ? { incomplete: true } : {}),
+        // (nothing typed: the names to import come once something is)
+        ...(ranked.length > max || info?.isIncomplete || (!inString && !member && !word && !more) ? { incomplete: true } : {}),
       };
     } catch (e) {
       return { items: [], error: (e as Error).message };
@@ -598,7 +726,7 @@ export function completionsAt(root: string, file: string, line: number, col: num
  * The docs panel of a completion row: the name as it would be at the caret (resolved there), its
  * full type, docs and tags, and where it's declared. A name not imported yet has none: its module.
  */
-export function completionDetail(root: string, file: string, line: number, col: number, name: string, rev?: string): Promise<CodeHover & { source?: string }> {
+export function completionDetail(root: string, file: string, line: number, col: number, name: string, rev?: string, from?: string): Promise<CodeHover & { source?: string }> {
   return serial(root, async () => {
     try {
       const { project, path, offset, sf } = await prepare(root, file, line, col, rev);
@@ -609,12 +737,17 @@ export function completionDetail(root: string, file: string, line: number, col: 
       if (text[dot] === ".") {
         const recv = await receiverOf(project, sf, path, dot).catch(() => undefined);
         for (const t of recv?.types ?? []) if ((sym = await project.checker.getPropertyOfType(t, name))) break;
+      } else if (from) {
+        // one to import: its module's export (or its default, `export default function Name`)
+        const ex = await moduleExports(project, path, from);
+        sym = ex?.get(name) ?? ex?.get("default");
       } else sym = await project.checker.resolveName(name, SymbolFlags.Value | SymbolFlags.Type | SymbolFlags.Namespace, { document: path, position: offset } as never);
       if (!sym) return { name };
       if (sym.flags & SymbolFlags.Alias) sym = (await project.checker.getAliasedSymbol(sym)) ?? sym;
       const d = await describeSymbol(project, sym);
+      const props = await componentProps(project, sym, name).catch(() => undefined);
       const decl = sym.declarations?.[0]?.path;
-      return { name, ...d, ...(decl ? { source: sourceOf(root, path, onDisk(decl)).source ?? "this file" } : {}) };
+      return { name, ...d, ...(props ? { props } : {}), ...(decl ? { source: sourceOf(root, path, onDisk(decl)).source ?? "this file" } : {}) };
     } catch (e) {
       return { error: (e as Error).message };
     }
@@ -712,6 +845,152 @@ export function findUsages(root: string, file: string, line: number, col: number
   });
 }
 
+/** A call's signature for parameter hints: its parameters as written, with their docs. */
+export interface CodeSignature {
+  name: string;
+  params: { label: string; docs?: string }[];
+  returns?: string;
+  docs?: string;
+}
+
+/** Parameter hints at a position: the call's signatures (its overloads), the one that applies, the argument the caret is in. */
+export interface CodeSignatureHelp {
+  signatures?: CodeSignature[];
+  active?: number;
+  param?: number;
+  /** Where the call's arguments start (its `(`), for the hint to stay put while typing. */
+  line?: number;
+  col?: number;
+  error?: string;
+}
+
+const SIGNATURES_MAX = 12;
+
+/**
+ * The call (or `new`) whose parentheses hold a position, innermost first; not its callee. A function
+ * body on the way out ends the search (inside `useEffect(() => { … })` the hint is the body's
+ * calls', not useEffect's), unless asked for by hand (`explicit`).
+ */
+function callAt(sf: TsNode, text: string, offset: number, explicit = false): (TsNode & { expression: TsNode; arguments?: { pos: number; end: number } & readonly TsNode[] }) | undefined {
+  let n: TsNode | undefined = nodeAt(sf, Math.max(0, offset - 1));
+  for (; n; n = n.parent) {
+    if (n.kind === SyntaxKind.Block && !explicit && n.getStart(sf) < offset) return undefined;
+    if (n.kind !== SyntaxKind.CallExpression && n.kind !== SyntaxKind.NewExpression) continue;
+    const call = n as TsNode & { expression: TsNode; arguments?: { pos: number; end: number } & readonly TsNode[] };
+    const args = call.arguments;
+    if (!args || offset < args.pos) continue;
+    // up to its `)`; one not closed yet (still typing): to its end and the spaces after it
+    const closed = text[call.end - 1] === ")";
+    if (closed ? offset < call.end : !text.slice(call.end, offset).trim()) return call;
+  }
+  return undefined;
+}
+
+/**
+ * Parameter hints (VS Code's signature help, WebStorm's parameter info): the call around the caret,
+ * the overload TypeScript picked for it and the others, each parameter as `name?: type`, docs from
+ * the function's JSDoc and its `@param` tags, and which argument the caret is in.
+ */
+export function signatureHelp(root: string, file: string, line: number, col: number, rev?: string, explicit = false): Promise<CodeSignatureHelp> {
+  const s = sessionFor(root);
+  const ticket = (s.hinted = (s.hinted ?? 0) + 1);
+  return serial(root, async () => {
+    try {
+      // overtaken before its turn: the editor asked again (it dropped this one)
+      if (ticket !== s.hinted) return {};
+      const { project, sf, offset, path } = await prepare(root, file, line, col, rev);
+      const { text, starts } = fileText(path);
+      const call = callAt(sf, text, offset, explicit);
+      if (!call?.arguments) return {};
+      // the argument: one more for each comma after an argument before the caret
+      let param = 0;
+      call.arguments.forEach((a, i) => {
+        if (a.end <= offset && text.slice(a.end, offset).trimStart().startsWith(",")) param = i + 1;
+      });
+      const { checker } = project;
+      const resolved = await checker.getResolvedSignature(call as never).catch(() => undefined);
+      const calleeType = await checker.getTypeAtLocation(call.expression as never).catch(() => undefined);
+      const all = calleeType ? await checker.getSignaturesOfType(calleeType, call.kind === SyntaxKind.NewExpression ? SignatureKind.Construct : SignatureKind.Call) : [];
+      const known = resolved && !(await checker.isUnknownSignature(resolved));
+      // the overloads, the resolved one in place of its uninstantiated self (`useState<number>`; by
+      // its target: TypeScript's error candidate, a mix of the overloads, is no one's)
+      const sigs: TsSignature[] = all.slice(0, SIGNATURES_MAX);
+      let active = known ? sigs.findIndex((x) => x.id === resolved.id || x.id === resolved.target) : -1;
+      if (active >= 0) sigs[active] = resolved!;
+      else if (known && !sigs.length) {
+        sigs.push(resolved!);
+        active = 0;
+      }
+      // none applies yet (`ov(` typed: TypeScript's error candidate, a mix of them): the first long enough
+      if (active < 0) {
+        const counts = await Promise.all(sigs.map(async (x) => (x.hasRestParameter ? Infinity : (await x.getParameters()).length)));
+        active = Math.max(0, counts.findIndex((c) => c > param));
+      }
+      if (!sigs.length) return {};
+      // the callee's name and docs (`useState`, `router.push`: `push`)
+      let callee: TsNode | undefined = call.expression;
+      while (callee && callee.kind === SyntaxKind.PropertyAccessExpression) callee = (callee as TsNode & { name: TsNode }).name;
+      const name = (callee && nameOf(callee)) ?? text.slice(call.expression.getStart(sf), call.expression.end).slice(0, 40);
+      let sym = callee ? await checker.getSymbolAtLocation(callee as never).catch(() => undefined) : undefined;
+      if (sym && sym.flags & SymbolFlags.Alias) sym = (await checker.getAliasedSymbol(sym).catch(() => undefined)) ?? sym;
+      const docs = (sym && (await checker.getDocumentationCommentOfSymbol(sym).catch(() => ""))) || undefined;
+      const paramDocs = new Map<string, string>();
+      for (const t of sym ? await checker.getJsDocTagsOfSymbol(sym).catch(() => []) : []) {
+        const m = t.name === "param" && t.text ? /^\s*(?:\{[^}]*\}\s*)?\[?([\w$.]+)[^\s]*\s*(?:-\s*)?([\s\S]*)$/.exec(t.text) : null;
+        if (m && m[2]) paramDocs.set(m[1]!, m[2].trim());
+      }
+      const fmt = (t: TsType | undefined) => (t ? checker.typeToString(t, undefined, TypeFormatFlags.UseAliasDefinedOutsideCurrentScope).then(cut) : Promise.resolve("any"));
+      const signatures = await Promise.all(
+        sigs.map(async (sig): Promise<CodeSignature> => {
+          const ps = await sig.getParameters();
+          const types = ps.length ? await checker.getTypeOfSymbol([...ps]) : [];
+          // `?` and `...` from the signature as TypeScript would write it (resolving each parameter's
+          // own declaration pulls a whole lib.dom.d.ts across: a second for `addEventListener(`)
+          type ParamNode = TsNode & { questionToken?: unknown; initializer?: unknown; dotDotDotToken?: unknown; name?: TsNode };
+          const written = (await checker.signatureToSignatureDeclaration(sig, SyntaxKind.MethodSignature).catch(() => undefined)) as unknown as { parameters?: readonly ParamNode[] } | undefined;
+          const params = await Promise.all(
+            ps.map(async (p, i) => {
+              // a destructured one (`__0`): its own declaration, for the pattern as written
+              const decl: ParamNode | undefined = !written?.parameters || p.name.startsWith("__") ? (p.valueDeclaration && ((await p.valueDeclaration.resolve(project).catch(() => undefined)) as unknown as ParamNode | undefined)) : written.parameters[i];
+              const rest = !!decl?.dotDotDotToken || (sig.hasRestParameter && i === ps.length - 1);
+              const optional = !!decl?.questionToken || !!decl?.initializer;
+              // a destructured parameter by its pattern (`{ key, enabled }`), not TypeScript's `__0`
+              const pattern = (decl as { name?: TsNode } | undefined)?.name;
+              const label = pattern && (pattern.kind === SyntaxKind.ObjectBindingPattern || pattern.kind === SyntaxKind.ArrayBindingPattern) ? await patternText(project, p, pattern) : p.name;
+              // (`b?: string`, not `b?: string | undefined`)
+              const type = await fmt(types[i]);
+              return { label: `${rest ? "..." : ""}${label}${optional ? "?" : ""}: ${optional ? type.replace(/ \| undefined$/, "") : type}`, ...(paramDocs.get(p.name) ? { docs: paramDocs.get(p.name) } : {}) };
+            }),
+          );
+          return { name, params, returns: await fmt(await sig.getReturnType().catch(() => undefined)), ...(docs ? { docs } : {}) };
+        }),
+      );
+      // the same overload declared twice (lib.es2015's and lib.es2015.iterable's `Map`): once
+      const key = (x: CodeSignature) => `${x.params.map((q) => q.label).join(",")}=>${x.returns}`;
+      const activeKey = key(signatures[active]!);
+      const unique = signatures.filter((x, i) => i === active || (signatures.findIndex((y) => key(y) === key(x)) === i && key(x) !== activeKey));
+      active = unique.indexOf(signatures[active]!);
+      const open = lineAt(starts, call.arguments.pos);
+      return { signatures: unique, active, param, line: open + 1, col: call.arguments.pos - starts[open]! };
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+  });
+}
+
+/** A binding pattern as written (`{ key, enabled }`), one line, cut when long. */
+async function patternText(project: Project, p: TsSymbol, pattern: TsNode): Promise<string> {
+  try {
+    const path = p.valueDeclaration?.path;
+    const sf = path ? ((await project.program.getSourceFile(path)) as unknown as TsNode | undefined) : undefined;
+    if (!sf || !path) return p.name;
+    const t = fileText(onDisk(path)).text.slice(pattern.getStart(sf), pattern.end).replace(/\s+/g, " ");
+    return t.length > 60 ? `${t.slice(0, 59)}…` : t;
+  } catch {
+    return p.name;
+  }
+}
+
 /** What a name is: its declaration as TypeScript prints it (`const x: Foo`, `function f(a: string): void`), its docs and tags. */
 export interface CodeHover {
   name?: string;
@@ -720,7 +999,56 @@ export interface CodeHover {
   type?: string;
   docs?: string;
   tags?: { name: string; text?: string }[];
+  /** A component's props (its first parameter's own properties): required first. */
+  props?: CodeProp[];
   error?: string;
+}
+
+export interface CodeProp {
+  name: string;
+  type: string;
+  optional?: boolean;
+  docs?: string;
+}
+
+const PROPS_MAX = 12;
+
+/**
+ * A component's props as the docs beside the list show them: its first parameter's properties
+ * declared in the project (not React's or the DOM's), required first.
+ */
+async function componentProps(project: Project, sym: TsSymbol, name: string): Promise<CodeProp[] | undefined> {
+  if (!/^[A-Z]/.test(name) || !(sym.flags & (SymbolFlags.Function | SymbolFlags.Variable | SymbolFlags.Class))) return undefined;
+  const { checker } = project;
+  const t = await checker.getTypeOfSymbol(sym);
+  if (!t) return undefined;
+  const sig = (await checker.getSignaturesOfType(t, sym.flags & SymbolFlags.Class ? SignatureKind.Construct : SignatureKind.Call))[0];
+  const param = sig && (await sig.getParameters())[0];
+  if (!param) return undefined;
+  let pt = await checker.getTypeOfSymbol(param);
+  if (pt) pt = (await checker.getNonNullableType(pt)) ?? pt;
+  if (!pt || !(pt.flags & TypeFlags.Object || pt.flags & TypeFlags.Intersection)) return undefined;
+  const own = (await checker.getPropertiesOfType(pt)).filter((p) => (p.declarations ?? []).some((d) => !d.path.includes("/node_modules/")));
+  if (!own.length) return undefined;
+  const types = await checker.getTypeOfSymbol([...own]);
+  const props = await Promise.all(
+    own.map(async (p, i): Promise<CodeProp> => {
+      const ty = types[i];
+      const text = ty ? await checker.typeToString(ty, undefined, TypeFormatFlags.UseAliasDefinedOutsideCurrentScope) : "any";
+      // (tsgo gives a property signature no docs: its declaration's own `/** … */`, from the text)
+      let docs = await checker.getDocumentationCommentOfSymbol(p).catch(() => "");
+      const decl = !docs && p.declarations?.find((d) => !d.path.includes("/node_modules/"));
+      if (decl) {
+        const node = (await decl.resolve(project).catch(() => undefined)) as TsNode | undefined;
+        const m = node && /^\s*\/\*\*([\s\S]*?)\*\//.exec(fileText(decl.path).text.slice(node.pos, node.end));
+        if (m) docs = m[1]!.replace(/^\s*\* ?/gm, "").trim();
+      }
+      docs = docs.split("\n")[0] ?? "";
+      const optional = !!(p.flags & SymbolFlags.Optional);
+      return { name: p.name, type: cut(optional ? text.replace(/ \| undefined$/, "") : text), ...(optional ? { optional } : {}), ...(docs ? { docs } : {}) };
+    }),
+  );
+  return props.sort((a, b) => Number(!!a.optional) - Number(!!b.optional)).slice(0, PROPS_MAX);
 }
 
 const KIND_NAMES: [number, string][] = [
@@ -853,12 +1181,25 @@ export interface CodeProblem {
   severity: "error" | "warning";
 }
 
-type TsDiagnostic = { startPosition?: { line: number; character: number }; endPosition?: { line: number; character: number }; code: number; category: number; text: string; messageChain?: TsDiagnostic[] };
+type TsDiagnostic = { startPosition?: { line: number; character: number }; endPosition?: { line: number; character: number }; code: number; category: number; text: string; messageChain?: TsDiagnostic[]; reportsUnnecessary?: boolean; reportsDeprecated?: boolean };
+
+const HINTS_MAX = 300;
+
+/** Code TypeScript only hints at: unused (faded), deprecated (struck through). Not a problem. */
+export interface CodeHint {
+  line: number;
+  col: number;
+  endLine: number;
+  endCol: number;
+  message: string;
+  code: number;
+  tag: "unused" | "deprecated";
+}
 
 const chainText = (d: TsDiagnostic, depth = 0): string => [`${"  ".repeat(depth)}${d.text}`, ...(d.messageChain ?? []).map((c) => chainText(c, depth + 1))].join("\n");
 
 /** The file's errors and warnings (syntax and types), as the editor's squiggles. */
-export function fileProblems(root: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; error?: string }> {
+export function fileProblems(root: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; hints?: CodeHint[]; error?: string }> {
   return serial(root, async () => {
     try {
       const { project, path } = await prepare(root, file, 1, 0, rev);
@@ -878,7 +1219,16 @@ export function fileProblems(root: string, file: string, rev?: string): Promise<
         });
       }
       problems.sort((a, b) => a.line - b.line || a.col - b.col);
-      return { problems };
+      // unused names and imports, deprecated APIs: drawn faded / struck through
+      const hints: CodeHint[] = [];
+      for (const d of ((await project.program.getSuggestionDiagnostics(path).catch(() => [])) as unknown as TsDiagnostic[])) {
+        if (!d.startPosition || (!d.reportsUnnecessary && !d.reportsDeprecated)) continue;
+        // (a generated file can have thousands: the first are enough)
+        if (hints.length >= HINTS_MAX) break;
+        const end = d.endPosition ?? d.startPosition;
+        hints.push({ line: d.startPosition.line + 1, col: d.startPosition.character, endLine: end.line + 1, endCol: end.character, message: chainText(d), code: d.code, tag: d.reportsDeprecated ? "deprecated" : "unused" });
+      }
+      return { problems, ...(hints.length ? { hints } : {}) };
     } catch (e) {
       return { problems: [], error: (e as Error).message };
     }
@@ -1226,7 +1576,12 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
     if (op === "completions") return { status: 200, body: await completionsAt(resolve(p.root), p.file, p.line, p.col, p.rev, (q.get("word") ?? "").slice(0, 100), q.get("more") === "1") };
     const name = q.get("name");
     if (!name) return { status: 400, body: { error: "name is required" } };
-    return { status: 200, body: await completionDetail(resolve(p.root), p.file, p.line, p.col, name, p.rev) };
+    return { status: 200, body: await completionDetail(resolve(p.root), p.file, p.line, p.col, name, p.rev, q.get("from") ?? undefined) };
+  }
+  if (op === "signature") {
+    const p = parseCodeNavQuery(q);
+    if ("error" in p) return { status: 400, body: p };
+    return { status: 200, body: await signatureHelp(resolve(p.root), p.file, p.line, p.col, p.rev, q.get("explicit") === "1") };
   }
   if (!isCodeOp(op)) return { status: 404, body: { error: "Not found" } };
   const p = parseCodeNavQuery(q);

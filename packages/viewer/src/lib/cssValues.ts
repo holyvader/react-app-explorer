@@ -1,4 +1,4 @@
-import type { Completion, CompletionContext, CompletionResult, CompletionSource } from "@codemirror/autocomplete";
+import { type Completion, type CompletionContext, type CompletionResult, type CompletionSource, startCompletion } from "@codemirror/autocomplete";
 
 /*
  * Stylesheet completion beyond the language's own (lang-css / lang-sass / lang-less, which list the
@@ -95,6 +95,102 @@ const IN_VAR = /var\(\s*(--[\w-]*)?$/;
 /** `display: fl|`: the property, and the word typed so far (none right after `: `). */
 const VALUE_AT = /(?:^|[{;\s])([a-z-]+)\s*:\s*([\w-]*)$/i;
 
+/** `border: 1px s|`: the property and its value so far (one line; not inside a function's parentheses). */
+const DECL_AT = /(?:^|[{;\s])(-{0,2}[a-z][a-z0-9-]*)\s*:(?!:)([^;{}()]*(?:\([^()]*\)[^;{}()]*)*)$/i;
+
+/** What a property's value takes: its keywords (common first), and whether it is a length, a colour, a number or a time. */
+export interface PropertyValues {
+  keywords: string[];
+  length: boolean;
+  number: boolean;
+  time: boolean;
+  color: boolean;
+}
+
+let data: Promise<typeof import("./cssData.generated.ts")> | undefined;
+const resolved = new Map<string, PropertyValues | undefined>();
+/** The values a property takes (csstype's, loaded on first use); an unknown property: none. */
+export async function propertyValues(property: string): Promise<PropertyValues | undefined> {
+  if (resolved.has(property)) return resolved.get(property);
+  const { TYPES, PROPS } = await (data ??= import("./cssData.generated.ts"));
+  const spec = PROPS[property];
+  if (spec === undefined) {
+    resolved.set(property, undefined);
+    return undefined;
+  }
+  const out: PropertyValues = { keywords: [], length: false, number: false, time: false, color: false };
+  const seen = new Set<string>();
+  const walk = (s: string, depth: number) => {
+    for (const part of s.split("|")) {
+      if (!part) continue;
+      if (part === "#L") out.length = true;
+      else if (part === "#N") out.number = true;
+      else if (part === "#T") out.time = true;
+      else if (part.startsWith("@")) {
+        if (part === "@Color" || part === "@ColorBase") out.color = true;
+        if (depth < 8 && TYPES[part.slice(1)] !== undefined) walk(TYPES[part.slice(1)]!, depth + 1);
+      } else if (!seen.has(part)) {
+        seen.add(part);
+        out.keywords.push(part);
+      }
+    }
+  };
+  walk(spec, 0);
+  // the hand-picked order (the common ones first), else `none` / `auto` first, then as they come
+  out.keywords = out.keywords.filter((k) => !NON_STANDARD.has(k));
+  out.keywords.sort((a, b) => Number(!FIRST.has(a)) - Number(!FIRST.has(b)));
+  const common = PROPERTY_VALUES[property];
+  if (common) out.keywords = [...common, ...out.keywords.filter((k) => !common.includes(k))];
+  resolved.set(property, out);
+  return out;
+}
+
+const FIRST = new Set(["none", "auto", "normal"]);
+/** Old WebKit-only keywords csstype still lists. */
+const NON_STANDARD = new Set(["intrinsic", "min-intrinsic"]);
+const LENGTH_UNITS = ["px", "rem", "em", "%", "vh", "vw", "dvh", "svh", "vmin", "vmax", "ch", "ex", "cqw", "cqh", "pt"];
+const GRID = /^grid-(?:template-(?:columns|rows)|auto-(?:columns|rows))$/;
+const LENGTH_FUNCTIONS = ["calc", "min", "max", "clamp"];
+const COLOR_FUNCTIONS = ["rgb", "hsl", "oklch", "color-mix", "light-dark"];
+
+/** `name()`, the caret between the parentheses. */
+function fn(name: string, boost: number): Completion {
+  return {
+    label: `${name}()`,
+    type: "function",
+    boost,
+    apply: (view, _c, from, to) => view.dispatch({ changes: { from, to, insert: `${name}()` }, selection: { anchor: from + name.length + 1 } }),
+  };
+}
+
+/** The options at a value's last word (a number: its units; `!`: `!important`). */
+function valueCompletion(ctx: CompletionContext, property: string, value: string, v: PropertyValues): CompletionResult | null {
+  const bang = /!\w*$/.exec(value);
+  if (bang) return { from: ctx.pos - bang[0].length, options: [{ label: "!important", type: "keyword" }], validFor: /^!\w*$/ };
+  // `10|`, `1.5r|`: the units the property takes
+  const num = /(?:^|[\s,(/])(-?(?:\d+\.?\d*|\.\d+))([a-z%]*)$/i.exec(value);
+  if (num) {
+    const units = [...(v.length ? LENGTH_UNITS : []), ...(GRID.test(property) ? ["fr"] : []), ...(v.time ? ["ms", "s"] : [])];
+    if (!units.length) return null;
+    return { from: ctx.pos - num[2]!.length, options: units.map((label, i): Completion => ({ label, type: "unit", boost: 50 - i })), validFor: /^[a-z%]*$/i };
+  }
+  const word = /[\w-]*$/.exec(value)![0];
+  // (a word typed so far: as you type; nothing typed: only when asked, or right after `:`)
+  if (!word && !ctx.explicit && !/^\s*$/.test(value)) return null;
+  const options: Completion[] = v.keywords.map((label, i) => ({ label, type: "keyword", boost: 50 - Math.min(i, 99) }));
+  if (v.length) LENGTH_FUNCTIONS.forEach((f, i) => options.push(fn(f, -20 - i)));
+  // a colour: currentColor, transparent and the functions before the named colours
+  if (v.color) {
+    for (const o of options) if (o.label === "currentColor" || o.label === "transparent") o.boost = o.label === "currentColor" ? 81 : 80;
+    COLOR_FUNCTIONS.forEach((f, i) => options.push(fn(f, 70 - i)));
+  }
+  options.push(fn("var", v.color ? 75 : -10));
+  for (const label of GLOBAL) options.push({ label, type: "keyword", boost: -60 });
+  if (value.trim()) options.push({ label: "!important", type: "keyword", boost: -70 });
+  // (a digit typed: asked again, for its units)
+  return { from: ctx.pos - word.length, options, validFor: /^(?:[a-z-][\w-]*)?$/i };
+}
+
 /** Completion for a stylesheet: the language's own source, with a property's values and `$` variables first. */
 export function styleCompletion(base: CompletionSource, file: string, projectVariables?: () => Promise<CssVariable[]>): CompletionSource {
   const dollars = /\.(?:scss|sass)$/i.test(file);
@@ -136,15 +232,46 @@ export function styleCompletion(base: CompletionSource, file: string, projectVar
       if (!options.length) return null;
       return { from: ctx.pos - word.length, options, validFor: /^[\w-]*$/ };
     }
-    const values = value && PROPERTY_VALUES[value[1]!.toLowerCase()];
-    if (values) {
-      const word = value![2]!;
-      return {
-        from: ctx.pos - word.length,
-        options: [...values.map((label, i): Completion => ({ label, type: "keyword", boost: 50 - i })), ...GLOBAL.map((label): Completion => ({ label, type: "keyword", boost: -10 }))],
-        validFor: /^[\w-]*$/,
-      };
+    // a property's value (any word of it: `border: 1px s|`): what that property takes, never the
+    // property names the language would list
+    const decl = DECL_AT.exec(before);
+    if (decl && !decl[1]!.startsWith("--")) {
+      const values = await propertyValues(decl[1]!.toLowerCase());
+      if (values) return valueCompletion(ctx, decl[1]!.toLowerCase(), decl[2]!, values);
+      // a vendor property (`-webkit-user-drag: `): no table, and never the language's selectors
+      if (decl[1]!.startsWith("-")) return null;
     }
-    return base(ctx);
+    return propertyNames(await base(ctx), /-[\w-]*$/.test(before) && /(?:^|[\s{;])-[\w-]*$/.test(before));
+  };
+}
+
+const VENDOR = /^-?(?:webkit|moz|ms|o|epub)-/;
+
+/**
+ * The language's own list: a property picked writes `name: ` and lists its values at once (as
+ * IntelliJ does); prefixed ones (`-webkit-…`) after the standard ones.
+ */
+function propertyNames(r: CompletionResult | null, prefixed: boolean): CompletionResult | null {
+  if (!r) return r;
+  return {
+    ...r,
+    // vendor ones (the browser's style object names them `webkit-…`): only once `-` is typed, as `-webkit-…`
+    options: r.options.flatMap((o): Completion[] => {
+      if (o.type !== "property") return [o];
+      const vendor = VENDOR.test(o.label);
+      if (vendor && !prefixed) return [];
+      const label = vendor && !o.label.startsWith("-") ? `-${o.label}` : o.label;
+      return [{
+        ...o,
+        label,
+        apply: (view, _c, from, to) => {
+          // (renaming a property, the caret in its name: the rest of the name too, and the colon is there already)
+          to += /^[\w-]*/.exec(view.state.sliceDoc(to, to + 60))![0].length;
+          const colon = /^\s*:/.test(view.state.sliceDoc(to, to + 40));
+          view.dispatch({ changes: { from, to, insert: colon ? label : `${label}: ` }, selection: { anchor: from + label.length + (colon ? 0 : 2) }, userEvent: "input.complete" });
+          if (!colon) startCompletion(view);
+        },
+      }];
+    }),
   };
 }

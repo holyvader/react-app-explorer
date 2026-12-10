@@ -22,6 +22,8 @@ const [{ App }, { useExplorer }] = await Promise.all([import("./App.tsx"), impor
 // Dev-only handle for debugging and headless tests.
 // VITE_RAE_HANDLE=1 at build time: the same handle in a production build, for profiling it (e2e/zoomProfile.ts).
 if (import.meta.env.DEV || import.meta.env.VITE_RAE_HANDLE) (window as unknown as { __rae: typeof useExplorer }).__rae = useExplorer;
+// (tests: a file of the project in the Code view, `__raeCode.openCode({ file, line, col })`)
+if (import.meta.env.DEV) void import("./lib/codeEditor.ts").then((m) => ((window as unknown as { __raeCode: { openCode: typeof m.openCode } }).__raeCode = { openCode: m.openCode }));
 
 // errors outside rendering (event handlers, promises): a notice, not silence
 watchUncaughtErrors((message) => useExplorer.getState().notify(message));

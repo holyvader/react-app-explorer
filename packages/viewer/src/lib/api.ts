@@ -227,7 +227,25 @@ export interface CodeHover {
   type?: string;
   docs?: string;
   tags?: { name: string; text?: string }[];
+  /** A component's own props, required first (scanner's codeNav `CodeProp`). */
+  props?: { name: string; type: string; optional?: boolean; docs?: string }[];
   error?: string;
+}
+
+/** Parameter hints at a position (scanner's codeNav `CodeSignatureHelp`). */
+export interface CodeSignatureHelp {
+  signatures?: { name: string; params: { label: string; docs?: string }[]; returns?: string; docs?: string }[];
+  active?: number;
+  param?: number;
+  line?: number;
+  col?: number;
+  error?: string;
+}
+
+export async function fetchSignature(dir: string, file: string, line: number, col: number, rev?: string, signal?: AbortSignal, explicit = false): Promise<CodeSignatureHelp> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}), ...(explicit ? { explicit: "1" } : {}) });
+  const res = await fetch(`/api/code/signature?${q}`, { signal });
+  return (await res.json()) as CodeSignatureHelp;
 }
 
 /** The type and docs of the name at a position (the Code view's hover). */
@@ -248,11 +266,16 @@ export interface CodeProblem {
   severity: "error" | "warning";
 }
 
-/** A file's errors and warnings (the working tree). */
-export async function fetchProblems(dir: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; error?: string }> {
+/** Code TypeScript only hints at (scanner's codeNav `CodeHint`): unused, deprecated. */
+export interface CodeHint extends Omit<CodeProblem, "severity"> {
+  tag: "unused" | "deprecated";
+}
+
+/** A file's errors and warnings (the working tree), and its hints. */
+export async function fetchProblems(dir: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; hints?: CodeHint[]; error?: string }> {
   const q = new URLSearchParams({ path: dir, file, ...(rev ? { rev } : {}) });
   const res = await fetch(`/api/code/problems?${q}`);
-  return (await res.json()) as { problems: CodeProblem[]; error?: string };
+  return (await res.json()) as { problems: CodeProblem[]; hints?: CodeHint[]; error?: string };
 }
 
 export interface SearchOptions {
@@ -309,6 +332,10 @@ export interface CodeCompletion {
   source?: string;
   /** Not imported yet: the module picking it imports it from. */
   import?: string;
+  /** That module's default export: `import Name from`. */
+  importDefault?: boolean;
+  /** A JSX attribute's value, by its type: `name=""`, `name={}`, the name alone. */
+  attr?: "string" | "expr" | "bare";
   params?: string;
   type?: string;
   deprecated?: boolean;
@@ -317,15 +344,15 @@ export interface CodeCompletion {
 }
 
 /** Completions for the word typed before a position (matched and ranked on the server); `more`: ⌃Space again. */
-export async function fetchCompletions(dir: string, file: string, line: number, col: number, word: string, more: boolean, rev?: string, signal?: AbortSignal): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string }> {
+export async function fetchCompletions(dir: string, file: string, line: number, col: number, word: string, more: boolean, rev?: string, signal?: AbortSignal): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; tag?: boolean; error?: string }> {
   const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), word, ...(more ? { more: "1" } : {}), ...(rev ? { rev } : {}) });
   const res = await fetch(`/api/code/completions?${q}`, { signal });
-  return (await res.json()) as { items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string };
+  return (await res.json()) as { items: CodeCompletion[]; owner?: string; incomplete?: boolean; tag?: boolean; error?: string };
 }
 
 /** The docs panel of a completion row: the name resolved at the caret (type, docs, tags, where declared). */
-export async function fetchCompletionDetail(dir: string, file: string, line: number, col: number, name: string, rev?: string): Promise<CodeHover & { source?: string }> {
-  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), name, ...(rev ? { rev } : {}) });
+export async function fetchCompletionDetail(dir: string, file: string, line: number, col: number, name: string, rev?: string, from?: string): Promise<CodeHover & { source?: string }> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), name, ...(rev ? { rev } : {}), ...(from ? { from } : {}) });
   const res = await fetch(`/api/code/completionDetail?${q}`);
   return (await res.json()) as CodeHover & { source?: string };
 }

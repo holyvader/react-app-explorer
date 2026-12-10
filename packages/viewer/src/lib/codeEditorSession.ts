@@ -1,8 +1,9 @@
+import { currentKeymap } from "./keymap.ts";
 import { completionStatus } from "@codemirror/autocomplete";
 import { openSearchPanel } from "@codemirror/search";
 import { type EditorState, type Text, Transaction } from "@codemirror/state";
 import type { Command, EditorView, KeyBinding, ViewUpdate } from "@codemirror/view";
-import { type CodeHover, fetchCompletionDetail, fetchCompletions, fetchHover, fetchProblems, searchInFiles } from "./api.ts";
+import { type CodeHover, fetchCompletionDetail, fetchCompletions, fetchHover, fetchProblems, fetchSignature, searchInFiles } from "./api.ts";
 import { isStyleFile } from "./codeFiles.ts";
 import { type CssVariable, cssVariablesIn } from "./cssValues.ts";
 import {
@@ -180,6 +181,8 @@ const KEYS: KeyBinding[] = [
   { key: "Mod-Alt-l", run: () => (void reformatCurrent(), true) },
   { key: "Shift-Alt-f", run: () => (void reformatCurrent(), true) },
   { key: "Ctrl-g", run: () => (openPalette("line"), true) },
+  // (JetBrains on macOS: ⌘L; its ⌃G adds the next occurrence, lib/ideKeys.ts)
+  { mac: "Mod-l", run: () => currentKeymap() === "jetbrains" && (openPalette("line"), true) },
   // the app's Back / Forward (not indent: Tab and ⇧Tab do that)
   { key: "Mod-[", run: () => (codeBack(), true) },
   { key: "Mod-]", run: () => (codeForward(), true) },
@@ -228,12 +231,18 @@ export const editorHooks: CodeHooks = {
     if (!st.snapshot) return { items: [] };
     await flushBuffers();
     const r = await fetchCompletions(st.snapshot.rootDir, file, line, col, word, more, st.snapshotName, signal);
-    return { items: r.items ?? [], owner: r.owner, incomplete: r.incomplete };
+    return { items: r.items ?? [], owner: r.owner, incomplete: r.incomplete, tag: r.tag };
   },
-  completionDetail: async (file, line, col, name) => {
+  signature: async (file, line, col, signal, explicit) => {
+    const st = useExplorer.getState();
+    if (!st.snapshot || !checkerAnswers(st.snapshot)) return undefined;
+    await flushBuffers();
+    return fetchSignature(st.snapshot.rootDir, file, line, col, st.snapshotName, signal, explicit);
+  },
+  completionDetail: async (file, line, col, name, from) => {
     const st = useExplorer.getState();
     if (!st.snapshot) return undefined;
-    return fetchCompletionDetail(st.snapshot.rootDir, file, line, col, name, st.snapshotName).catch(() => undefined);
+    return fetchCompletionDetail(st.snapshot.rootDir, file, line, col, name, st.snapshotName, from).catch(() => undefined);
   },
   problems: async (file, doc) => {
     const st = useExplorer.getState();
@@ -243,7 +252,8 @@ export const editorHooks: CodeHooks = {
     if (!r) return undefined;
     // (the text moved on meanwhile: the next run answers)
     if ([...files.values()].some((f) => f.file === file && f.state.doc === doc)) setProblems(file, r.problems);
-    return r.problems;
+    // (hints are drawn, not listed as problems)
+    return [...r.problems, ...(r.hints ?? [])];
   },
   cssVariables: () => {
     const root = useExplorer.getState().snapshot?.rootDir;

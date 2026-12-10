@@ -1,8 +1,8 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { closeCodeNav, codeRequest, completionsAt, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
+import { closeCodeNav, codeRequest, completionsAt, completionDetail, signatureHelp, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
 
 const root = join(import.meta.dir, "../../fixtures/next-app");
 
@@ -155,6 +155,178 @@ describe("code navigation (tsgo)", () => {
     expect((await codeRequest("buffer", new URLSearchParams(), "GET")).status).toBe(405);
     expect((await codeRequest("save", new URLSearchParams(), "POST", { path: dir, file: "../x.ts", text: "" })).status).toBe(400);
     closeCodeNav();
+  }, 60_000);
+
+  test("inside quotes: the strings the contextual type allows (typed message keys, unions, JSX attributes)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-strings-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, jsx: "preserve" }, include: ["*.ts", "*.tsx"] }));
+    writeFileSync(
+      join(dir, "a.tsx"),
+      [
+        "type Join<K, P> = K extends string ? (P extends string ? `${K}.${P}` : never) : never;",
+        "type Keys<T> = { [K in keyof T & string]: T[K] extends string ? K : Join<K, Keys<T[K]>> }[keyof T & string];",
+        "type Msgs = { home: { title: string; body: string }; reservationDetails: { future: { services: { seatManager: { title: string } } } } };",
+        'declare function t(k: Keys<Omit<Msgs, "x">>): string;',
+        't("");',
+        't("reservationDetails.fu");',
+        'function B(p: { size: "sm" | "md" }) { return null; }',
+        'export const x = <B size="" />;',
+        "",
+      ].join("\n"),
+    );
+    const at = async (line: number, col: number, word: string) => (await completionsAt(dir, "a.tsx", line, col, "s", word)).items;
+    const keys = await at(5, 3, "");
+    expect(keys.map((i) => i.label).sort()).toEqual(["home.body", "home.title", "reservationDetails.future.services.seatManager.title"]);
+    expect(keys.every((i) => i.kind === "string")).toBe(true);
+    expect((await at(6, 22, "reservationDetails.fu")).map((i) => i.label)).toEqual(["reservationDetails.future.services.seatManager.title"]);
+    expect((await at(8, 26, "")).map((i) => i.label).sort()).toEqual(["md", "sm"]);
+    closeCodeNav();
+  }, 60_000);
+
+  test("module paths list folders and files by their last part; a default export imports as default; an overtaken request isn't run", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-paths-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, module: "esnext", moduleResolution: "bundler" }, include: ["**/*.ts"] }));
+    mkdirSync(join(dir, "components"));
+    writeFileSync(join(dir, "components", "btn.ts"), "export default function FancyButton() { return 1; }\nexport const named = 2;\n");
+    writeFileSync(join(dir, "a.ts"), ['import x from "./components/b";', "Fanc", 'import y from "./";', ""].join("\n"));
+    const files = (await completionsAt(dir, "a.ts", 1, 29, "p", "b")).items;
+    expect(files.map((i) => [i.label, i.kind])).toEqual([["btn", "file"]]);
+    const folders = (await completionsAt(dir, "a.ts", 3, 17, "p", "")).items;
+    expect(folders.find((i) => i.label === "components")?.kind).toBe("folder");
+    const fancy = (await completionsAt(dir, "a.ts", 2, 4, "p", "Fanc")).items.find((i) => i.label === "FancyButton");
+    expect(fancy).toMatchObject({ import: "./components/btn", importDefault: true });
+    const named = (await completionsAt(dir, "a.ts", 2, 0, "p", "", true)).items.find((i) => i.label === "named");
+    expect(named?.importDefault).toBeUndefined();
+    // two at once: the first, overtaken before its turn, answers nothing
+    const [first, second] = await Promise.all([completionsAt(dir, "a.ts", 2, 4, "p", "Fanc"), completionsAt(dir, "a.ts", 2, 4, "p", "Fanc")]);
+    expect(first).toEqual({ items: [], incomplete: true });
+    expect(second.items.length).toBeGreaterThan(0);
+    closeCodeNav();
+  }, 60_000);
+
+  test("parameter hints: the call around the caret, its overloads, the argument, optional and rest parameters, @param docs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-sig-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, lib: ["es2022"] }, include: ["*.ts"] }));
+    writeFileSync(
+      join(dir, "a.ts"),
+      [
+        "/** Adds things.\n * @param a - the first\n * @param b the second */",
+        "function add(a: number, b?: string, ...rest: boolean[]): number { return a; }",
+        "function ov(x: string): string;",
+        "function ov(x: number, y: number): number;",
+        "function ov(x: unknown, y?: unknown) { return x; }",
+        "add(Math.max(1, 2), 'x');",
+        "ov(1, 2);",
+        "const z = 1;",
+        "",
+      ].join("\n"),
+    );
+    const outer = await signatureHelp(dir, "a.ts", 8, 21, "g");
+    expect(outer.signatures?.[0]).toMatchObject({ name: "add", returns: "number", docs: "Adds things.", params: [{ label: "a: number", docs: "the first" }, { label: "b?: string", docs: "the second" }, { label: "...rest: boolean[]" }] });
+    expect(outer).toMatchObject({ param: 1, line: 8, col: 4 });
+    // inside the inner call: Math.max, its second argument
+    const inner = await signatureHelp(dir, "a.ts", 8, 16, "g");
+    expect(inner.signatures?.[0]?.name).toBe("max");
+    expect(inner.param).toBe(1);
+    const ov = await signatureHelp(dir, "a.ts", 9, 6, "g");
+    expect(ov.signatures?.map((x) => x.params.map((p) => p.label).join(", "))).toEqual(["x: string", "x: number, y: number"]);
+    expect(ov).toMatchObject({ active: 1, param: 1 });
+    expect(await signatureHelp(dir, "a.ts", 10, 8, "g")).toEqual({});
+    expect((await codeRequest("signature", new URLSearchParams({ path: dir, file: "a.ts", line: "9", col: "3" }))).status).toBe(200);
+    closeCodeNav();
+  }, 60_000);
+
+  test("parameter hints while typing: after `, `, not inside a callback's body (unless asked), no error candidate, patterns as written; props written by their type", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-sig2-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, jsx: "preserve", lib: ["es2022"] }, include: ["*.tsx"] }));
+    writeFileSync(
+      join(dir, "a.tsx"),
+      [
+        "declare namespace JSX { interface Element {} interface IntrinsicElements {} }",
+        "declare function add(a: number, b?: string): number;",
+        "function ov(x: number): number;",
+        "function ov(x: string, y: boolean): string;",
+        "function ov(x: unknown, y?: unknown): unknown { return x; }",
+        "declare function useEffect(fn: () => void, deps?: unknown[]): void;",
+        "declare function useQuery({ key, enabled }: { key: string; enabled?: boolean }): number;",
+        "add(1, );",
+        "useEffect(() => {",
+        "  add(2);",
+        "  ",
+        "}, []);",
+        'ov("a", );',
+        "useQuery({ key: 'a' });",
+        "type Variant = 'primary' | 'ghost';",
+        "function Btn(p: { variant?: Variant; onClick?: () => void; disabled?: boolean; title?: string }): JSX.Element { return null!; }",
+        "const el = <Btn  />;",
+        "",
+      ].join("\n"),
+    );
+    // `add(1, |)`: the second argument
+    expect(await signatureHelp(dir, "a.tsx", 8, 7, "h")).toMatchObject({ param: 1 });
+    // a blank line in useEffect's body: nothing; asked by hand: useEffect
+    expect(await signatureHelp(dir, "a.tsx", 11, 2, "h")).toEqual({});
+    expect((await signatureHelp(dir, "a.tsx", 11, 2, "h", true)).signatures?.[0]?.name).toBe("useEffect");
+    // after the inner call closed: still nothing (not useEffect)
+    expect(await signatureHelp(dir, "a.tsx", 10, 8, "h")).toEqual({});
+    // `ov("a", |)`: the two-parameter overload, never a mix of them
+    const ov = await signatureHelp(dir, "a.tsx", 13, 8, "h");
+    expect(ov.signatures?.map((x) => x.params.map((p) => p.label).join(", "))).toEqual(["x: number", "x: string, y: boolean"]);
+    expect(ov).toMatchObject({ active: 1, param: 1 });
+    expect((await signatureHelp(dir, "a.tsx", 14, 12, "h")).signatures?.[0]?.params[0]?.label).toBe("{ key, enabled }: { key: string; enabled?: boolean | undefined; }");
+    const props = (await completionsAt(dir, "a.tsx", 17, 16, "h", "", true)).items;
+    const attr = Object.fromEntries(props.filter((i) => i.attr).map((i) => [i.label.replace("?", ""), i.attr]));
+    expect(attr).toMatchObject({ variant: "string", title: "string", onClick: "expr", disabled: "bare" });
+    closeCodeNav();
+  }, 60_000);
+
+  test("⌃Space right after `<` (a JSX tag): the components, though nothing is typed (auto-import data prepared when TypeScript wants it)", async () => {
+    const lines = ['import { TodoList } from "@/components/TodoList";', "export function Z() {", "  return (<div>", "    <", "  </div>);", "}", ""];
+    setBuffer(root, "components/ZzTag.tsx", lines.join("\n"));
+    try {
+      const r = await completionsAt(root, "components/ZzTag.tsx", 4, 5, "t1", "");
+      expect(r.error).toBeUndefined();
+      expect(r.tag).toBe(true);
+      const labels = r.items.map((i) => i.label);
+      expect(labels).toContain("TodoList");
+      // components and HTML elements only: no keywords, no plain values (`arguments`, `Z`'s locals)
+      expect(labels).not.toContain("arguments");
+      expect(labels).not.toContain("const");
+      expect(r.items.find((i) => i.label === "div")?.kind).toBe("tag");
+      // no types (React's `ComponentProps`…), and the closing tag's name at `</`
+      const co = await completionsAt(root, "components/ZzTag.tsx", 4, 5, "t1", "", true);
+      expect(co.items.every((i) => i.kind !== "interface" && i.kind !== "type" && i.kind !== "enum")).toBe(true);
+      setBuffer(root, "components/ZzTag.tsx", ['import { TodoList } from "@/components/TodoList";', "export function Z() {", "  return (<section>", "  </", "  );", "}", ""].join("\n"));
+      const close = await completionsAt(root, "components/ZzTag.tsx", 4, 4, "t1", "");
+      expect(close.items.map((i) => [i.label, i.kind])).toEqual([["section>", "tag"]]);
+      // the unused import: a hint, not a problem
+      const pr = await fileProblems(root, "components/ZzTag.tsx", "t1");
+      expect(pr.hints?.some((h) => h.tag === "unused" && h.line === 1)).toBe(true);
+      // typing on asks again: names to import come once something is typed
+      expect(r.incomplete).toBe(true);
+    } finally {
+      setBuffer(root, "components/ZzTag.tsx", null);
+    }
+  }, 60_000);
+
+  test("a component's docs beside the list carry its own props, required first", async () => {
+    const src = [
+      'type P = { /** Shown above the list. */ title?: string; /** How many. */ count: number; onPick: (id: string) => void } & React.HTMLAttributes<HTMLDivElement>;',
+      "export function ZzCard(p: P) { return <div>{p.count}</div>; }",
+      "export const x = <ZzCard />;",
+      "",
+    ].join("\n");
+    setBuffer(root, "components/ZzProps.tsx", src);
+    try {
+      const d = await completionDetail(root, "components/ZzProps.tsx", 3, 20, "ZzCard", "t1");
+      expect(d.props?.map((p) => [p.name, !!p.optional])).toEqual([["count", false], ["onPick", false], ["title", true]]);
+      expect(d.props?.find((p) => p.name === "title")).toMatchObject({ type: "string", docs: "Shown above the list." });
+      // one not imported yet: from its module
+      const far = await completionDetail(root, "app/page.tsx", 16, 9, "TodoItem", "t1", "@/components/TodoItem");
+      expect(far.props?.map((p) => p.name)).toContain("todo");
+    } finally {
+      setBuffer(root, "components/ZzProps.tsx", null);
+    }
   }, 60_000);
 
   test("the editor's hash is the server's", () => {

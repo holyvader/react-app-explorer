@@ -1,8 +1,9 @@
 import { readSetting, usePersistentState, writeSetting } from "./settings.ts";
 
 /**
- * Which IDE's keys the menus name. Both sets are bound at once (F12 and ⌘B both go to a declaration);
- * this only picks the one a menu shows beside an item, as VS Code and JetBrains each show one binding.
+ * Which IDE's keys the menus name, and the editor's editing keys where the two differ (⌥↑ extends the
+ * selection in JetBrains, moves the line in VS Code: lib/ideKeys.ts). Navigation keys are bound for
+ * both at once (F12 and ⌘B both go to a declaration); a menu shows the picked one's.
  */
 export type Keymap = "vscode" | "jetbrains";
 export const KEYMAP_KEY = "rae.keymap";
@@ -48,7 +49,14 @@ const KEYS = {
 } as const;
 export type KeyAction = keyof typeof KEYS;
 
-let current: Keymap = readSetting<Keymap>(KEYMAP_KEY, "vscode");
+/** (JetBrains unless VS Code was picked: the owner's IDE is IntelliJ) */
+export const DEFAULT_KEYMAP: Keymap = "jetbrains";
+let current: Keymap = readSetting<Keymap>(KEYMAP_KEY, DEFAULT_KEYMAP);
+
+/** The keymap picked now (the editor's keys ask on each press: a change applies at once). */
+export function currentKeymap(): Keymap {
+  return current;
+}
 
 /** The key a menu shows for an action, in the keymap picked in Settings. */
 export function keyHint(action: KeyAction): string {
@@ -57,7 +65,7 @@ export function keyHint(action: KeyAction): string {
 }
 
 export function useKeymap(): [Keymap, (k: Keymap) => void] {
-  const [k, set] = usePersistentState<Keymap>(KEYMAP_KEY, "vscode");
+  const [k, set] = usePersistentState<Keymap>(KEYMAP_KEY, DEFAULT_KEYMAP);
   return [
     k,
     (next) => {

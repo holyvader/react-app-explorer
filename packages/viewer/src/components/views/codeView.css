@@ -78,6 +78,12 @@
 .rae-tv__fold:hover { background: var(--chakra-colors-bg-emphasized); color: var(--chakra-colors-fg); }
 .rae-codev__hover-docs { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--chakra-colors-border-muted); color: var(--fg-muted); white-space: pre-wrap; }
 .rae-codev__hover-tag { margin: 4px 0 0; color: var(--fg-muted); }
+/* a component's props beside the list: one per row, its docs dimmed after */
+.rae-codev__hover-props { margin: 6px 0 0; padding-top: 6px; border-top: 1px solid var(--chakra-colors-border-muted); display: flex; flex-direction: column; gap: 2px; }
+.rae-codev__hover-prop { display: flex; flex-wrap: wrap; column-gap: 8px; align-items: baseline; }
+.rae-codev__hover-prop b { font-weight: 600; color: var(--fg); }
+.rae-codev__hover > * + .rae-codev__hover-import { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--chakra-colors-border-muted); }
+.rae-codev__hover-prop-docs { color: var(--fg-muted); font-size: .92em; }
 
 /* the quick pickers (⌘P, ⌃G, ⌘⇧O) over the code's top */
 .rae-codev__palette { position: absolute; z-index: 20; top: 8px; left: 50%; transform: translateX(-50%); width: min(560px, 90%); display: flex; flex-direction: column; border-radius: 8px; border: 1px solid var(--chakra-colors-border); background: var(--chakra-colors-panel-bg, var(--chakra-colors-bg)); box-shadow: var(--chakra-shadows-popover, 0 8px 30px rgba(0,0,0,.3)); overflow: hidden; text-align: left; }

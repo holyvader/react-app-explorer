@@ -389,6 +389,79 @@ await page.keyboard.press("Control+g");
 await page.locator(".rae-codev__palette-input").fill("2");
 await page.keyboard.press("Enter");
 await page.waitForFunction(() => document.querySelector(".rae-codev .cm-activeLineGutter")?.textContent === "2", null, { timeout: 5000 }).catch(() => fail("⌃G should put the caret on the line"));
+// JSX editing in Settings.tsx: after `<` and a letter, ⌃Space offers a component to import, its props
+// beside the list; picking it fills the required one (`label=""`); renaming a tag renames its
+// partner; typing `>` closes the tag. Then the file's text again (nothing is saved).
+{
+  const editor = "window.__raeEditor";
+  const docText = () => page.evaluate((e) => (new Function(`return ${e}`)() as any).state.doc.toString() as string, editor);
+  const caret = (at: number, head = at) => page.evaluate(([e, a, h]) => { const v = new Function(`return ${e}`)() as any; v.dispatch({ selection: { anchor: a, head: h } }); v.focus(); }, [editor, at, head] as const);
+  const original = await docText();
+  const open = original.indexOf("<label>");
+  if (open < 0) fail("Settings.tsx should hold a <label>");
+  else {
+    // (on a line of its own: with code after it on the line, the tag is left as picked)
+    await page.evaluate(([e, at]) => { const v = new Function(`return ${e}`)() as any; v.dispatch({ changes: { from: at, insert: "\n    \n    " }, selection: { anchor: at + 5 } }); v.focus(); }, [editor, open + "<label>".length] as const);
+    await page.keyboard.type("<Butt", { delay: 40 });
+    await page.keyboard.press("Control+Space");
+    await page.locator(".cm-tooltip-autocomplete li", { hasText: "Button" }).first().waitFor({ timeout: 30000 }).catch(() => fail("⌃Space after <Butt should offer Button"));
+    await page.locator(".cm-completionInfo", { hasText: "label" }).waitFor({ timeout: 15000 }).catch(() => fail("the docs beside the list should show Button's props"));
+    await page.keyboard.press("Enter");
+    await page.waitForFunction((e) => /<Button label="" \/>/.test((new Function(`return ${e}`)() as any).state.doc.toString()), editor, { timeout: 15000 }).catch(async () => fail(`picking Button should fill its required prop: ${JSON.stringify((await docText()).split("\n").filter((l) => /Button|label|Butt/.test(l)))}`));
+    if (!(await docText()).includes('from "./Button"')) fail("picking Button should import it");
+    await page.keyboard.press("Escape");
+    const now = await docText();
+    const name = now.indexOf("<label>") + 1;
+    await caret(name, name + "label".length);
+    await page.keyboard.type("span", { delay: 40 });
+    if (!/<span>[\s\S]*<\/span>/.test(await docText())) fail("renaming a tag should rename its closing tag");
+    await caret((await docText()).indexOf("<span>") + "<span>".length);
+    await page.keyboard.type("<b>", { delay: 40 });
+    await page.keyboard.press("Escape");
+    if (!(await docText()).includes("<span><b></b>")) fail("typing > should close the tag");
+    await page.evaluate(([e, text]) => { const v = new Function(`return ${e}`)() as any; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } }); }, [editor, original] as const);
+    await page.waitForFunction(() => !document.querySelector(".rae-codev__tab-close[data-dirty]"), null, { timeout: 5000 }).catch(() => fail("the file's own text should make the tab clean again"));
+  }
+}
+// ⌥↵ in Settings.tsx: context actions at the caret (a string's quotes), Esc closes them; the
+// JetBrains keys: Ctrl+W extends the selection (⌥↑ on macOS). Then theme.css: a property picked
+// lists only its values (never property names), a digit lists units. Nothing is saved.
+{
+  const doc = () => page.evaluate(() => (window as any).__raeEditor.state.doc.toString() as string);
+  const put = (a: number, h = a) => page.evaluate(([a, h]) => { const v = (window as any).__raeEditor; v.dispatch({ selection: { anchor: a, head: h } }); v.focus(); }, [a, h] as const);
+  const text = await doc();
+  const str = text.indexOf('"light"');
+  if (str < 0) fail('Settings.tsx should hold "light"');
+  else {
+    await put(str + 3);
+    await page.keyboard.press("Alt+Enter");
+    await page.locator(".rae-ctx", { hasText: "Replace with single-quoted string" }).waitFor({ timeout: 5000 }).catch(async () => fail(`⌥↵ should list the context actions at the caret: ${JSON.stringify(await page.locator(".cm-tooltip").allTextContents())}`));
+    await page.keyboard.press("Escape");
+    if (await page.locator(".rae-ctx").count()) fail("Esc should close the context actions");
+    await put(str + 3);
+    await page.keyboard.press("Control+w");
+    const sel = await page.evaluate(() => { const s = (window as any).__raeEditor.state; const r = s.selection.main; return s.sliceDoc(r.from, r.to) as string; });
+    if (sel !== "light") fail(`Ctrl+W should extend the selection to the string's inside: "${sel}"`);
+  }
+  // (a file the snapshot doesn't list: opened by its path)
+  await page.evaluate(() => (window as any).__raeCode.openCode({ file: "src/theme.css", line: 1, col: 0 }));
+  await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "theme.css", null, { timeout: 5000 }).catch(() => fail("theme.css should open in the Code view"));
+  await page.waitForTimeout(500);
+  const css = await doc();
+  await put(css.indexOf("gap: 8px;") + "gap: 8px;".length);
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("max-wi", { delay: 40 });
+  await page.locator(".cm-tooltip-autocomplete li", { hasText: "max-width" }).first().waitFor({ timeout: 5000 }).catch(() => fail("a stylesheet should complete property names"));
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Enter");
+  await page.locator(".cm-tooltip-autocomplete li", { hasText: "max-content" }).first().waitFor({ timeout: 5000 }).catch(async () => fail(`picking max-width should list its values: ${JSON.stringify((await doc()).split("\n").slice(0, 6))} ${JSON.stringify(await page.locator(".cm-tooltip-autocomplete li").allTextContents())}`));
+  const values = await page.locator(".cm-tooltip-autocomplete li").allTextContents();
+  if (values.some((v) => /accent-color|align-content/.test(v))) fail(`a value list shouldn't hold property names: ${values.slice(0, 6).join(", ")}`);
+  await page.keyboard.type("4", { delay: 40 });
+  await page.locator(".cm-tooltip-autocomplete li", { hasText: "rem" }).first().waitFor({ timeout: 5000 }).catch(() => fail("a number should list units"));
+  await page.keyboard.press("Escape");
+  await page.evaluate((t) => { const v = (window as any).__raeEditor; v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: t } }); }, css);
+}
 // ⌘\: split editor — a second group with the file, closing it leaves one
 await page.locator(".rae-codev .cm-content").first().focus();
 await page.keyboard.press("ControlOrMeta+Backslash");

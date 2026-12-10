@@ -14,7 +14,13 @@ export interface NameMatch {
   ranges: number[];
 }
 
+/** Longer names (a deep message key) match by prefix or as a word inside only. */
 const MAX_NAME = 120;
+const MAX_VALUE = 400;
+/** Typed past this, a word matches as a word inside a name only. */
+const MAX_HUMPS = 40;
+/** What splits a string value into parts (`home.title`, `aria-label`, `/docs/intro`): a letter after one starts a hump. */
+const SEPARATOR = /[./:-]/;
 
 /** Where a name's humps start: its first character, a capital after a lower-case letter or digit, a letter after `_` `$` or a digit. */
 function humpStarts(name: string): boolean[] {
@@ -24,7 +30,7 @@ function humpStarts(name: string): boolean[] {
     const p = name[i - 1];
     if (i === 0) out[i] = true;
     else if (/[A-Z]/.test(c) && p !== undefined && /[a-z0-9]/.test(p)) out[i] = true;
-    else if (/[A-Za-z]/.test(c) && p !== undefined && /[_$0-9]/.test(p)) out[i] = true;
+    else if (/[A-Za-z]/.test(c) && p !== undefined && (/[_$0-9]/.test(p) || SEPARATOR.test(p))) out[i] = true;
   }
   return out;
 }
@@ -39,23 +45,27 @@ function toRanges(idx: number[]): number[] {
 }
 
 /** Camel humps from `start`: each typed letter continues the current hump or starts a later one. */
-function humps(word: string, name: string, starts: boolean[], start: number): number[] | undefined {
+function humps(word: string, name: string, starts: boolean[], start: number, dead = new Set<number>()): number[] | undefined {
   const w = word.toLowerCase();
   const n = name.toLowerCase();
   const go = (wi: number, ni: number, idx: number[]): number[] | undefined => {
     if (wi === w.length) return idx;
+    // (failing from here once fails always: whether it matches doesn't depend on the path taken)
+    const key = wi * 1024 + ni;
+    if (dead.has(key)) return undefined;
     // the next letter of this hump (a capital typed starts a hump: `uSH` is u‧S‧H, not us‧H)
     const capital = word[wi] !== w[wi];
     if (ni < n.length && n[ni] === w[wi] && (!capital || starts[ni])) {
       const r = go(wi + 1, ni + 1, [...idx, ni]);
       if (r) return r;
     }
-    // or the start of a later hump
+    // or the start of a later hump (a separator typed: its next one, `res.fut` → reservation.future)
     for (let h = ni + 1; h < n.length; h++)
-      if (starts[h] && n[h] === w[wi]) {
+      if ((starts[h] || SEPARATOR.test(w[wi]!)) && n[h] === w[wi]) {
         const r = go(wi + 1, h + 1, [...idx, h]);
         if (r) return r;
       }
+    dead.add(key);
     return undefined;
   };
   if (n[start] !== w[0]) return undefined;
@@ -65,17 +75,26 @@ function humps(word: string, name: string, starts: boolean[], start: number): nu
 /** How `name` matches what was typed, or undefined. An empty word matches everything (tier 0). */
 export function matchName(word: string, name: string): NameMatch | undefined {
   if (!word) return { tier: 0, ranges: [] };
-  if (name.length > MAX_NAME || word.length > name.length) return undefined;
+  if (name.length > MAX_VALUE || word.length > name.length) return undefined;
   const lw = word.toLowerCase();
   const ln = name.toLowerCase();
   if (ln.startsWith(lw)) return { tier: 0, ranges: [0, word.length] };
-  const starts = humpStarts(name);
-  const fromStart = humps(word, name, starts, 0);
-  if (fromStart) return { tier: 1, ranges: toRanges(fromStart) };
-  for (let h = 1; h < name.length; h++) {
-    if (!starts[h]) continue;
-    const later = humps(word, name, starts, h);
-    if (later) return { tier: 2, ranges: toRanges(later) };
+  if (name.length > MAX_NAME) {
+    const at = ln.indexOf(lw);
+    return at >= 0 ? { tier: 3, ranges: [at, at + word.length] } : undefined;
+  }
+  // camel humps (a long word, a pasted value: as a word inside only)
+  if (word.length <= MAX_HUMPS) {
+    const starts = humpStarts(name);
+    // shared: a dead end is one whichever hump the match started at (O(word · name²) at worst)
+    const dead = new Set<number>();
+    const fromStart = humps(word, name, starts, 0, dead);
+    if (fromStart) return { tier: 1, ranges: toRanges(fromStart) };
+    for (let h = 1; h < name.length; h++) {
+      if (!starts[h]) continue;
+      const later = humps(word, name, starts, h, dead);
+      if (later) return { tier: 2, ranges: toRanges(later) };
+    }
   }
   const at = ln.indexOf(lw);
   if (at >= 0) return { tier: 3, ranges: [at, at + word.length] };

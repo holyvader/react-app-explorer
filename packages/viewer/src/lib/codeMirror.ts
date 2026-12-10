@@ -1,4 +1,4 @@
-import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type CompletionContext, type CompletionResult, completionKeymap, completionStatus, startCompletion } from "@codemirror/autocomplete";
+import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type Completion, type CompletionContext, type CompletionResult, completionKeymap, completionStatus, snippet, startCompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { css, cssCompletionSource } from "@codemirror/lang-css";
 import { javascript } from "@codemirror/lang-javascript";
@@ -6,12 +6,13 @@ import { json, jsonParseLinter } from "@codemirror/lang-json";
 import { less, lessCompletionSource } from "@codemirror/lang-less";
 import { sass, sassCompletionSource } from "@codemirror/lang-sass";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
-import { type Diagnostic, linter, lintKeymap } from "@codemirror/lint";
+import { type Diagnostic, forEachDiagnostic, linter, lintKeymap } from "@codemirror/lint";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, Facet, Prec, RangeSet, StateEffect, StateField, type Text } from "@codemirror/state";
 import {
   crosshairCursor,
   Decoration,
+  closeHoverTooltips,
   type DecorationSet,
   drawSelection,
   dropCursor,
@@ -29,11 +30,16 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import { tags as t } from "@lezer/highlight";
-import type { CodeCompletion, CodeHover, CodeProblem } from "./api.ts";
-import { completionClass, completionParts, picking, type RaeCompletion, toOptions } from "./completion.ts";
+import type { CodeCompletion, CodeHint, CodeHover, CodeProblem } from "./api.ts";
+import { attributeValue, completionClass, completionParts, picking, type RaeCompletion, toOptions } from "./completion.ts";
+import { type SignatureAsk, signatureHints } from "./signatureHelp.ts";
+import { pairedTags } from "./jsxTags.ts";
 import { typeView } from "./typeView.ts";
 import { isJsonFile, isScriptFile, isStyleFile } from "./codeFiles.ts";
 import { type CssVariable, styleCompletion } from "./cssValues.ts";
+import { intellijKeys } from "./ideKeys.ts";
+import { type ContextAction, contextActionsMenu, localActions, optimizeImports, styleIntentions } from "./contextActions.ts";
+import { currentKeymap } from "./keymap.ts";
 
 /*
  * The Code view's editor (CodeMirror 6): TypeScript / JSX colours in the app's syntax tokens, folding,
@@ -54,6 +60,37 @@ export function lineCol(doc: Text, pos: number): { line: number; col: number } {
 export function offsetOf(doc: Text, line: number, col = 0): number {
   const l = doc.line(Math.max(1, Math.min(line, doc.lines)));
   return Math.min(l.from + Math.max(0, col), l.to);
+}
+
+/**
+ * The caret inside a string literal (a JSX attribute's too): its text from the opening quote to the
+ * caret, what string completion matches. Not in a template with `${` before the caret.
+ */
+export function stringAt(state: EditorState, node: StringNode, pos: number): { from: number; to: number; text: string; quote: string; path: boolean } | undefined {
+  if (node.name !== "String" && node.name !== "TemplateString" && node.name !== "AttributeValue" && node.name !== "JSXAttributeValue") return undefined;
+  const quote = state.sliceDoc(node.from, node.from + 1);
+  if (!/["'`]/.test(quote) || pos <= node.from) return undefined;
+  // after the closing quote: not inside
+  const end = state.sliceDoc(node.to - 1, node.to);
+  if (node.to - node.from > 1 && end === quote && pos >= node.to) return undefined;
+  const text = state.sliceDoc(node.from + 1, pos);
+  if (text.includes("\n") || (quote === "`" && text.includes("${"))) return undefined;
+  // a module path: the word is its last part (`./components/Bu` → `Bu`), what the checker lists
+  if (isModuleString(state, node)) {
+    const cut = text.lastIndexOf("/") + 1;
+    return { from: node.from + 1 + cut, to: pos, text: text.slice(cut), quote, path: true };
+  }
+  return { from: node.from + 1, to: pos, text, quote, path: false };
+}
+
+type StringNode = { name: string; from: number; to: number; parent?: StringNode | null };
+
+/** A string that names a module: `from "…"`, `import("…")`, `require("…")`. */
+function isModuleString(state: EditorState, str: StringNode): boolean {
+  const parent = str.parent;
+  if (parent?.name === "ImportDeclaration" || parent?.name === "ExportDeclaration" || parent?.name === "DynamicImport") return true;
+  const call = parent?.name === "ArgList" ? parent.parent : undefined;
+  return call?.name === "CallExpression" && /^(?:import|require)\s*\($/.test(state.sliceDoc(call.from, parent!.from + 1));
 }
 
 const IDENT = /[A-Za-z_$][\w$]*/g;
@@ -86,14 +123,15 @@ export function moduleAt(state: EditorState, pos: number): { from: number; to: n
   const node = syntaxTree(state).resolveInner(pos, 1);
   const str = node.name === "String" ? node : node.parent?.name === "String" ? node.parent : undefined;
   if (!str || str.to - str.from < 3) return undefined;
-  const parent = str.parent;
-  const call = parent?.name === "ArgList" ? parent.parent : undefined;
-  const isPath = parent?.name === "ImportDeclaration" || parent?.name === "ExportDeclaration" || (call?.name === "CallExpression" && state.sliceDoc(call.from, call.from + 6) === "import");
-  if (!isPath) return undefined;
+  if (!isModuleString(state, str)) return undefined;
   return { from: str.from + 1, to: str.to - 1, name: state.sliceDoc(str.from + 1, str.to - 1) };
 }
 
 const v = (n: string) => `var(--chakra-colors-syntax-${n})`;
+
+const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
+/** The keys, under the completion list. */
+const FOOTER = `"↵ insert  ·  ⇥ replace  ·  ${MAC ? "⌃Space" : "Ctrl+Space"} more  ·  ${MAC ? "⇧⌘Space" : "Ctrl+Shift+Space"} parameters"`;
 
 /** Code colours: the app's syntax tokens (lib/syntax.ts's kinds), light and dark. */
 const highlight = HighlightStyle.define([
@@ -129,11 +167,12 @@ const theme = EditorView.theme({
   ".cm-foldPlaceholder": { backgroundColor: "var(--chakra-colors-bg-muted)", border: "none", color: "var(--chakra-colors-fg-muted)", padding: "0 4px", borderRadius: "3px", cursor: "pointer" },
   ".cm-tooltip": { border: "1px solid var(--chakra-colors-border)", backgroundColor: "var(--chakra-colors-panel-bg, var(--chakra-colors-bg))", borderRadius: "6px", boxShadow: "var(--chakra-shadows-popover, 0 6px 24px rgba(0,0,0,.25))", overflow: "hidden" },
   // (as specific as CodeMirror's own 10em, or that one wins)
-  ".cm-tooltip.cm-tooltip-autocomplete > ul": { borderRadius: "6px", fontFamily: "var(--chakra-fonts-mono)", maxHeight: "24em", minWidth: "360px", maxWidth: "min(780px, 90vw)" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": { borderRadius: "6px", fontFamily: "var(--chakra-fonts-mono)", maxHeight: "24em", minWidth: "360px", maxWidth: "min(560px, 90vw)" },
   // (the base theme's rows are `.cm-tooltip.cm-tooltip-autocomplete > ul > li`: as specific, or it wins)
   ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { padding: "4px 10px 4px 8px", display: "flex", alignItems: "center", gap: "8px", lineHeight: "20px" },
-  ".cm-tooltip-autocomplete > ul > completion-section": { display: "block", padding: "6px 8px 2px", borderBottom: "none", fontFamily: "var(--chakra-fonts-body)", fontSize: "calc(10.5px * var(--rae-text-scale, 1))", fontWeight: "600", letterSpacing: ".06em", textTransform: "uppercase", color: "var(--chakra-colors-fg-subtle)" },
-  ".cm-tooltip-autocomplete > ul > completion-section:not(:first-child)": { borderTop: "1px solid var(--chakra-colors-border-subtle, var(--chakra-colors-border))", marginTop: "2px" },
+  // (as specific as the base theme's, which draws a silver line under and fades the header)
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > completion-section": { display: "block", padding: "6px 8px 2px", borderBottom: "none", opacity: "1", fontFamily: "var(--chakra-fonts-body)", fontSize: "calc(10.5px * var(--rae-text-scale, 1))", fontWeight: "600", letterSpacing: ".06em", textTransform: "uppercase", color: "var(--chakra-colors-fg-subtle)" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > completion-section:not(:first-child)": { borderTop: "1px solid var(--chakra-colors-border-subtle, var(--chakra-colors-border))", marginTop: "2px" },
   ".cm-completionLabel": { flex: "none", whiteSpace: "pre" },
   ".cm-raeKind": { flex: "none", width: "16px", height: "16px", borderRadius: "4px", display: "inline-flex", alignItems: "center", justifyContent: "center", fontFamily: "var(--chakra-fonts-body)", fontSize: "10px", fontWeight: "700", color: "var(--chakra-colors-bg)", backgroundColor: "var(--chakra-colors-fg-subtle)" },
   ".cm-raeKind[data-kind=function], .cm-raeKind[data-kind=method]": { backgroundColor: "var(--chakra-colors-kind-function-solid)" },
@@ -141,27 +180,45 @@ const theme = EditorView.theme({
   ".cm-raeKind[data-kind=interface], .cm-raeKind[data-kind=type]": { backgroundColor: "var(--chakra-colors-kind-type-solid)" },
   ".cm-raeKind[data-kind=variable], .cm-raeKind[data-kind=constant], .cm-raeKind[data-kind=property]": { backgroundColor: "var(--chakra-colors-kind-route-solid)" },
   ".cm-raeKind[data-kind=enum], .cm-raeKind[data-kind=namespace]": { backgroundColor: "var(--chakra-colors-kind-external-solid)" },
-  ".cm-raeParams": { flex: "0 1 auto", minWidth: "0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--chakra-colors-fg-subtle)" },
-  ".cm-raeType": { flex: "0 1 auto", minWidth: "0", maxWidth: "45%", marginLeft: "auto", paddingLeft: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--chakra-colors-fg-muted)" },
+  // (params give way first, then the type)
+  ".cm-raeParams": { flex: "0 100 auto", minWidth: "0", maxWidth: "40%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--chakra-colors-fg-subtle)" },
+  ".cm-raeType": { flex: "0 1 auto", minWidth: "0", marginLeft: "auto", paddingLeft: "16px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--chakra-colors-fg-muted)" },
   ".cm-raeSource": { flex: "none", maxWidth: "260px", marginLeft: "auto", paddingLeft: "12px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", textAlign: "right", fontFamily: "var(--chakra-fonts-body)", fontSize: "calc(11.5px * var(--rae-text-scale, 1))", color: "var(--chakra-colors-fg-subtle)" },
   ".cm-raeType + .cm-raeSource": { marginLeft: "0" },
   ".cm-raeSource[data-import]": { fontStyle: "italic" },
-  ".cm-raeOwn .cm-completionLabel": { fontWeight: "600" },
+  ".cm-raeOwn .cm-completionLabel": { fontWeight: "500" },
+  // a row's source when the row above has the same one (a member list): only on the selected row
+  ".cm-tooltip-autocomplete > ul > li:not([aria-selected]) .cm-raeSource[data-same]": { visibility: "hidden" },
   ".cm-raeDeprecated .cm-completionLabel": { textDecoration: "line-through", opacity: "0.75" },
   ".cm-raeToImport .cm-completionLabel": { opacity: "0.85" },
   // the docs beside the list are drawn inside its tooltip: not clipped by it (the list scrolls itself)
   ".cm-tooltip.cm-tooltip-autocomplete": { overflow: "visible" },
-  ".cm-tooltip.cm-completionInfo": { padding: "0", maxWidth: "420px", overflow: "hidden" },
+  ".cm-tooltip.cm-completionInfo": { padding: "0", maxWidth: "360px", overflow: "hidden" },
+  // the keys, under the list
+  // a tag's rows: their type (`Element`, `DetailedHTMLProps<…>`) says nothing
+  ".cm-raeTagRow .cm-raeType": { display: "none" },
+  // a filled-in prop's value to type (Tab to the next): visible in both themes
+  ".cm-snippetField": { backgroundColor: "color-mix(in srgb, var(--chakra-colors-selection-solid, #3b82f6) 15%, transparent)", outline: "1px solid color-mix(in srgb, var(--chakra-colors-selection-solid, #3b82f6) 55%, transparent)", borderRadius: "2px" },
+  ".cm-snippetFieldPosition": { borderLeft: "2px solid var(--chakra-colors-selection-solid, #3b82f6)", marginLeft: "-1px" },
+  ".cm-raeEmpty .cm-completionLabel": { fontStyle: "italic", color: "var(--chakra-colors-fg-subtle)", fontFamily: "var(--chakra-fonts-body)" },
+  ".cm-raeEmpty .cm-raeKind": { display: "none" },
+  // hints: unused code faded, deprecated struck through (no underline)
+  ".cm-lintRange-hint": { backgroundImage: "none" },
+  ".cm-raeUnused": { opacity: "0.55" },
+  ".cm-raeDeprecatedCode": { textDecoration: "line-through", textDecorationColor: "var(--chakra-colors-fg-subtle)" },
+  // a problem's fix (Import…): the accent, not CodeMirror's grey chip
+  ".cm-diagnosticAction": { backgroundColor: "var(--chakra-colors-selection-solid, #3b82f6)", color: "var(--chakra-colors-bg)", fontFamily: "var(--chakra-fonts-body)", fontSize: "calc(11.5px * var(--rae-text-scale, 1))", padding: "1px 8px", borderRadius: "4px", marginLeft: "8px", border: "none", cursor: "pointer" },
+  ".cm-tooltip.cm-tooltip-autocomplete::after": { content: FOOTER, display: "block", padding: "3px 10px 4px", borderTop: "1px solid var(--chakra-colors-border-subtle, var(--chakra-colors-border))", fontFamily: "var(--chakra-fonts-body)", fontSize: "calc(11px * var(--rae-text-scale, 1))", color: "var(--chakra-colors-fg-subtle)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" },
   ".rae-codev__hover-source": { padding: "0 10px 8px", color: "var(--chakra-colors-fg-subtle)", fontSize: "calc(11.5px * var(--rae-text-scale, 1))" },
   ".cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized))", color: "var(--chakra-colors-fg)" },
   ".cm-completionDetail": { color: "var(--chakra-colors-fg-subtle)", fontStyle: "normal", marginLeft: "1em" },
-  ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "700" },
-  ".cm-tooltip-lint": { fontSize: "calc(12px * var(--rae-text-scale, 1))", maxWidth: "560px" },
+  ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "inherit", color: "var(--chakra-colors-selection-solid, #3b82f6)" },
+  ".cm-tooltip-lint": { fontSize: "calc(12px * var(--rae-text-scale, 1))", maxWidth: "560px", fontFamily: "var(--chakra-fonts-mono)" },
   ".cm-diagnostic": { whiteSpace: "pre-wrap", padding: "4px 8px", borderLeftWidth: "3px" },
   ".cm-diagnostic-error": { borderLeftColor: "var(--chakra-colors-diff-removed-fg)" },
   ".cm-diagnostic-warning": { borderLeftColor: "var(--chakra-colors-diff-changed-fg)" },
-  ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "wavy underline var(--chakra-colors-diff-removed-fg, #e5484d) 1px", textUnderlineOffset: "3px" },
-  ".cm-lintRange-warning": { backgroundImage: "none", textDecoration: "wavy underline var(--chakra-colors-diff-changed-fg, #f5a524) 1px", textUnderlineOffset: "3px" },
+  ".cm-lintRange-error": { backgroundImage: "none", textDecoration: "wavy underline var(--chakra-colors-diff-removed-fg, #e5484d) 1.5px", textDecorationSkipInk: "none", textUnderlineOffset: "3px" },
+  ".cm-lintRange-warning": { backgroundImage: "none", textDecoration: "wavy underline var(--chakra-colors-diff-changed-fg, #f5a524) 1.5px", textDecorationSkipInk: "none", textUnderlineOffset: "3px" },
   ".cm-panels": { backgroundColor: "var(--chakra-colors-panel-bg)", color: "var(--chakra-colors-fg)" },
   ".cm-panels.cm-panels-top": { borderBottom: "1px solid var(--chakra-colors-border)" },
   ".cm-panels.cm-panels-bottom": { borderTop: "1px solid var(--chakra-colors-border)" },
@@ -279,7 +336,7 @@ const peekField = StateField.define<DecorationSet>({
 });
 
 /** A problem's range in the text (one past a line's end → its last character). */
-function problemRange(doc: Text, p: CodeProblem): { from: number; to: number } {
+function problemRange(doc: Text, p: Pick<CodeProblem, "line" | "col" | "endLine" | "endCol">): { from: number; to: number } {
   const from = offsetOf(doc, p.line, p.col);
   let to = offsetOf(doc, p.endLine ?? p.line, p.endCol ?? p.col);
   if (to <= from) to = Math.min(from + 1, doc.length);
@@ -288,8 +345,18 @@ function problemRange(doc: Text, p: CodeProblem): { from: number; to: number } {
 }
 
 /** TypeScript's problems as the editor's diagnostics. */
-export function toDiagnostics(doc: Text, problems: CodeProblem[]): Diagnostic[] {
-  return problems.map((p) => ({ ...problemRange(doc, p), severity: p.severity, message: p.message, source: p.code ? `ts(${p.code})` : undefined }));
+/** "Cannot find name 'X'" (and "… Did you mean", "Cannot find namespace"): fixed by an import. */
+export const MISSING_NAME = new Set([2304, 2552, 2503, 2686]);
+
+export function toDiagnostics(doc: Text, problems: (CodeProblem | CodeHint)[], fix?: (view: EditorView, from: number, to: number) => void): Diagnostic[] {
+  return problems.map((p) => ({
+    ...problemRange(doc, p),
+    // a hint: faded (unused) or struck through (deprecated), its message on hover
+    ...("tag" in p ? { severity: "hint" as const, markClass: p.tag === "unused" ? "cm-raeUnused" : "cm-raeDeprecatedCode" } : { severity: p.severity }),
+    message: p.message,
+    source: p.code ? `ts(${p.code})` : undefined,
+    ...(fix && !("tag" in p) && MISSING_NAME.has(p.code) ? { actions: [{ name: "Import… (⌥↵)", apply: fix }] } : {}),
+  }));
 }
 
 /**
@@ -314,6 +381,33 @@ export function hoverDom(info: CodeHover): HTMLElement {
     p.textContent = info.docs;
     box.append(p);
   }
+  if (info.props?.length) {
+    // a component's props, as a JSX element takes them (required first)
+    const list = document.createElement("div");
+    list.className = "rae-codev__hover-props";
+    const head = document.createElement("div");
+    head.className = "rae-codev__hover-kind";
+    head.textContent = "props";
+    list.append(head);
+    for (const p of info.props) {
+      const row = document.createElement("div");
+      row.className = "rae-codev__hover-prop";
+      const sig = document.createElement("code");
+      sig.className = "rae-code";
+      const name = document.createElement("b");
+      name.textContent = p.name + (p.optional ? "?" : "");
+      sig.append(name, `: ${p.type}`);
+      row.append(sig);
+      if (p.docs) {
+        const d = document.createElement("span");
+        d.className = "rae-codev__hover-prop-docs";
+        d.textContent = p.docs;
+        row.append(d);
+      }
+      list.append(row);
+    }
+    box.append(list);
+  }
   for (const tag of info.tags ?? []) {
     if (tag.name === "example") continue;
     const p = document.createElement("p");
@@ -326,16 +420,45 @@ export function hoverDom(info: CodeHover): HTMLElement {
   return box;
 }
 
+/**
+ * Where a completion's docs go: right of the list, else under (or over) it, never left of it, where
+ * they'd cover the file tree and the code being typed (CodeMirror's own goes left when it fits).
+ */
+function infoBesideOrBelow(view: EditorView, list: Rect, option: Rect, info: Rect, space: Rect, tooltip?: HTMLElement): { style?: string; class?: string } {
+  const spaceRight = space.right - list.right;
+  const infoWidth = info.right - info.left;
+  const infoHeight = info.bottom - info.top;
+  const scaleY = tooltip?.offsetHeight ? (list.bottom - list.top) / tooltip.offsetHeight : 1;
+  const scaleX = tooltip?.offsetWidth ? (list.right - list.left) / tooltip.offsetWidth : 1;
+  if (infoWidth <= spaceRight) {
+    const offset = Math.max(space.top, Math.min(option.top, space.bottom - infoHeight)) - list.top;
+    return { style: `top: ${offset / scaleY}px; max-width: ${Math.min(360, spaceRight) / scaleX}px`, class: "cm-completionInfo-right" };
+  }
+  const maxWidth = Math.min(360, space.right - list.left - 30);
+  const below = space.bottom - list.bottom >= infoHeight || space.bottom - list.bottom > list.top - space.top;
+  void view;
+  return { style: `${below ? "top" : "bottom"}: ${(list.bottom - list.top) / scaleY}px; max-width: ${maxWidth / scaleX}px`, class: "cm-completionInfo-right-narrow" };
+}
+type Rect = { left: number; right: number; top: number; bottom: number };
+
+/** The list's row when there's nothing to suggest: picking it changes nothing. */
+function emptyRow(label: string): Completion {
+  return { label, type: "empty", apply: () => {}, boost: -99 };
+}
+
 /** What the editor asks the caller for (the checker's answers, the store's moves). */
 export interface CodeHooks {
   /** The checker answers here (the working tree): hover, completions, problems. */
   checker: () => boolean;
   hover: (file: string, line: number, col: number) => Promise<CodeHover | undefined>;
   /** Completions for the word typed before a position (`more`: ⌃Space again). */
-  completions: (file: string, line: number, col: number, word: string, more: boolean, signal: AbortSignal) => Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean }>;
+  completions: (file: string, line: number, col: number, word: string, more: boolean, signal: AbortSignal) => Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; /** A JSX tag's name: components and HTML elements. */ tag?: boolean }>;
+  /** Parameter hints at a position (the call around it). */
+  signature?: SignatureAsk;
   /** The docs panel of a completion row. */
-  completionDetail: (file: string, line: number, col: number, name: string) => Promise<(CodeHover & { source?: string }) | undefined>;
-  problems: (file: string, doc: Text) => Promise<CodeProblem[] | undefined>;
+  /** `from`: one to import, from that module. */
+  completionDetail: (file: string, line: number, col: number, name: string, from?: string) => Promise<(CodeHover & { source?: string }) | undefined>;
+  problems: (file: string, doc: Text) => Promise<(CodeProblem | CodeHint)[] | undefined>;
   /** The custom properties (`--name:`) the project's stylesheets declare, for completion. */
   cssVariables?: () => Promise<CssVariable[]>;
   /** The IDE's keys and the ⌘-click, on the name at an offset. */
@@ -355,39 +478,160 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
   const script = isScriptFile(file);
   const style = isStyleFile(file);
   // the last answer, narrowed here as you type (asked again when it was cut, or the word moved)
-  let last: { from: number; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; line: number; col: number } | undefined;
+  let last: { from: number; mode?: "members" | "values"; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; tag?: boolean; line: number; col: number } | undefined;
   // ⌃Space again at the same word: globals and names to import match by humps too
   let moreAt: number | undefined;
+  // the quick fix for a name not imported: the list of modules exporting it (⌥↵, ⌘., the problem's action)
+  let importFix: { from: number; name: string } | undefined;
+  const openImportFix = (view: EditorView, from: number, to: number) => {
+    const name = view.state.sliceDoc(from, to);
+    if (!/^[A-Za-z_$][\w$]*$/.test(name)) return;
+    importFix = { from, name };
+    moreAt = from;
+    // (the problem's popup closes: the list takes its place)
+    view.dispatch({ selection: { anchor: to }, effects: closeHoverTooltips });
+    view.focus();
+    startCompletion(view);
+  };
+  /** A JSX element's missing required props (TypeScript's 2741 / 2739): ` a={} b=""` before its `>` / `/>`. */
+  const addMissingProps = async (view: EditorView, at: number, names: string[]) => {
+    type TagNode = { from: number; to: number; name: string; parent: TagNode | null };
+    let tag = syntaxTree(view.state).resolveInner(at, 1) as unknown as TagNode | null;
+    while (tag && tag.name !== "JSXOpenTag" && tag.name !== "JSXSelfClosingTag") tag = tag.parent;
+    if (!tag) return;
+    const text = view.state.sliceDoc(tag.from, tag.to);
+    const end = tag.to - (text.endsWith("/>") ? 2 : 1);
+    const insertAt = tag.from + view.state.sliceDoc(tag.from, end).trimEnd().length;
+    view.dispatch({ changes: { from: insertAt, insert: " " }, selection: { anchor: insertAt + 1 }, userEvent: "input.complete" });
+    const doc = view.state.doc;
+    const { line, col } = lineCol(doc, insertAt + 1);
+    const r = await hooks.completions(file, line, col, "", true, new AbortController().signal).catch(() => undefined);
+    if (view.state.doc !== doc) return;
+    const byName = new Map((r?.items ?? []).map((i) => [i.label.replace(/\?$/, ""), i]));
+    const tail = (i: CodeCompletion | undefined) => (!i ? "={${}}" : i.attr === "bare" ? "" : i.attr === "string" || (!i.attr && attributeValue(i.type) === '=""') ? '="${}"' : "={${}}");
+    // (`<A/>`: a space before the `/>` too; `<A />` has one)
+    const gap = view.state.sliceDoc(insertAt + 1, insertAt + 2) === "/" ? " " : "";
+    snippet(names.map((n) => `${n}${tail(byName.get(n))}`).join(" ") + gap)(view, null, insertAt + 1, insertAt + 1);
+  };
+  /** Where `async ` goes for the function around `pos` (before `function`, a method's name, an arrow's parameters). */
+  const asyncTarget = (state: EditorState, pos: number): number | undefined => {
+    type N = { from: number; name: string; parent: N | null; firstChild: N | null };
+    for (let n = syntaxTree(state).resolveInner(pos, 1) as unknown as N | null; n; n = n.parent) {
+      if (n.name === "ArrowFunction" || n.name === "FunctionExpression" || n.name === "MethodDeclaration") return n.from;
+      if (n.name === "FunctionDeclaration") {
+        const text = state.sliceDoc(n.from, n.from + 20);
+        return n.from + (/^export\s+(?:default\s+)?/.exec(text)?.[0].length ?? 0);
+      }
+    }
+    return undefined;
+  };
+  /** ⌥↵ / ⌘.: the fixes for the problems at the caret, then the intentions for the code there. */
+  const scriptActions = (view: EditorView): ContextAction[] => {
+    const head = view.state.selection.main.head;
+    const out: ContextAction[] = [];
+    forEachDiagnostic(view.state, (d, from, to) => {
+      if (from > head || head > to || !/^ts\(\d+\)$/.test(d.source ?? "")) return;
+      const code = Number(/\d+/.exec(d.source!)![0]);
+      // “Did you mean 'X'?” (2551 a member, 2552 a name): the name as TypeScript spells it
+      // (a capitalised name is more likely one to import: `<Header` isn't a misspelt `Headers`)
+      const fixed = (code === 2551 || code === 2552) && !readOnly ? /Did you mean '([\w$]+)'\?/.exec(d.message)?.[1] : undefined;
+      const name = view.state.sliceDoc(from, to);
+      const spelling: ContextAction | undefined = fixed && /^[\w$]+$/.test(name) ? { label: `Change spelling to '${fixed}'`, kind: "fix", run: (v) => v.dispatch({ changes: { from, to, insert: fixed }, userEvent: "input.fix" }) } : undefined;
+      if (spelling && !/^[A-Z]/.test(name)) out.push(spelling);
+      if (MISSING_NAME.has(code) && !readOnly) {
+        out.push({ label: `Import '${name}'…`, kind: "fix", run: (v) => openImportFix(v, from, to) });
+        if (spelling && /^[A-Z]/.test(name)) out.push(spelling);
+      } else if (spelling && /^[A-Z]/.test(name)) out.push(spelling);
+      else if ((code === 1308 || code === 2311) && !readOnly) {
+        // `await` outside an async function: the function made async
+        const fn = asyncTarget(view.state, from);
+        if (fn !== undefined) out.push({ label: "Make the function async", kind: "fix", run: (v) => v.dispatch({ changes: { from: fn, insert: "async " }, userEvent: "input.fix" }) });
+      } else if ((code === 2741 || code === 2739 || code === 2740) && !readOnly) {
+        const names = code === 2741 ? [/Property '([^']+)' is missing/.exec(d.message)?.[1]] : (/properties from type '[^']*': (.*?)(?:, and \d+ more)?\.?$/.exec(d.message)?.[1]?.split(/,\s*/) ?? []);
+        const list = names.filter((n): n is string => !!n && /^[\w$-]+$/.test(n));
+        if (list.length) out.push({ label: list.length === 1 ? `Add missing prop '${list[0]}'` : `Add missing props (${list.join(", ")})`, kind: "fix", run: (v) => void addMissingProps(v, from, list) });
+      }
+    });
+    if (!readOnly) out.push(...localActions(view.state, head));
+    return out;
+  };
+  /** After `<Comp` was picked (nothing else in the tag yet): ` required="" other={}` with tab stops. */
+  const fillRequiredProps = async (view: EditorView, at: number) => {
+    const after = view.state.sliceDoc(at, at + 40);
+    if (!/^[^\S\n]*(?:\/?>|\n|$)/.test(after)) return;
+    // nothing after it on the line: the tag closed too (` />`), the last stop past it
+    const open = /^[^\S\n]*(?:\n|$)/.test(after);
+    view.dispatch({ changes: { from: at, insert: " " }, selection: { anchor: at + 1 }, userEvent: "input.complete" });
+    const doc = view.state.doc;
+    const { line, col } = lineCol(doc, at + 1);
+    const r = await hooks.completions(file, line, col, "", true, new AbortController().signal).catch(() => undefined);
+    if (view.state.doc !== doc) return;
+    const required = (r?.items ?? []).filter((i) => (i.kind === "property" || i.kind === "method") && !i.label.endsWith("?") && i.label !== "children" && i.label !== "key");
+    if (!required.length) {
+      // none required: as picked
+      view.dispatch({ changes: { from: at, to: at + 1 }, selection: { anchor: at }, userEvent: "input.complete" });
+      return;
+    }
+    const tail = (i: CodeCompletion) => (i.attr === "bare" ? "" : i.attr === "string" || (!i.attr && attributeValue(i.type) === '=""') ? '="${}"' : "={${}}");
+    snippet(required.map((i) => `${i.insert ?? i.label}${tail(i)}`).join(" ") + (open ? " />${}" : "${}"))(view, null, at + 1, at + 1);
+  };
+  // a string the checker had no values for: not asked again as you type in it (⌃Space still asks);
+  // known by where it starts and the line's text before it (an edit above or before it: another)
+  let noValuesIn: string | undefined;
+  const stringKey = (state: EditorState, from: number) => `${from}\u0000${state.sliceDoc(state.doc.lineAt(from).from, from)}`;
   const complete = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
     if (!hooks.checker()) return null;
-    const word = ctx.matchBefore(/[\w$]*/);
-    if (!word) return null;
-    const before = ctx.state.sliceDoc(Math.max(0, word.from - 1), word.from);
-    if (!ctx.explicit && word.from === word.to && before !== ".") return null;
     const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1);
-    if (/String|Comment/.test(node.name) && !ctx.explicit) return null;
+    // inside quotes: the values the type allows, the whole text typed so far the word (`home.ti`)
+    const str = stringAt(ctx.state, node, ctx.pos);
+    if (!str && /Comment/.test(node.name) && !ctx.explicit) return null;
+    const word = str ?? ctx.matchBefore(/[\w$]*/);
+    if (!word) return null;
+    const before = str ? "" : ctx.state.sliceDoc(Math.max(0, word.from - 1), word.from);
+    if (str) {
+      if (!ctx.explicit && noValuesIn === stringKey(ctx.state, str.from)) return null;
+    } else if (!ctx.explicit && word.from === word.to && before !== "." && !(before === "<" && node.name === "JSXStartTag")) return null;
     const typed = word.text;
     const more = moreAt === word.from;
-    const reuse = last && last.from === word.from && typed.startsWith(last.word) && !last.incomplete && (last.more || !more);
+    if (importFix && importFix.from !== word.from) importFix = undefined;
+    const mode = before === "." ? "members" : str ? "values" : undefined;
+    const reuse = last && last.from === word.from && last.mode === mode && typed.startsWith(last.word) && !last.incomplete && (last.more || !more);
     if (!reuse) {
       const ctl = new AbortController();
       ctx.addEventListener("abort", () => ctl.abort());
       const { line, col } = lineCol(ctx.state.doc, ctx.pos);
       const r = await hooks.completions(file, line, col, typed, more, ctl.signal).catch(() => undefined);
       if (ctx.aborted || !r) return null;
-      last = { from: word.from, word: typed, more, items: r.items, owner: r.owner, incomplete: r.incomplete, line, col };
+      last = { from: word.from, mode, word: typed, more, items: r.items, owner: r.owner, incomplete: r.incomplete, tag: r.tag, line, col };
+      if (str) noValuesIn = r.items.length || r.incomplete ? undefined : stringKey(ctx.state, str.from);
     }
     const at = last!;
-    const options = toOptions(at.items, typed, more, before === ".", ctx.state.doc, at.owner).map((o) => ({
+    // a JSX attribute's name (no `=` after it yet): picked as `name=""` / `name={}`
+    // (nothing typed yet: the caret in the tag after its name, `<Comp |`)
+    const inTag = (node.name === "JSXIdentifier" && node.parent?.name === "JSXAttribute" && node.parent.from === node.from) || (word.from === word.to && (node.name === "JSXSelfClosingTag" || node.name === "JSXOpenTag") && /\s$/.test(ctx.state.sliceDoc(word.from - 1, word.from)));
+    const attr = !str && inTag && !/^[\w$-]*\s*=/.test(ctx.state.sliceDoc(word.to, word.to + 80));
+    const fixing = !!importFix;
+    const options = toOptions(at.items, typed, more, at.tag ? "tags" : mode, ctx.state.doc, at.owner).map((o) => ({
       ...o,
+      // a component picked at a tag: its required props filled in, as tab stops
+      // (a component: a function or class, not an object like `motion`; not the import quick fix's pick)
+      // (`const Card = () => …` too: a variable with a call signature; `Dialog` as an object isn't)
+      // (one to import has no type yet: its props are looked up once it is imported)
+      ...(at.tag && !fixing && /^[A-Z]/.test(o.item.label) && (o.item.kind === "function" || o.item.kind === "class" || !!o.item.params || !!o.item.import) ? { afterPick: fillRequiredProps } : {}),
+      ...(attr ? { attr: true } : {}),
+      ...(str ? { quote: str.quote, path: str.path } : {}),
       // docs beside the list: the name as resolved at the caret; one to import has only its module
       info: async () => {
+        // a string value has no declaration of its own to show
+        if (o.value) return null;
         if (o.item.import) {
-          const box = document.createElement("div");
+          // its declaration from the module (a project's own), then the import picking it adds
+          const d = o.item.group === "project" ? await hooks.completionDetail(file, at.line, at.col, o.label, o.item.import) : undefined;
+          const box = d?.type ? hoverDom(d) : document.createElement("div");
           box.className = "rae-codev__hover";
           const code = document.createElement("div");
-          code.className = "rae-code rae-codev__hover-code";
-          code.textContent = `import { ${o.label} } from "${o.item.import}"`;
+          code.className = "rae-code rae-codev__hover-code rae-codev__hover-import";
+          code.textContent = o.item.importDefault ? `import ${o.label} from "${o.item.import}"` : `import { ${o.label} } from "${o.item.import}"`;
           const note = document.createElement("div");
           note.className = "rae-codev__hover-source";
           note.textContent = "Not imported yet: picking it adds this import.";
@@ -406,8 +650,15 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
         return box;
       },
     }));
-    if (!options.length) return null;
-    return { from: word.from, options, filter: false, getMatch: (c) => (c as RaeCompletion).ranges };
+    // the import quick fix: only the modules that export the name, as written
+    const fix = importFix;
+    // (once: typing on, or the next ⌃Space, is the plain list again)
+    importFix = undefined;
+    const shown: Completion[] = fix ? options.filter((o) => o.item.import && o.item.label === fix.name) : options;
+    // asked for and nothing: say so (a row that does nothing)
+    if (!shown.length && (ctx.explicit || fix)) shown.push(emptyRow(fix ? `No module exports ${fix.name}` : "No suggestions"));
+    if (!shown.length) return null;
+    return { from: word.from, options: shown, filter: false, getMatch: (c) => (c as Partial<RaeCompletion>).ranges ?? [] };
   };
   /** ⌃Space: the list (open already: more of it, names to import matched anywhere in them too). */
   const openList = (view: EditorView) => {
@@ -475,16 +726,21 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     search({ top: true }),
     // the checker's (hover, completion, problems): scripts only; stylesheets complete from their
     // language (properties, values, selectors, $ / @ variables); JSON's syntax checked here
-    script ? autocompletion({ override: [complete], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts, optionClass: completionClass }) : [],
+    script ? autocompletion({ override: [complete], positionInfo: infoBesideOrBelow, activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts, optionClass: completionClass }) : [],
     style ? autocompletion({ override: [styleCompletion(/\.less$/i.test(file) ? lessCompletionSource : /\.s[ac]ss$/i.test(file) ? sassCompletionSource : cssCompletionSource, file, hooks.cssVariables)], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts }) : [],
     script || style ? Prec.highest([ctrlSpace, keymap.of(completionKeys)]) : [],
+    script ? contextActionsMenu(scriptActions) : style ? contextActionsMenu((view) => (readOnly ? [] : styleIntentions(view.state, view.state.selection.main.head).map((i): ContextAction => ({ label: i.label, kind: "intention", run: (v) => v.dispatch({ changes: i.changes, userEvent: "input.intention" }) })))) : [],
+    script && hooks.signature && !readOnly ? signatureHints(file, hooks.signature) : [],
+    // IntelliJ's editing keys under the JetBrains keymap (after the hints: ⌥↑ cycles overloads while they show)
+    Prec.high(intellijKeys(() => currentKeymap() === "jetbrains", script && !readOnly ? { optimizeImports } : {})),
+    script && /\.[jt]sx$/i.test(file) && !readOnly ? pairedTags() : [],
     isJsonFile(file) && !readOnly ? linter(jsonParseLinter(), { delay: 250 }) : [],
     script ? linter(
       async (view) => {
         if (!hooks.checker()) return [];
         const doc = view.state.doc;
         const problems = await hooks.problems(file, doc);
-        return problems ? toDiagnostics(doc, problems) : [];
+        return problems ? toDiagnostics(doc, problems, readOnly ? undefined : openImportFix) : [];
       },
       { delay: 250 },
     ) : [],
