@@ -486,6 +486,25 @@ await page.keyboard.press("ControlOrMeta+Backslash");
 await page.waitForFunction(() => document.querySelectorAll(".rae-codev__group-pane .cm-editor").length === 2, null, { timeout: 5000 }).catch(() => fail("⌘\\ should split the editor"));
 await page.locator(".rae-codev__group-pane").nth(1).getByRole("button", { name: "Close this group" }).click();
 if ((await page.locator(".rae-codev__group-pane").count()) !== 1) fail("closing a group should leave one");
+// Code beside the call tree: a Project tree click opens the row's file there too (both views show it)
+await pickView("Call tree");
+await page.evaluate(() => (window as any).__rae.getState().setBeside("code"));
+await page.locator(".rae-codev").waitFor({ timeout: 5000 }).catch(() => fail("Code should open beside the call tree"));
+{
+  const buttonId = await page.evaluate(() => (Object.values((window as any).__rae.getState().snapshot.nodes) as any[]).find((n) => n.kind === "module" && n.filePath.endsWith("components/Button.tsx"))?.id as string | undefined);
+  if (!buttonId) fail("the react-app fixture should hold components/Button.tsx");
+  else {
+    const row = page.locator(`[role=treeitem][data-id="${buttonId}"]`);
+    if (!(await row.count())) {
+      // its folder folded: open components/ first
+      await page.locator('[role=treeitem]', { hasText: /^components$/ }).first().click().catch(() => {});
+    }
+    await row.click({ timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "Button.tsx", null, { timeout: 5000 }).catch(() => fail("a Project tree click should open its file in the Code beside"));
+    if ((await store<string>("s.viewMode")) !== "calls") fail("the call tree should stay the main view");
+  }
+}
+await page.evaluate(() => (window as any).__rae.getState().setBeside(undefined));
 await pickView("Diagram");
 if ((await page.locator(".rae-view").count()) !== 0) fail("the diagram view should hide the other views");
 if (errors.length) fail(`console errors:\n${errors.join("\n")}`);
