@@ -13,7 +13,6 @@ import { useExplorer, useRelationFilter } from "../../store.ts";
 import { pinsOf } from "../../lib/treeTabs.ts";
 import { StartTabs } from "./StartTabs.tsx";
 import { showDetails } from "./showDetails.ts";
-import { TypeText } from "../TypeText.tsx";
 import { pinEntry, viewMenuEntries } from "./viewMenu.tsx";
 import { ElementMenuTitle } from "../menus/ElementMenuTitle.tsx";
 import "./views.css";
@@ -73,12 +72,6 @@ export function CallTreeView() {
   const selectedId = useExplorer((s) => s.inspectedId ?? s.selectedId);
   const diffOverlay = useExplorer((s) => s.diffOverlay);
   const [root, setRoot] = useState<string>();
-  // a type opened from a signature: its details show, the tree stays
-  const [linked, setLinked] = useState<string>();
-  const openType = (t: GraphNode) => {
-    setLinked(t.id);
-    showDetails(t.id);
-  };
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[]; title?: ReactNode }>();
   // JetBrains' Call Hierarchy toggle: what it calls (callees), or who calls / renders it (callers)
   const [direction, setDirection] = usePersistentState<"callees" | "callers">("rae.callsDirection", "callees");
@@ -159,7 +152,7 @@ export function CallTreeView() {
     const fromPreview = !!n && handed?.tab === activeTab && handed?.id === n.id && (STARTS.has(n.kind) || n.kind === "module");
     if (tabChanged && activeTab && snapshot) setRoot(inScope || fromPreview ? n!.id : tabStartOf(snapshot, activeTab));
     // (anything the project scanned: a callable, a file — its declarations' trees — or a type, which has none)
-    else if (n && selectedId !== root && !inTree.has(selectedId!) && selectedId !== linked) {
+    else if (n && selectedId !== root && !inTree.has(selectedId!)) {
       setRoot(selectedId!);
       if (activeTab && !inScope) setLeave(seen.n + 1);
     }
@@ -448,7 +441,7 @@ export function CallTreeView() {
                 className="rae-rtree__row rae-calls__row"
                 data-change={diffOverlay ? changeOf(snapshot, row.id) : undefined}
                 style={pad}
-                title={`${n?.filePath ?? row.id} · double-click or ⌥↵: start here`}
+                title={`${n ? signatureText(n, row.member) : ""}${n?.filePath ?? row.id} · double-click or ⌥↵: start here`}
                 onClick={() => showDetails(row.id)}
                 onDoubleClick={() => setRoot(row.id)}
                 onKeyDown={(e) => {
@@ -464,7 +457,7 @@ export function CallTreeView() {
                 {chev}
                 <Mark n={n} badge={badge} />
                 {nameEl(row.id, row.member)}
-                {n && <CallSignature owner={n} member={row.member} onType={openType} />}
+                {n && <CallSignature owner={n} member={row.member} />}
                 {query?.key && <span className="rae-calls__dim">{keyText(query.key)}</span>}
                 <span className="rae-calls__dim">{n?.filePath.split("/").pop()}</span>
                 {siteLink(row.site?.from, row.site?.line)}
@@ -507,21 +500,15 @@ export function CallTreeView() {
   );
 }
 
-/** Longer return types (a hook's inferred object…) are cut: the whole one in the tooltip. */
-const RETURN_MAX = 100;
-
-
 /**
- * A call's signature after its name: `(id: string, opts?: Query): User | undefined`, as the snapshot
- * has it; the project's types named in it are links to their details.
+ * A call's parameters after its name: `(id, opts?)`. Types stay out of the row (long ones made the
+ * tree noisy and wide): the whole signature is in the row's tooltip, see `signatureText`.
  */
-function CallSignature({ owner, member, onType }: { owner: GraphNode; member?: string; onType: (t: GraphNode) => void }) {
+function CallSignature({ owner, member }: { owner: GraphNode; member?: string }) {
   const fn = signatureOf(owner, member);
   if (!fn) return member ? <span className="rae-calls__sig">()</span> : null;
-  const open = onType;
-  const ret = fn.returnType && fn.returnType.length > RETURN_MAX ? undefined : fn.returnType;
   return (
-    <span className="rae-calls__sig" onClick={(e) => e.stopPropagation()}>
+    <span className="rae-calls__sig">
       (
       {fn.params.map((p, i) => (
         <span key={p.name + i}>
@@ -530,27 +517,20 @@ function CallSignature({ owner, member, onType }: { owner: GraphNode; member?: s
             {p.name}
             {p.optional ? "?" : ""}
           </span>
-          {(p.type ?? p.written) && (
-            <>
-              {": "}
-              <TypeText text={p.type ?? p.written!} owner={owner} flat optional={p.optional} onLink={open} />
-            </>
-          )}
         </span>
       ))}
       )
-      {ret && (
-        <>
-          {": "}
-          <TypeText text={ret} owner={owner} flat onLink={open} />
-        </>
-      )}
-      {fn.returnType && !ret && (
-        <span className="rae-calls__dim" title={fn.returnType}>
-          {": …"}
-        </span>
-      )}
     </span>
   );
 }
 
+/** The typed signature for a row's tooltip, `name(id: string, opts?: Query): User`, plus a line break; "" without one. */
+function signatureText(owner: GraphNode, member?: string): string {
+  const fn = signatureOf(owner, member);
+  if (!fn) return "";
+  const params = fn.params.map((p) => {
+    const type = p.type ?? p.written;
+    return `${p.name}${p.optional ? "?" : ""}${type ? `: ${type}` : ""}`;
+  });
+  return `${member ?? displayName(owner)}(${params.join(", ")})${fn.returnType ? `: ${fn.returnType}` : ""}\n`;
+}
