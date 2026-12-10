@@ -102,7 +102,7 @@ function applyCompletion(view: EditorView, completion: Completion, from: number,
   // (a value comes escaped for a string already: `say \"hi\"`)
   const name = item.insert ?? item.label;
   // a prop: `name=""` and its values listed, `name={}`; a boolean, or one of unknown type: the name
-  const tail = attr && item.kind === "property" ? attributeValue(item.type) : "";
+  const tail = attr && item.kind === "property" ? (item.attr ? ATTR_TAIL[item.attr] : attributeValue(item.type)) : "";
   const text = name + slash + tail;
   const spec = insertCompletionText(view.state, text, from, end);
   const caret = folder && !slash ? from + text.length + 1 : tail ? from + name.length + 2 : undefined;
@@ -115,8 +115,10 @@ function applyCompletion(view: EditorView, completion: Completion, from: number,
   }
 }
 
+const ATTR_TAIL = { string: '=""', expr: "={}", bare: "" } as const;
+
 /**
- * What a picked JSX attribute gets after its name, by its type: a string (or strings) `=""`, a
+ * What a picked JSX attribute gets after its name, by its printed type (when the checker didn't say): a string (or strings) `=""`, a
  * boolean nothing (`disabled`), anything else `={}`; nothing when the type isn't known.
  */
 export function attributeValue(type: string | undefined): "" | '=""' | "={}" {

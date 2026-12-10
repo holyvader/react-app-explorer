@@ -9,7 +9,7 @@ import { type EditorState, type Extension, Prec, StateEffect, StateField, type T
 import { EditorView, keymap, showTooltip, type Tooltip, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import type { CodeSignatureHelp } from "./api.ts";
 
-export type SignatureAsk = (file: string, line: number, col: number, signal: AbortSignal) => Promise<CodeSignatureHelp | undefined>;
+export type SignatureAsk = (file: string, line: number, col: number, signal: AbortSignal, explicit?: boolean) => Promise<CodeSignatureHelp | undefined>;
 
 interface Hint {
   /** The call's `(`, kept in place through edits. */
@@ -104,11 +104,15 @@ export function signatureHints(file: string, ask: SignatureAsk): Extension {
       update(u: ViewUpdate) {
         const open = !!u.state.field(hintField);
         if (u.transactions.some(typedOpener)) this.schedule(0);
-        else if (open && (u.docChanged || u.selectionSet)) this.schedule(120);
+        else if (open && (u.docChanged || u.selectionSet)) this.schedule(250);
         if (open && !u.view.hasFocus && u.focusChanged) this.close();
       }
-      schedule(ms: number) {
+      /** Asked by hand (⇧⌘Space): the call around a function body too. */
+      explicit = false;
+      schedule(ms: number, explicit = false) {
         clearTimeout(this.timer);
+        // (kept while it stays open: following the caret inside the call asked for)
+        this.explicit = explicit || (this.explicit && !!this.view.state.field(hintField));
         this.timer = setTimeout(() => void this.run(), ms);
       }
       async run() {
@@ -117,7 +121,7 @@ export function signatureHints(file: string, ask: SignatureAsk): Extension {
         const { state } = this.view;
         const pos = state.selection.main.head;
         const { line, col } = lineColOf(state, pos);
-        const help = await ask(file, line, col, ctl.signal).catch(() => undefined);
+        const help = await ask(file, line, col, ctl.signal, this.explicit).catch(() => undefined);
         if (ctl.signal.aborted || this.view.state.doc !== state.doc) return;
         if (!help?.signatures?.length || help.line === undefined) return this.close();
         const prev = this.view.state.field(hintField);
@@ -160,7 +164,7 @@ export function signatureHints(file: string, ask: SignatureAsk): Extension {
       {
         key: "Mod-Shift-Space",
         run: (view) => {
-          view.plugin(plugin)?.schedule(0);
+          view.plugin(plugin)?.schedule(0, true);
           return true;
         },
       },

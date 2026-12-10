@@ -236,6 +236,50 @@ describe("code navigation (tsgo)", () => {
     closeCodeNav();
   }, 60_000);
 
+  test("parameter hints while typing: after `, `, not inside a callback's body (unless asked), no error candidate, patterns as written; props written by their type", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-sig2-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, jsx: "preserve", lib: ["es2022"] }, include: ["*.tsx"] }));
+    writeFileSync(
+      join(dir, "a.tsx"),
+      [
+        "declare namespace JSX { interface Element {} interface IntrinsicElements {} }",
+        "declare function add(a: number, b?: string): number;",
+        "function ov(x: number): number;",
+        "function ov(x: string, y: boolean): string;",
+        "function ov(x: unknown, y?: unknown): unknown { return x; }",
+        "declare function useEffect(fn: () => void, deps?: unknown[]): void;",
+        "declare function useQuery({ key, enabled }: { key: string; enabled?: boolean }): number;",
+        "add(1, );",
+        "useEffect(() => {",
+        "  add(2);",
+        "  ",
+        "}, []);",
+        'ov("a", );',
+        "useQuery({ key: 'a' });",
+        "type Variant = 'primary' | 'ghost';",
+        "function Btn(p: { variant?: Variant; onClick?: () => void; disabled?: boolean; title?: string }): JSX.Element { return null!; }",
+        "const el = <Btn  />;",
+        "",
+      ].join("\n"),
+    );
+    // `add(1, |)`: the second argument
+    expect(await signatureHelp(dir, "a.tsx", 8, 7, "h")).toMatchObject({ param: 1 });
+    // a blank line in useEffect's body: nothing; asked by hand: useEffect
+    expect(await signatureHelp(dir, "a.tsx", 11, 2, "h")).toEqual({});
+    expect((await signatureHelp(dir, "a.tsx", 11, 2, "h", true)).signatures?.[0]?.name).toBe("useEffect");
+    // after the inner call closed: still nothing (not useEffect)
+    expect(await signatureHelp(dir, "a.tsx", 10, 8, "h")).toEqual({});
+    // `ov("a", |)`: the two-parameter overload, never a mix of them
+    const ov = await signatureHelp(dir, "a.tsx", 13, 8, "h");
+    expect(ov.signatures?.map((x) => x.params.map((p) => p.label).join(", "))).toEqual(["x: number", "x: string, y: boolean"]);
+    expect(ov).toMatchObject({ active: 1, param: 1 });
+    expect((await signatureHelp(dir, "a.tsx", 14, 12, "h")).signatures?.[0]?.params[0]?.label).toBe("{ key, enabled }: { key: string; enabled?: boolean | undefined; }");
+    const props = (await completionsAt(dir, "a.tsx", 17, 16, "h", "", true)).items;
+    const attr = Object.fromEntries(props.filter((i) => i.attr).map((i) => [i.label.replace("?", ""), i.attr]));
+    expect(attr).toMatchObject({ variant: "string", title: "string", onClick: "expr", disabled: "bare" });
+    closeCodeNav();
+  }, 60_000);
+
   test("the editor's hash is the server's", () => {
     expect(textHash("")).toBe("0-811c9dc5");
     expect(textHash("héllo")).toBe(textHash("héllo"));

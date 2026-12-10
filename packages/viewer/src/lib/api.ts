@@ -240,8 +240,8 @@ export interface CodeSignatureHelp {
   error?: string;
 }
 
-export async function fetchSignature(dir: string, file: string, line: number, col: number, rev?: string, signal?: AbortSignal): Promise<CodeSignatureHelp> {
-  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}) });
+export async function fetchSignature(dir: string, file: string, line: number, col: number, rev?: string, signal?: AbortSignal, explicit = false): Promise<CodeSignatureHelp> {
+  const q = new URLSearchParams({ path: dir, file, line: String(line), col: String(col), ...(rev ? { rev } : {}), ...(explicit ? { explicit: "1" } : {}) });
   const res = await fetch(`/api/code/signature?${q}`, { signal });
   return (await res.json()) as CodeSignatureHelp;
 }
@@ -327,6 +327,8 @@ export interface CodeCompletion {
   import?: string;
   /** That module's default export: `import Name from`. */
   importDefault?: boolean;
+  /** A JSX attribute's value, by its type: `name=""`, `name={}`, the name alone. */
+  attr?: "string" | "expr" | "bare";
   params?: string;
   type?: string;
   deprecated?: boolean;

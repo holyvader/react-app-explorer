@@ -230,11 +230,11 @@ export const editorHooks: CodeHooks = {
     const r = await fetchCompletions(st.snapshot.rootDir, file, line, col, word, more, st.snapshotName, signal);
     return { items: r.items ?? [], owner: r.owner, incomplete: r.incomplete };
   },
-  signature: async (file, line, col, signal) => {
+  signature: async (file, line, col, signal, explicit) => {
     const st = useExplorer.getState();
     if (!st.snapshot || !checkerAnswers(st.snapshot)) return undefined;
     await flushBuffers();
-    return fetchSignature(st.snapshot.rootDir, file, line, col, st.snapshotName, signal);
+    return fetchSignature(st.snapshot.rootDir, file, line, col, st.snapshotName, signal, explicit);
   },
   completionDetail: async (file, line, col, name) => {
     const st = useExplorer.getState();
