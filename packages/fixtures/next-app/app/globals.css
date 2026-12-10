@@ -1,0 +1,16 @@
+:root {
+  --accent: #3b82f6;
+  --gap: 12px;
+}
+
+.card {
+  display: flex;
+  max-width: 640px;
+  padding: var(--gap);
+  border: 1px solid var(--accent);
+}
+
+.card__title {
+  font-weight: 600;
+  text-overflow: ellipsis;
+}

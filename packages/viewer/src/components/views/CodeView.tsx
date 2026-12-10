@@ -1,6 +1,6 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
 import { IconBack, IconClose, IconCopy, IconFile, IconFolder, IconForward, IconPin, IconRevealFile, IconSplit } from "@rae/design-system/icons";
-import { keyHint } from "../../lib/keymap.ts";
+import { type Keymap, keyHint, useKeymap } from "../../lib/keymap.ts";
 import { canRevealFiles, REVEAL_LABEL, revealFile } from "../../lib/revealFile.ts";
 import { copySubmenu, copyText, groups as menuGroups, showInSubmenu } from "../menus/elementMenu.tsx";
 import type { Snapshot } from "@rae/schema";
@@ -58,22 +58,45 @@ const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 const MOD = isMac ? "⌘" : "Ctrl+";
 
 /** The Code view's keys (the status bar's keyboard button). */
-const CODE_KEYS = [
-  { keys: [`${MOD}click`, "F12"], does: "Go to declaration" },
-  { keys: ["⇧F12"], does: "Find usages" },
-  { keys: ["⌥F12"], does: "Peek declaration" },
-  { keys: [`${MOD}⇧B`], does: "Go to type definition" },
-  { keys: [`${MOD}⌥B`], does: "Go to implementation" },
-  { keys: ["F2"], does: "Rename" },
-  { keys: [`${MOD}P`], does: "Go to file (# symbol, @ in this file, : line)" },
-  { keys: [`${MOD}⇧O`], does: "Go to a symbol in this file" },
-  { keys: [`${MOD}T`], does: "Go to a symbol in the project" },
-  { keys: ["⌃G"], does: "Go to line" },
-  { keys: [`${MOD}⇧F`], does: "Find in files" },
-  { keys: [`${MOD}S`], does: "Save" },
-  { keys: [`${MOD}\\`], does: "Split the editor" },
-  { keys: [`${MOD}[`, `${MOD}]`], does: "Back / Forward" },
-];
+const ALT = isMac ? "⌥" : "Alt+";
+const SHIFT = isMac ? "⇧" : "Shift+";
+const CTRL = isMac ? "⌃" : "Ctrl+";
+/** The Code view's keys, as the keymap picked binds them (lib/ideKeys.ts: JetBrains' editing keys). */
+function codeKeys(keymap: Keymap) {
+  const jb = keymap === "jetbrains";
+  return [
+    { keys: [`${MOD}click`, jb ? `${MOD}B` : "F12"], does: "Go to declaration" },
+    { keys: [jb ? `${ALT}F7` : "⇧F12"], does: "Find usages" },
+    { keys: ["⌥F12"], does: "Peek declaration" },
+    { keys: [`${MOD}⇧B`], does: "Go to type definition" },
+    { keys: [`${MOD}⌥B`], does: "Go to implementation" },
+    { keys: [jb ? "⇧F6" : "F2"], does: "Rename" },
+    { keys: [`${ALT}↵`], does: "Context actions: fixes and intentions" },
+    ...(jb
+      ? [
+          { keys: [isMac ? "⌥↑" : "Ctrl+W", isMac ? "⌥↓" : "Ctrl+Shift+W"], does: "Extend / shrink selection" },
+          { keys: [`${ALT}${SHIFT}↑`, `${ALT}${SHIFT}↓`], does: "Move line" },
+          { keys: [`${MOD}${SHIFT}↑`, `${MOD}${SHIFT}↓`], does: "Move statement" },
+          { keys: [`${MOD}D`], does: "Duplicate line or selection" },
+          { keys: [isMac ? "⌘⌫" : "Ctrl+Y"], does: "Delete line" },
+          { keys: [isMac ? "⌃G" : "Alt+J", isMac ? "⌘⌃G" : "Ctrl+Alt+Shift+J"], does: "Add next occurrence / all" },
+          { keys: [`${MOD}/`, isMac ? "⌘⌥/" : "Ctrl+Shift+/"], does: "Comment line / block" },
+          { keys: ["F2", "⇧F2"], does: "Next / previous problem" },
+          { keys: [`${MOD}${ALT}O`], does: "Optimize imports" },
+          { keys: [`${SHIFT}↵`, `${MOD}${ALT}↵`], does: "New line below / above" },
+          { keys: [`${CTRL}${SHIFT}J`], does: "Join lines" },
+        ]
+      : []),
+    { keys: [`${MOD}P`], does: "Go to file (# symbol, @ in this file, : line)" },
+    { keys: [`${MOD}⇧O`], does: "Go to a symbol in this file" },
+    { keys: [`${MOD}T`], does: "Go to a symbol in the project" },
+    { keys: [jb && isMac ? "⌘L" : "⌃G"], does: "Go to line" },
+    { keys: [`${MOD}⇧F`], does: "Find in files" },
+    { keys: [`${MOD}S`], does: "Save" },
+    { keys: [`${MOD}\\`], does: "Split the editor" },
+    { keys: [`${MOD}[`, `${MOD}]`], does: "Back / Forward" },
+  ];
+}
 
 const baseName = (file: string) => file.slice(file.lastIndexOf("/") + 1);
 const dirName = (file: string) => (file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "");
@@ -343,6 +366,7 @@ const LANGUAGES: Record<string, string> = { ts: "TypeScript", tsx: "TypeScript J
  * the caret's line and column, the language and the unsaved files on the right.
  */
 function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
+  const [keymap] = useKeymap();
   const active = useCodeEditor((s) => s.active);
   const line = useCodeEditor((s) => (s.active ? s.caret[s.active]?.line : undefined));
   const col = useCodeEditor((s) => (s.active ? s.caret[s.active]?.col : undefined));
@@ -374,7 +398,7 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
         )}
       </StatusSlot>
       <StatusSlot side="right">
-        <StatusKeys title="Code keys" shortcuts={CODE_KEYS} />
+        <StatusKeys title="Code keys" shortcuts={codeKeys(keymap)} />
       </StatusSlot>
       {active && (
         <StatusSlot side="right">
