@@ -4,6 +4,8 @@ import type { GitBranch, GitOverview, GitRepo, GitRequest, GitRequestList, Reque
 import { useEffect, useMemo, useState } from "react";
 import { fetchGit, fetchGitRequests, gitAction, type ScanSettings } from "../../lib/api.ts";
 import { RevertDialog } from "./RevertDialog.tsx";
+import { leaveWorkspace } from "../../lib/leaveWorkspace.ts";
+import { canExit } from "../../lib/workspace.ts";
 import { branchOptions, groupByPrefix, remoteLabel } from "../../lib/branches.ts";
 import { openView, read, type View } from "../../lib/projects.ts";
 import { readSetting, writeSetting } from "../../lib/settings.ts";
@@ -73,7 +75,7 @@ export function GitControls() {
   return (
     <>
       <BranchChip dir={dir} git={git} shown={shown} onRepo={(g) => setLoaded({ dir, git: g })} />
-      <ComparePanel git={git} repo={git.repo} comparing={isComparison(snapshot)} onCompare={(diff) => void read(dir, { diff })} onStop={() => void openView(dir, { kind: "worktree" })} />
+      <ComparePanel git={git} repo={git.repo} comparing={isComparison(snapshot)} onCompare={(diff) => void read(dir, { diff })} onStop={leaveWorkspace} />
     </>
   );
 }
@@ -143,6 +145,8 @@ function BranchChip({ dir, git, shown, onRepo }: { dir: string; git: GitOverview
   };
   const pick = (view: View) => {
     setOpen(false);
+    // the working tree while a branch or comparison is shown over the project: back to it as it was
+    if (view.kind === "worktree" && canExit()) return leaveWorkspace();
     void openView(dir, view);
   };
   const canPull = !!repo.remote && !!repo.branch && !repo.dirty;
@@ -337,7 +341,7 @@ export function CompareSideView() {
   }, [dir]);
   if (!dir || !git) return <Flex flex="1" align="center" justify="center"><Spinner size="sm" /></Flex>;
   if (!git.repo) return <Note>Not a git repository: there is nothing to compare with.</Note>;
-  return <CompareChoices git={git} repo={git.repo} comparing={false} active stacked onCompare={(diff) => void read(dir, { diff })} onStop={() => void openView(dir, { kind: "worktree" })} />;
+  return <CompareChoices git={git} repo={git.repo} comparing={false} active stacked onCompare={(diff) => void read(dir, { diff })} onStop={leaveWorkspace} />;
 }
 
 function CompareChoices({ git, repo, comparing, active, stacked, onCompare, onStop }: { git: GitOverview; repo: GitRepo; comparing: boolean; active: boolean; stacked?: boolean; onCompare: (d: Diff) => void; onStop: () => void }) {
@@ -460,9 +464,6 @@ function CompareChoices({ git, repo, comparing, active, stacked, onCompare, onSt
           <Text textStyle="panelLabel" color="fg.subtle" px="2.5" pt="1" pb="1.5">
             Your checkout
           </Text>
-          {repo.dirty && (
-            <BranchRow name={repo.branch ?? repo.head.slice(0, 7)} note="with uncommitted changes" onPick={() => pick({ base, worktree: true, against })} />
-          )}
           <BranchRow name={repo.branch ?? repo.head.slice(0, 7)} note={repo.dirty ? "its last commit" : "checked out"} onPick={() => pick({ base, head: "HEAD", against })} />
           <Text textStyle="panelLabel" color="fg.subtle" px="2.5" pt="3" pb="1.5">
             Branches
