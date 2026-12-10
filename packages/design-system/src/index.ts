@@ -2,6 +2,32 @@ export * from "./primitives.ts";
 export { DesignSystemProvider } from "./provider.tsx";
 export { applyStoredTextSize, getTextSize, setTextSize, TEXT_SIZES, textPx, useTextSize, type TextSize } from "./textSize.ts";
 export { applyStoredColorMode, getColorMode, setColorMode, useColorMode, type ColorMode } from "./colorMode.ts";
+export {
+  allThemes,
+  applyStoredAppTheme,
+  type AppTheme,
+  BUILT_IN_THEMES,
+  DEFAULT_THEME,
+  deleteCustomTheme,
+  duplicateTheme,
+  getAppTheme,
+  getThemeState,
+  onAppThemeChange,
+  parseThemeFile,
+  saveCustomTheme,
+  setAppTheme,
+  setThemeSync,
+  THEME_COLOR_FIELDS,
+  THEME_COLOR_KEYS,
+  themeFile,
+  themeTokens,
+  themeWarnings,
+  type ThemeColors,
+  type ThemeMode,
+  type ThemeState,
+  useAppThemes,
+} from "./appThemes.ts";
+export { contrast, isDark, isHex, mix, normalizeHex, oklch } from "./color.ts";
 export { applyStoredDiagramPalette, DIAGRAM_PALETTES, setDiagramPalette, useDiagramPalette, type DiagramPaletteId } from "./diagramPalettes.ts";
 export { dur, EASE, MOTION, motionMs, type MotionKey } from "./motion.ts";
 export { system, type BoundaryToken, type NodeKindToken } from "./theme.ts";
@@ -27,3 +53,4 @@ export { tokenVar } from "./tokens.ts";
 export { SegmentedControl, type SegmentOption, SegmentedToggles, type ToggleItem, ToolGroup } from "./components/Toggles.tsx";
 export { ProgressBar, type ProgressBarProps } from "./components/ProgressBar.tsx";
 export { BrandMark } from "./components/BrandMark.tsx";
+export { ColorField, type ColorFieldProps } from "./components/ColorField.tsx";

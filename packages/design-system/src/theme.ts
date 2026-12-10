@@ -168,6 +168,7 @@ const config = defineConfig({
           literal: v(ok(0.52, 0.12, 55), ok(0.82, 0.11, 55)),
           keyword: v(ok(0.5, 0.13, 300), ok(0.8, 0.1, 300)),
           punct: v("#A3A097", "#6E727A"),
+          comment: v("#6B6964", "#9A9DA4"),
           bg: v("#F7F6F3", "#121316"),
         },
       },

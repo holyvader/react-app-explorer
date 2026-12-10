@@ -3,6 +3,7 @@ import "@xyflow/react/dist/style.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { syncStorage } from "./lib/storage.ts";
+import { applyStoredEditorThemes } from "./lib/editorThemes.ts";
 import { ErrorBoundary } from "./components/errors/ErrorBoundary.tsx";
 import { watchUncaughtErrors } from "./lib/uncaughtErrors.ts";
 
@@ -17,6 +18,7 @@ await syncStorage();
 applyStoredColorMode();
 applyStoredDiagramPalette();
 applyStoredTextSize();
+applyStoredEditorThemes();
 const [{ App }, { useExplorer }] = await Promise.all([import("./App.tsx"), import("./store.ts"), import("./lib/selectionHistory.ts")]);
 
 // Dev-only handle for debugging and headless tests.
