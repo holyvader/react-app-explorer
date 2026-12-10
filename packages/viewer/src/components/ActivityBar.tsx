@@ -1,41 +1,56 @@
 import { ActionIconButton, Box, Flex, textPx } from "@rae/design-system";
-import { IconDiff, IconFolderTree } from "@rae/design-system/icons";
+import { IconDiff, IconFiles, IconScripts, IconSearch, IconSettings } from "@rae/design-system/icons";
 import type { ReactNode } from "react";
 import { isComparison } from "../lib/diff.ts";
-import { type TreeView, useExplorer } from "../store.ts";
+import { useExplorer } from "../store.ts";
+import { isMac } from "../lib/keymap.ts";
+import { hidePanel, showPanel, usePanel } from "../lib/panel.ts";
+import { useScripts } from "../lib/scripts.ts";
+import { pickSideView } from "../lib/sideViews.ts";
+
+const MOD = isMac ? "⌘" : "Ctrl+";
+const SHIFT_MOD = isMac ? "⌘⇧" : "Ctrl+Shift+";
+const CTRL_SHIFT = isMac ? "⌃⇧" : "Ctrl+Shift+";
 
 /**
- * The left edge, as in VS Code: an icon per view of the panel beside it — Project (the files) and
- * Diff (the comparison's changes; picking it turns the diagram's diff overlay on). The active one's
- * icon again folds the panel away, and back.
+ * The left edge, as in VS Code's activity bar: Explorer (the project's files, routes, libraries,
+ * outline), Search (find in files), Changes (a comparison's changed files, else what to compare
+ * with; a badge with the count), Scripts (the bottom panel's Scripts tab; a badge while some run),
+ * and Settings at the foot. The active one's icon again folds the side panel away, and back.
+ * ⌘⇧E / ⌘⇧F / ⌃⇧G pick the first three (App.tsx).
  */
 export function ActivityBar() {
   const snapshot = useExplorer((s) => s.snapshot);
   const view = useExplorer((s) => s.treeView);
   const open = useExplorer((s) => s.treeOpen);
-  if (!snapshot) return null;
-  const comparing = isComparison(snapshot);
+  const settingsOpen = useExplorer((s) => s.settingsOpen);
+  const scriptsShown = usePanel((s) => s.open && s.tab === "scripts");
+  const running = useScripts((s) => Object.values(s.runs).filter((r) => r.summary.status === "running").length);
+  const comparing = !!snapshot && isComparison(snapshot);
   const changes = comparing && snapshot.diff ? Object.keys(snapshot.diff.nodes).length + Object.keys(snapshot.diff.removed).length : 0;
-  const pick = (v: TreeView) => {
-    const s = useExplorer.getState();
-    if (v === view && open) s.setTreeOpen(false);
-    else s.setTreeView(v);
-  };
   return (
     <Flex role="tablist" aria-label="Side views" aria-orientation="vertical" direction="column" align="center" gap="1" py="1.5" w="40px" flexShrink={0} bg="panel.bg" borderRightWidth="1px" borderColor="border">
-      <Item label="Project" active={open && view === "project"} icon={<IconFolderTree />} onClick={() => pick("project")} />
-      <Item
-        label={comparing ? "Diff: the changes" : "Diff: compare with a branch (Compare in the toolbar) to see changes"}
-        active={open && view === "diff"}
-        icon={<IconDiff />}
-        badge={changes || undefined}
-        onClick={() => pick("diff")}
-      />
+      {snapshot && (
+        <>
+          <Item label={`Explorer (${SHIFT_MOD}E)`} active={open && view === "project"} icon={<IconFiles />} onClick={() => pickSideView("project")} />
+          <Item label={`Search (${SHIFT_MOD}F)`} active={open && view === "search"} icon={<IconSearch />} onClick={() => pickSideView("search")} />
+          <Item
+            label={comparing ? `Changes (${CTRL_SHIFT}G)` : `Changes: compare with a branch or pull request (${CTRL_SHIFT}G)`}
+            active={open && view === "diff"}
+            icon={<IconDiff />}
+            badge={changes || undefined}
+            onClick={() => pickSideView("diff")}
+          />
+          <Item label="Scripts (in the panel)" active={scriptsShown} icon={<IconScripts />} badge={running || undefined} badgeTone="run" onClick={() => (scriptsShown ? hidePanel() : showPanel("scripts"))} />
+        </>
+      )}
+      <Box flex="1" />
+      <Item label={`Settings (${MOD},)`} active={settingsOpen} icon={<IconSettings />} onClick={() => useExplorer.getState().setSettingsOpen(!settingsOpen)} />
     </Flex>
   );
 }
 
-function Item({ label, active, icon, badge, onClick }: { label: string; active: boolean; icon: ReactNode; badge?: number; onClick: () => void }) {
+function Item({ label, active, icon, badge, badgeTone, onClick }: { label: string; active: boolean; icon: ReactNode; badge?: number; badgeTone?: "run"; onClick: () => void }) {
   return (
     <Box position="relative" w="full" display="flex" justifyContent="center">
       {/* the active view's marker on the edge */}
@@ -50,7 +65,7 @@ function Item({ label, active, icon, badge, onClick }: { label: string; active: 
           h="14px"
           px="1"
           borderRadius="full"
-          bg="diff.changed.solid"
+          bg={badgeTone === "run" ? "diff.added.solid" : "diff.changed.solid"}
           color="white"
           fontSize={textPx(9)}
           fontWeight="bold"

@@ -1,5 +1,7 @@
 import { ActionIconButton, Box, Flex, Popover, type Shortcut, ShortcutList, Text } from "@rae/design-system";
-import { IconKeyboard } from "@rae/design-system/icons";
+import { IconError, IconKeyboard, IconWarning } from "@rae/design-system/icons";
+import { showProblems, useCodeEditor } from "../lib/codeEditor.ts";
+import { showPanel } from "../lib/panel.ts";
 import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
@@ -54,6 +56,7 @@ export function StatusBar() {
   return (
     <Flex role="toolbar" aria-label="Status bar" className="rae-status" align="center" gap="1" h="24px" px="1.5" flexShrink={0} bg="panel.bg" borderTopWidth="1px" borderColor="border">
       <ScriptsChips />
+      <ProblemsChip />
       <Box className="rae-status__divider" />
       <div className="rae-status__left" ref={(el) => void useSlots.setState({ left: el })} />
       <div className="rae-status__right" ref={(el) => void useSlots.setState({ right: el })} />
@@ -148,5 +151,34 @@ function ProjectStats() {
         types {stats.types ? "✓" : "–"}
       </span>
     </>
+  );
+}
+
+/**
+ * TypeScript's problems in the open files (VS Code's ⊗ 2 ⚠ 1, left of the bar): a click shows the
+ * bottom panel's Problems tab for the Code view's file. Hidden when there are none.
+ */
+function ProblemsChip() {
+  const counts = useCodeEditor((s) => {
+    let errors = 0;
+    let warnings = 0;
+    for (const list of Object.values(s.problems)) for (const p of list) {
+      if (p.severity === "error") errors++;
+      else warnings++;
+    }
+    return `${errors},${warnings}`;
+  });
+  const [errors, warnings] = counts.split(",").map(Number) as [number, number];
+  if (!errors && !warnings) return null;
+  const open = () => {
+    const active = useCodeEditor.getState().active;
+    if (active) showProblems(active);
+    else showPanel("problems");
+  };
+  return (
+    <button type="button" className="rae-status__problems" title="Problems in the open files (the panel's Problems)" onClick={open}>
+      <IconError size={13} aria-hidden /> {errors}
+      <IconWarning size={13} aria-hidden /> {warnings}
+    </button>
   );
 }

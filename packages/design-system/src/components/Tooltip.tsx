@@ -16,7 +16,7 @@ export interface TooltipProps {
 export function Tooltip({ content, children, disabled, placement = "top" }: TooltipProps) {
   if (disabled || !content) return children;
   return (
-    <ChakraTooltip.Root openDelay={600} closeDelay={50} positioning={{ placement }} lazyMount unmountOnExit>
+    <ChakraTooltip.Root openDelay={500} closeDelay={50} positioning={{ placement }} lazyMount unmountOnExit>
       <ChakraTooltip.Trigger asChild>{children}</ChakraTooltip.Trigger>
       <Portal>
         <ChakraTooltip.Positioner>

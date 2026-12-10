@@ -1,0 +1,54 @@
+import { useAgent } from "./agent.ts";
+import { reopenClosedTab, splitEditor, useCodeEditor } from "./codeEditor.ts";
+import { isMac, keyHint } from "./keymap.ts";
+import { hidePanel, showPanel, togglePanel, usePanel } from "./panel.ts";
+import { scriptLabel, useScripts } from "./scripts.ts";
+import { showSideView } from "./sideViews.ts";
+import { MOD, VIEWS } from "./views.tsx";
+import { useExplorer } from "../store.ts";
+
+/**
+ * The command palette's commands (⌘⇧P, or `>` in quick open; VS Code's): what the window can do,
+ * each with its key when it has one, and the package.json scripts to run. Read when the palette
+ * opens, so what's listed fits the moment (the Code view's commands only there).
+ */
+export interface Command {
+  id: string;
+  label: string;
+  /** Its key, as the menus show it. */
+  keys?: string;
+  /** Quieter text after it (a script's command line). */
+  detail?: string;
+  run: () => void;
+}
+
+const SHIFT_MOD = isMac ? "⌘⇧" : "Ctrl+Shift+";
+
+export function listCommands(): Command[] {
+  const st = useExplorer.getState();
+  const out: Command[] = VIEWS.map((v, i) => ({ id: `view.${v.value}`, label: `View: ${v.label}`, keys: `${MOD}${i + 1}`, run: () => useExplorer.getState().setViewMode(v.value) }));
+  out.push(
+    { id: "side.explorer", label: "View: Explorer", keys: `${SHIFT_MOD}E`, run: () => showSideView("project") },
+    { id: "side.search", label: "Search: Find in Files", keys: `${SHIFT_MOD}F`, run: () => showSideView("search") },
+    { id: "side.changes", label: "View: Changes", keys: isMac ? "⌃⇧G" : "Ctrl+Shift+G", run: () => showSideView("diff") },
+    { id: "side.toggle", label: "View: Toggle Side Panel", keys: `${MOD}B`, run: () => useExplorer.getState().setTreeOpen(!useExplorer.getState().treeOpen) },
+    { id: "details.toggle", label: "View: Toggle Details", keys: isMac ? "⌘⌥B" : "Ctrl+Alt+B", run: () => useExplorer.getState().setDetailsOpen(!useExplorer.getState().detailsOpen) },
+    { id: "panel.toggle", label: "View: Toggle Panel", keys: keyHint("panel"), run: togglePanel },
+    { id: "panel.problems", label: "View: Problems", run: () => showPanel("problems") },
+    { id: "panel.usages", label: "View: Usages", run: () => showPanel("usages") },
+    { id: "panel.scripts", label: "View: Scripts", run: () => (usePanel.getState().open && usePanel.getState().tab === "scripts" ? hidePanel() : showPanel("scripts")) },
+    { id: "claude", label: "Claude: Open Chat", keys: keyHint("claude"), run: () => useAgent.getState().setOpen(!useAgent.getState().open) },
+    { id: "settings", label: "Preferences: Open Settings", keys: `${MOD},`, run: () => useExplorer.getState().setSettingsOpen(true) },
+  );
+  if (st.viewMode === "code" && useCodeEditor.getState().active) {
+    out.push(
+      { id: "code.split", label: "Code: Split Editor", keys: keyHint("split"), run: () => splitEditor() },
+      { id: "code.reopen", label: "Code: Reopen Closed Tab", keys: keyHint("reopenTab"), run: reopenClosedTab },
+    );
+  }
+  const scripts = useScripts.getState();
+  for (const name of Object.keys(scripts.info?.scripts ?? {})) {
+    out.push({ id: `script.${name}`, label: `Run Script: ${scriptLabel(name)}`, detail: scripts.info!.scripts[name], run: () => void useScripts.getState().run(name) });
+  }
+  return out;
+}

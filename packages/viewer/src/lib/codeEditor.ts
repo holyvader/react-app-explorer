@@ -66,7 +66,7 @@ interface CodeEditorState {
   /** Tabs closed, the last last (⌘⇧T opens it again). */
   closed: string[];
   /** The quick pickers over the code: a file (⌘P), a line (⌃G), a symbol in the file (⌘⇧O). */
-  palette?: "files" | "line" | "symbols" | "project";
+  palette?: "files" | "line" | "symbols" | "project" | "commands";
   peek?: CodePeek;
   /** The problems of each file shown (TypeScript's errors and warnings), by file. */
   problems: Record<string, CodeProblem[]>;

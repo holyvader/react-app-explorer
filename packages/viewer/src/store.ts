@@ -78,7 +78,7 @@ export interface ScanState {
 
 /** The diff view: nothing marked, the overlay (colours, ghosts), or the overlay plus the selection's changed lines. */
 export type DiffMode = "off" | "overlay" | "code";
-export type TreeView = "project" | "diff";
+export type TreeView = "project" | "diff" | "search";
 /** What fills the middle: the diagram, or one entry point's render tree — as a stack (an icicle) or as a tree. */
 export type ViewMode = "diagram" | "calls" | "tree" | "code" | "preview";
 /** The views of an entry point's render tree: they share its places (Back / Forward, the details kept with each). */
