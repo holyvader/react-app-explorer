@@ -71,6 +71,13 @@ export function ThemePicker({ onEdit, note, onNote }: { onEdit: (id: string) => 
     ["Light", BUILT_IN_THEMES.filter((t) => t.mode === "light")],
     ["Custom", custom],
   ];
+  // a note about the other mode is out of date once that mode shows
+  const shownMode = active.mode;
+  const lastMode = useRef(shownMode);
+  useEffect(() => {
+    if (lastMode.current !== shownMode && note?.includes("shows when the system")) onNote(undefined);
+    lastMode.current = shownMode;
+  }, [shownMode, note, onNote]);
   /** A click: applied; following the system, its mode's pick (said, when that mode isn't showing). */
   const pick = (t: AppTheme) => {
     setAppTheme(t.id);
@@ -155,7 +162,7 @@ export function ThemeImportForm({ onAdded, onClose }: { onAdded: (message: strin
     if ("error" in r) return setError(r.error);
     saveCustomTheme(r.theme);
     setAppTheme(r.theme.id);
-    onAdded(`Added “${r.theme.label}” and switched to it.${r.filled.length ? ` Not in the file, so taken from ${r.theme.mode === "dark" ? "Graphite" : "Paper"}: ${r.filled.join(", ")}.` : ""}`);
+    onAdded(`Added “${r.theme.label}” and switched to it.${r.filled.length ? ` Not in the file, so taken from ${r.theme.mode === "dark" ? "Graphite" : "Paper"}: ${r.filled.map((k) => THEME_COLOR_FIELDS.find((f) => f.key === k)?.label ?? k).join(", ")}.` : ""}`);
     onClose();
   };
   return (
