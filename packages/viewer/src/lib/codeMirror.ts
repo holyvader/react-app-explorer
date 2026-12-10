@@ -27,6 +27,8 @@ import {
   keymap,
   lineNumbers,
   rectangularSelection,
+  type ViewUpdate,
+  ViewPlugin,
   WidgetType,
 } from "@codemirror/view";
 import { highlight, language } from "./codeHighlight.ts";
@@ -225,10 +227,15 @@ const theme = EditorView.theme({
   ".cm-raeDiff[data-diff=changed]": { backgroundColor: "var(--chakra-colors-diff-changed-solid, var(--chakra-colors-diff-changed-fg))" },
   ".cm-raeDiff[data-diff=removed]": { height: "2px", backgroundColor: "var(--chakra-colors-diff-removed-solid, var(--chakra-colors-diff-removed-fg))" },
   // the diff against HEAD (the Changes view): your lines on the added green, what they replaced above them on red
-  "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--chakra-colors-diff-added-subtle)" },
-  "&.cm-merge-b .cm-changedText": { background: "color-mix(in srgb, var(--chakra-colors-diff-added-fg) 22%, transparent)" },
-  ".cm-deletedChunk": { backgroundColor: "var(--chakra-colors-diff-removed-subtle)", paddingLeft: "6px", position: "relative" },
-  ".cm-deletedChunk .cm-deletedText": { background: "color-mix(in srgb, var(--chakra-colors-diff-removed-fg) 22%, transparent)" },
+  // one even tint per row; a mark behind words only where a line was edited (a wholly new or removed
+  // line has none: every word would carry it, and the syntax colours drown in it)
+  "&.cm-merge-b .cm-changedLine": { backgroundColor: "color-mix(in srgb, var(--chakra-colors-diff-added-fg) 11%, transparent)" },
+  "&.cm-merge-b .cm-changedText": { background: "color-mix(in srgb, var(--chakra-colors-diff-added-fg) 26%, transparent)", borderRadius: "3px" },
+  "&.cm-merge-b .cm-raeWholeLine .cm-changedText": { background: "none" },
+  ".cm-deletedChunk": { backgroundColor: "color-mix(in srgb, var(--chakra-colors-diff-removed-fg) 11%, transparent)", paddingLeft: "6px", position: "relative" },
+  ".cm-deletedChunk .cm-deletedText": { background: "color-mix(in srgb, var(--chakra-colors-diff-removed-fg) 26%, transparent)", borderRadius: "3px" },
+  // a removed line with nothing of it kept: no marks either (unchanged pieces are spans without cm-deletedText)
+  ".cm-deletedChunk .cm-deletedLine del:not(:has(> :not(.cm-deletedText))) .cm-deletedText": { background: "none" },
   ".cm-deletedChunk .cm-deletedLine": { opacity: ".85" },
   ".cm-changeGutter": { width: "3px", paddingLeft: "0" },
   "&.cm-merge-b .cm-changedLineGutter": { background: "var(--chakra-colors-diff-added-solid, var(--chakra-colors-diff-added-fg))" },
@@ -237,12 +244,49 @@ const theme = EditorView.theme({
   ".cm-deletedChunk .cm-chunkButtons": { position: "sticky", left: "0", width: "max-content", padding: "2px 0", opacity: ".6" },
   ".cm-deletedChunk:hover .cm-chunkButtons, .cm-deletedChunk .cm-chunkButtons:focus-within": { opacity: "1" },
   ".cm-deletedChunk:not(:has(.cm-deletedLine))": { backgroundColor: "transparent" },
-  ".cm-raeRevertChunk": { fontFamily: "var(--chakra-fonts-body)", fontSize: "11px", lineHeight: "15px", padding: "0 6px", border: "1px solid var(--chakra-colors-border-emphasized)", borderRadius: "4px", background: "var(--chakra-colors-bg-panel, var(--chakra-colors-bg))", color: "var(--chakra-colors-fg-muted)", cursor: "pointer" },
-  ".cm-raeRevertChunk:hover": { color: "var(--chakra-colors-fg)", borderColor: "var(--chakra-colors-fg-subtle)" },
+  ".cm-deletedChunk .cm-chunkButtons button.cm-raeRevertChunk": { fontFamily: "var(--chakra-fonts-body)", fontSize: "11px", lineHeight: "15px", padding: "0 6px", border: "1px solid var(--chakra-colors-border-emphasized)", borderRadius: "4px", background: "var(--chakra-colors-bg-panel, var(--chakra-colors-bg))", color: "var(--chakra-colors-fg-muted)", cursor: "pointer" },
+  ".cm-deletedChunk .cm-chunkButtons button.cm-raeRevertChunk:hover": { color: "var(--chakra-colors-fg)", borderColor: "var(--chakra-colors-fg-subtle)" },
   ".cm-collapsedLines": { color: "var(--chakra-colors-fg-subtle)", background: "var(--chakra-colors-bg-muted)", fontSize: "11px" },
 });
 
 /* ——— diff against HEAD (the Changes view): the file shown with what changed, editable, a change at a time ——— */
+
+const wholeLine = Decoration.line({ class: "cm-raeWholeLine" });
+
+/** Lines the diff added whole (no part of them was there before): marked so their words aren't highlighted one by one. */
+function wholeLineDeco(state: EditorState): DecorationSet {
+  const chunks = getChunks(state)?.chunks ?? [];
+  const ranges = [];
+  for (const chunk of chunks)
+    for (const ch of chunk.changes) {
+      if (ch.fromB >= ch.toB) continue;
+      const from = chunk.fromB + ch.fromB;
+      const to = chunk.fromB + ch.toB;
+      for (let line = state.doc.lineAt(from); ; line = state.doc.line(line.number + 1)) {
+        if (line.from >= from && line.to <= to && line.to > line.from) ranges.push(wholeLine.range(line.from));
+        if (line.to >= to || line.number >= state.doc.lines) break;
+      }
+    }
+  return Decoration.set(ranges, true);
+}
+
+const wholeNewLines = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    chunks: unknown;
+    constructor(view: EditorView) {
+      this.chunks = getChunks(view.state)?.chunks;
+      this.decorations = wholeLineDeco(view.state);
+    }
+    update(u: ViewUpdate) {
+      const chunks = getChunks(u.state)?.chunks;
+      if (chunks === this.chunks && !u.docChanged) return;
+      this.chunks = chunks;
+      this.decorations = wholeLineDeco(u.state);
+    }
+  },
+  { decorations: (p) => p.decorations },
+);
 
 /** The diff, on or off, per editor state (reconfigured when it's turned on or the original changes). */
 export const mergeConf = new Compartment();
@@ -255,6 +299,7 @@ export const mergeConf = new Compartment();
 export function diffAgainst(original: string, onMove?: (view: EditorView) => void): Extension {
   return [
     ...(onMove ? [EditorView.updateListener.of((u) => (u.selectionSet || u.docChanged || u.focusChanged) && onMove(u.view))] : []),
+    wholeNewLines,
     unifiedMergeView({
       original,
       gutter: true,
