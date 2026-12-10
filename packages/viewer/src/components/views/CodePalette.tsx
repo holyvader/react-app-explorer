@@ -23,6 +23,8 @@ interface Item {
   key: string;
   label: string;
   detail?: string;
+  /** Its kind's icon, in its colour (VS Code's file and symbol icons). */
+  kind?: GraphNode["kind"];
   run: () => void;
 }
 
@@ -80,7 +82,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
             .sort((a, b) => b.s - a.s)
             .map((x) => x.n.filePath)
         : [...tabs.slice().reverse(), ...files.map((n) => n.filePath).filter((f) => !tabs.includes(f)).sort()];
-      return scored.slice(0, LIMIT).map((f) => ({ key: f, label: baseName(f), detail: f.slice(0, -baseName(f).length - 1), run: () => (close(), reach(fileIds.get(f), { file: f, line: 1 })) }));
+      return scored.slice(0, LIMIT).map((f) => ({ key: f, label: baseName(f), kind: "module" as const, detail: f.slice(0, -baseName(f).length - 1), run: () => (close(), reach(fileIds.get(f), { file: f, line: 1 })) }));
     }
     if (palette === "symbols") {
       const q = query.trim();
@@ -88,6 +90,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
       return found.slice(0, LIMIT).map((n) => ({
         key: n.id,
         label: n.name,
+        kind: n.kind,
         detail: `${KIND_META[n.kind].label.toLowerCase()} · :${n.loc!.line}`,
         run: () => (close(), file && reach(n.id, { file, line: n.loc!.line, col: n.loc!.col - 1 })),
       }));
@@ -104,6 +107,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
       return found.slice(0, LIMIT).map((n) => ({
         key: n.id,
         label: n.name,
+        kind: n.kind,
         detail: `${KIND_META[n.kind].label.toLowerCase()} · ${n.filePath}:${n.loc!.line}`,
         run: () => (close(), reach(n.id, { file: n.filePath, line: n.loc!.line, col: n.loc!.col - 1 })),
       }));
@@ -152,6 +156,7 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
             onMouseDown={(e) => (e.preventDefault(), it.run())}
             onMouseMove={() => i !== pick && setAt(i)}
           >
+            {it.kind && <PaletteIcon kind={it.kind} />}
             <span className="rae-codev__palette-label">{it.label}</span>
             {it.detail && <span className="rae-codev__palette-detail">{it.detail}</span>}
           </div>
@@ -163,5 +168,14 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
         )}
       </div>
     </div>
+  );
+}
+
+function PaletteIcon({ kind }: { kind: GraphNode["kind"] }) {
+  const Icon = KIND_META[kind].icon;
+  return (
+    <span className="rae-codev__palette-icon" data-kind={kind} aria-hidden>
+      <Icon size={14} />
+    </span>
   );
 }

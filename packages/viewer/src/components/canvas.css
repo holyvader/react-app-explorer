@@ -29,14 +29,15 @@
 /* Selection: everything not selected or related fades — under a veil of canvas colour, never
    `opacity`. A translucent node gets a compositing layer of its own in WebKit (the desktop app),
    rasterised at 1× and scaled by the diagram's zoom: every faded node went blurry. A veil is
-   plain paint, sharp at any zoom, and looks the same (68% canvas ≈ opacity 0.32). */
+   plain paint, sharp at any zoom, and looks the same (30% canvas ≈ opacity 0.7: still readable,
+   not disabled-looking; the edges are what fade). */
 .rae-canvas[data-selection] .react-flow__node:not(.selected):not(.rae-related) > :is(.rae-card, .rae-frame)::after,
 .rae-canvas[data-selection] .rae-edge-label:not([data-related])::after {
   content: "";
   position: absolute;
   inset: -1.5px;
   border-radius: inherit;
-  background: color-mix(in srgb, var(--canvas) 68%, transparent);
+  background: color-mix(in srgb, var(--canvas) 30%, transparent);
   pointer-events: none;
   z-index: 20;
 }
@@ -366,7 +367,7 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
 .rae-row[data-change="removed"] { --d: var(--chakra-colors-diff-removed-solid); --d-bg: var(--chakra-colors-diff-removed-subtle); --d-fg: var(--chakra-colors-diff-removed-fg); }
 .rae-row[data-change="removed"] .rae-name { text-decoration: line-through; color: var(--fg-subtle); }
 /* a file's rows fade their own content, never a veil over the file's background (it'd stripe it) */
-.rae-canvas[data-selection] .react-flow__node:not(.selected):not(.rae-related) > .rae-row > :is(.rae-name, .rae-row__icon, .rae-row__meta, .rae-chip, .rae-row__change, .rae-row__mark) { opacity: 0.32; }
+.rae-canvas[data-selection] .react-flow__node:not(.selected):not(.rae-related) > .rae-row > :is(.rae-name, .rae-row__icon, .rae-row__meta, .rae-chip, .rae-row__change, .rae-row__mark) { opacity: 0.7; }
 .rae-row__change { flex-shrink: 0; width: 18px; font-size: 11px; line-height: 18px; font-weight: 600; text-align: center; border-radius: 4px; background: var(--d-bg); color: var(--d-fg); }
 
 /* ---- edges: each relation its colour, dash as the second cue ---------------------------- */
@@ -480,13 +481,15 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
 /* the minimap (canvas/Minimap.tsx): the diagram on a <canvas>, the view a box whose shadow dims the rest */
 .rae-minimap {
   position: relative;
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 4px;
   overflow: hidden;
-  background: var(--panel);
+  background: color-mix(in srgb, var(--panel) 72%, transparent);
   cursor: pointer;
   touch-action: none;
+  transition: opacity var(--rae-dur-popover) var(--rae-ease);
 }
+/* the whole diagram is on screen: nothing to navigate */
+.rae-minimap[data-fits] { opacity: 0; pointer-events: none; }
 .rae-minimap canvas { display: block; }
 .rae-minimap__view {
   position: absolute;

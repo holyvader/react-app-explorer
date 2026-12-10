@@ -38,7 +38,7 @@ import { useNodeDrag } from "./canvas/useNodeDrag.ts";
 import { useNodeTooltip } from "./canvas/useNodeTooltip.ts";
 import { ConditionEdge, type ConditionFlowEdge } from "./ConditionEdge.tsx";
 import { NodeCodeDialog } from "./NodeCodeDialog.tsx";
-import { collapseLevelOf, type Lod, LodContext, lodOf, nextLod } from "./lod.ts";
+import { collapseLevelOf, LabelsContext, type Lod, LodContext, lodOf, nextLabels, nextLod } from "./lod.ts";
 import { edgeMenuEntries, nodeMenuEntries, paneMenuEntries } from "./nodeMenu.tsx";
 import { ElementMenuTitle } from "./menus/ElementMenuTitle.tsx";
 import { ExplorationPicker } from "./picker/ExplorationPicker.tsx";
@@ -176,6 +176,8 @@ export function Canvas() {
   // the level of detail: a bucket of the zoom (with some hysteresis), so this re-renders only when it changes
   const lodRef = useRef<Lod | null>(null);
   const lod = useStore((s) => (lodRef.current = lodRef.current ? nextLod(s.transform[2], lodRef.current) : lodOf(s.transform[2])));
+  const labelsRef = useRef<boolean | null>(null);
+  const zoomLabels = useStore((s) => (labelsRef.current = nextLabels(s.transform[2], labelsRef.current)));
   // React Flow's edge label layer, found once: labels portal into it (canvas/edgeLabels.tsx)
   const shellRef = useRef<HTMLDivElement>(null);
   const [labelLayer, setLabelLayer] = useState<HTMLElement | null>(null);
@@ -374,6 +376,7 @@ export function Canvas() {
         }}
       >
         <LodContext.Provider value={lod}>
+          <LabelsContext.Provider value={zoomLabels}>
           <EdgeLabelLayer.Provider value={labelLayer}>
           <ReactFlow<ElementFlowNode, Edge>
             // React Flow marks its root .light / .dark: it must match ours, or Chakra's tokens inside flip
@@ -445,6 +448,7 @@ export function Canvas() {
             )}
           </ReactFlow>
           </EdgeLabelLayer.Provider>
+          </LabelsContext.Provider>
         </LodContext.Provider>
         {/* a removed element takes its tooltip with it (the pointer never "left" it) */}
         {!drag.dragging && !menu && !codeNode && (
