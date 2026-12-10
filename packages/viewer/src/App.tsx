@@ -30,7 +30,8 @@ import { viewByKey } from "./lib/views.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
 import { startGitStatus } from "./lib/gitStatus.ts";
-import { beforeLoad, isAway, LAST_SNAPSHOT_KEY } from "./lib/workspace.ts";
+import { beforeLoad, flipWorkspace, isAway, LAST_SNAPSHOT_KEY, parkedSnapshot, useWorkspace } from "./lib/workspace.ts";
+import { watchBranchRun } from "./lib/branchRun.ts";
 import { onWorkspaceEscape } from "./lib/leaveWorkspace.ts";
 import { startOutdatedCheck } from "./lib/outdated.ts";
 import { ActivityBar } from "./components/ActivityBar.tsx";
@@ -154,6 +155,20 @@ export function App() {
   useEffect(() => startWatching(), []);
   // the Changes view's list (and the editor's gutter marks against HEAD) kept up to date
   useEffect(() => startGitStatus(), []);
+  // Run this branch: its dev server and clone go with its comparison (lib/branchRun.ts)
+  useEffect(
+    () =>
+      watchBranchRun(
+        () => useExplorer.getState().snapshot,
+        parkedSnapshot,
+        (fn) => {
+          const a = useExplorer.subscribe((s, p) => s.snapshot !== p.snapshot && fn());
+          const b = useWorkspace.subscribe(fn);
+          return () => (a(), b());
+        },
+      ),
+    [],
+  );
   // a project built by an older version of the app (cached from before an update) is read again
   useEffect(() => startOutdatedCheck(), []);
 
@@ -215,6 +230,11 @@ export function App() {
         if (mod && !e.shiftKey && !e.altKey && e.key === "\\" && st.viewMode !== "code" && !(document.activeElement as HTMLElement | null)?.closest?.(".rae-codev")) {
           e.preventDefault();
           st.setBeside(st.beside === "code" ? undefined : "code");
+          return;
+        }
+        // ⌃⇧G with a comparison open or kept: between it and the project (lib/workspace.ts), else Changes
+        if (view === "diff" && flipWorkspace()) {
+          e.preventDefault();
           return;
         }
         if (side === "tree") st.setTreeOpen(!st.treeOpen);

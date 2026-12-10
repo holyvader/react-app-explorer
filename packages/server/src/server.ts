@@ -25,6 +25,7 @@ import { freePort, portListeners } from "@rae/scanner/ports";
 import { SCAN_VERSION } from "@rae/scanner/version";
 import { discardChanges, getBaseline } from "@rae/scanner/session-diff";
 import { projectChanges, revertFile, revertProject } from "@rae/scanner/revert";
+import { prepareBranchRun, removeBranchRun } from "@rae/scanner/branch-run";
 import { parseHistory, readHistory, writeHistory } from "@rae/scanner/agent-history";
 
 const { values } = parseArgs({
@@ -66,6 +67,8 @@ mkdirSync(snapshotsDir, { recursive: true });
 const storageFile = join(dirname(snapshotsDir), "viewer-storage.json");
 /** The Claude panel's conversations, per project, next to the snapshots folder. */
 const agentHistoryDir = join(dirname(snapshotsDir), "agent-history");
+// "Run this branch": throwaway clones of compared commits, in the app's data (scanner/src/branchRun.ts)
+const branchRunsDir = join(dirname(snapshotsDir), "branch-runs");
 const STORAGE_MAX = 32 * 1024 * 1024;
 
 {
@@ -312,6 +315,27 @@ async function api(req: Request, url: URL): Promise<Response> {
       // one file (the Changes view), else the whole project folder
       const r = typeof body.file === "string" ? await revertFile(resolve(body.path), body.file, (body.from as string | undefined) || undefined) : await revertProject(resolve(body.path));
       log(`git revert: ${body.path}${typeof body.file === "string" ? ` ${body.file}` : ""}: ${r.reverted} change(s), backup ${r.backup ?? "none"}`);
+      return json(r);
+    } catch (e) {
+      return json({ error: (e as Error).message }, 400);
+    }
+  }
+
+  // Run this branch: the compared commit in a clone of the app's own (POST {path, sha} → BranchRun),
+  // and that clone stopped and removed (POST {dir})
+  if (path === "/api/git/run-branch" || path === "/api/git/run-branch/remove") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown; sha?: unknown; dir?: unknown };
+    try {
+      if (path.endsWith("/remove")) {
+        if (typeof body.dir !== "string" || !body.dir) return json({ error: "dir is required" }, 400);
+        const r = await removeBranchRun(body.dir, branchRunsDir);
+        return json(r, "error" in r ? 400 : 200);
+      }
+      if (typeof body.path !== "string" || !body.path || typeof body.sha !== "string") return json({ error: "path and sha are required" }, 400);
+      const r = await prepareBranchRun(resolve(body.path), body.sha, branchRunsDir);
+      log(`run branch: ${body.sha.slice(0, 12)} of ${body.path} in ${r.dir}`);
       return json(r);
     } catch (e) {
       return json({ error: (e as Error).message }, 400);

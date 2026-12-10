@@ -51,3 +51,4 @@ button.rae-crumbs__param:focus-visible { outline: 2px solid var(--sel); outline-
 .rae-hidden__value { flex: 1; max-width: none; }
 .rae-preview__empty--mark { position: relative; padding: 0; }
 .rae-preview__scripts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 420px; }
+.rae-preview__branch { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 4px; flex-shrink: 0; white-space: nowrap; font-family: var(--chakra-fonts-mono); font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-diff-added-fg); background: color-mix(in srgb, var(--chakra-colors-diff-added-fg) 12%, transparent); }

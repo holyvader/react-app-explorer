@@ -1,7 +1,8 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, relative } from "node:path";
+import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import type { GitBranch, GitRepo, GitRequest } from "@rae/schema";
 
 export type RepoInfo = Omit<GitRepo, "dirty">;
@@ -66,10 +67,61 @@ function hasDeveloperTools(): boolean {
 /** Forgets the git found (tests, or after the user installed one). */
 export const resetGitPath = () => void (found = undefined);
 
+/*
+ * The read-only guard: while a comparison or a branch view is read (`readOnlyGit`), every git
+ * command is checked against what can't change the user's repository, and anything else is
+ * refused before it runs. Allowed: commands that only read; `read-tree` / `checkout-index` into a
+ * temporary index file of our own (`exportCommit`); `fetch` into our own `refs/rae/fetch/*` ref, and
+ * deleting that ref again. Optional locks (git status refreshing the index) are off too.
+ */
+const readOnly = new AsyncLocalStorage<string>();
+const READS = new Set(["rev-parse", "merge-base", "diff", "show", "ls-tree", "cat-file", "ls-files", "ls-remote", "log", "for-each-ref", "rev-list", "show-ref", "status", "describe", "--version"]);
+const OUR_REF = /^refs\/rae\/fetch\/[\w.-]+$/;
+
+/** Folders of the app's own (throwaway clones): git run inside them can't reach the user's repository. */
+const ownDirs = new Set<string>();
+export const ownGitDir = (dir: string) => void ownDirs.add(dir);
+
+/** Runs `fn` with every git command it makes held to the read-only guard; `what` names it in refusals. */
+export function readOnlyGit<T>(what: string, fn: () => Promise<T>): Promise<T> {
+  return readOnly.run(what, fn);
+}
+
+const inside = (p: string, dir: string) => p === dir || p.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+
+/** Why a git command isn't allowed under the read-only guard (undefined: it is). */
+export function readOnlyRefusal(cwd: string, args: readonly string[], env?: Record<string, string>): string | undefined {
+  const [cmd = "", ...rest] = args;
+  const plain = rest.filter((a) => !a.startsWith("-"));
+  if (READS.has(cmd)) return undefined;
+  if ([...ownDirs].some((d) => inside(cwd, d))) return undefined;
+  if (cmd === "config") return rest.some((a) => a === "--get" || a === "--get-regexp" || a === "--list" || a === "-l") ? undefined : "config can set values";
+  if (cmd === "symbolic-ref") return plain.length <= 1 && !rest.includes("-d") && !rest.includes("--delete") ? undefined : "symbolic-ref can move a ref";
+  if (cmd === "read-tree" || cmd === "checkout-index") {
+    // only into a temporary index of our own, never the repository's
+    const index = env?.GIT_INDEX_FILE;
+    if (!index || !isAbsolute(index) || /[\\/]\.git([\\/]|$)/.test(index) || inside(index, cwd)) return `${cmd} without an index of its own`;
+    if (cmd === "checkout-index" && !rest.some((a) => a.startsWith("--prefix=") && isAbsolute(a.slice(9)) && !inside(a.slice(9), cwd))) return "checkout-index into the checkout";
+    return undefined;
+  }
+  if (cmd === "fetch") {
+    const specs = plain.slice(1);
+    return specs.length > 0 && specs.every((r) => OUR_REF.test(r.split(":")[1] ?? "")) ? undefined : "fetch into a ref of the repository's";
+  }
+  if (cmd === "update-ref") return rest[0] === "-d" && OUR_REF.test(rest[1] ?? "") && rest.length === 2 ? undefined : "update-ref can move a ref";
+  return `${cmd || "git"} can change the repository`;
+}
+
 /** Runs git in `cwd`; resolves to stdout, rejects with git's message. Arguments are passed as a list, never through a shell. Works under Node and Bun. */
 export function git(cwd: string, args: string[], env?: Record<string, string>, timeoutMs = 120_000): Promise<string> {
   const bin = gitPath();
   if (!bin) return Promise.reject(new GitError(GIT_MISSING));
+  const guarded = readOnly.getStore();
+  if (guarded) {
+    const refused = readOnlyRefusal(cwd, args, env);
+    if (refused) return Promise.reject(new GitError(`Refused while reading ${guarded}: git ${args[0]} (${refused}). Your repository was left as it was.`));
+    env = { ...env, GIT_OPTIONAL_LOCKS: "0" };
+  }
   return new Promise((ok, fail) => {
     execFile(
       bin,

@@ -6,6 +6,7 @@ import { hidePanel, showPanel, togglePanel, usePanel } from "./panel.ts";
 import { scriptLabel, useScripts } from "./scripts.ts";
 import { showSideView } from "./sideViews.ts";
 import { MOD, VIEWS } from "./views.tsx";
+import { canFlip, flipWorkspace, isAway } from "./workspace.ts";
 import { useExplorer } from "../store.ts";
 
 /**
@@ -31,7 +32,13 @@ export function listCommands(): Command[] {
   out.push(
     { id: "side.explorer", label: "View: Explorer", keys: `${SHIFT_MOD}E`, run: () => showSideView("project") },
     { id: "side.search", label: "Search: Find in Files", keys: `${SHIFT_MOD}F`, run: () => showSideView("search") },
-    { id: "side.changes", label: "View: Changes", keys: isMac ? "⌃⇧G" : "Ctrl+Shift+G", run: () => showSideView("diff") },
+    // ⌃⇧G flips between the project and a comparison when there's one (lib/workspace.ts)
+    ...(canFlip()
+      ? [
+          { id: "compare.flip", label: isAway(st.snapshot) ? "Compare: Switch to the Project (keep the comparison)" : "Compare: Switch to the Comparison", keys: isMac ? "⌃⇧G" : "Ctrl+Shift+G", run: () => void flipWorkspace() },
+          { id: "side.changes", label: "View: Changes", run: () => showSideView("diff") },
+        ]
+      : [{ id: "side.changes", label: "View: Changes", keys: isMac ? "⌃⇧G" : "Ctrl+Shift+G", run: () => showSideView("diff") }]),
     { id: "side.toggle", label: "View: Toggle Side Panel", keys: `${MOD}B`, run: () => useExplorer.getState().setTreeOpen(!useExplorer.getState().treeOpen) },
     { id: "details.toggle", label: "View: Toggle Details", keys: isMac ? "⌘⌥B" : "Ctrl+Alt+B", run: () => useExplorer.getState().setDetailsOpen(!useExplorer.getState().detailsOpen) },
     { id: "panel.toggle", label: "View: Toggle Panel", keys: keyHint("panel"), run: togglePanel },

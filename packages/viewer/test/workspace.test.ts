@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import type { GraphNode, Snapshot } from "@rae/schema";
 import { useCodeEditor } from "../src/lib/codeEditor.ts";
-import { beforeLoad, canExit, exitWorkspace, isAway, useWorkspace } from "../src/lib/workspace.ts";
+import { beforeLoad, canExit, canFlip, dropParked, exitWorkspace, flipWorkspace, isAway, useWorkspace } from "../src/lib/workspace.ts";
 import { useExplorer } from "../src/store.ts";
 
 // A comparison opens in a workspace of its own: the project is kept as it is and comes back exactly.
@@ -27,6 +27,7 @@ const load = (s: Snapshot, name: string) => {
 
 beforeEach(() => {
   if (canExit()) exitWorkspace();
+  dropParked();
   load(snap(["src/App.tsx", "src/Old.tsx"]), "home.json");
   useExplorer.getState().addNodes(["src/App.tsx", "src/Old.tsx"], { select: "src/Old.tsx" });
   useExplorer.getState().setViewMode("code");
@@ -82,5 +83,46 @@ describe("workspaces", () => {
     load(snap(["src/Main.tsx"], {}, "/other"), "other.json");
     expect(canExit()).toBe(false);
     expect(useExplorer.getState().snapshotName).toBe("other.json");
+  });
+
+  test("⌃⇧G flips between the project and the comparison, both kept as they were", () => {
+    expect(canFlip()).toBe(false);
+    expect(flipWorkspace()).toBe(false);
+    load(comparison(), "cmp.json");
+    useExplorer.getState().addNodes(["src/New.tsx"], { select: "src/New.tsx" });
+    useCodeEditor.setState({ tabs: ["src/New.tsx"], active: "src/New.tsx" });
+    const cmp = useExplorer.getState().snapshot;
+
+    expect(flipWorkspace()).toBe(true);
+    expect(useExplorer.getState().snapshotName).toBe("home.json");
+    expect(useExplorer.getState().selectedId).toBe("src/Old.tsx");
+    expect(useCodeEditor.getState()).toMatchObject({ tabs: ["src/App.tsx", "src/Old.tsx"], dirty: { "src/Old.tsx": true } });
+    expect(useWorkspace.getState().parked?.label).toBe("main ← feature bbbbbbb");
+    expect(canExit()).toBe(false);
+    expect(canFlip()).toBe(true);
+
+    expect(flipWorkspace()).toBe(true);
+    expect(useExplorer.getState().snapshot).toBe(cmp);
+    expect(useExplorer.getState().selectedId).toBe("src/New.tsx");
+    expect(useCodeEditor.getState().tabs).toEqual(["src/New.tsx"]);
+    expect(useWorkspace.getState()).toMatchObject({ home: { name: "home.json" }, parked: undefined });
+
+    // Exit ends it: nothing kept to flip back to
+    exitWorkspace();
+    expect(canFlip()).toBe(false);
+    expect(useExplorer.getState().snapshotName).toBe("home.json");
+  });
+
+  test("a kept comparison: a new comparison or another project replaces it; a rescan of the project doesn't", () => {
+    load(comparison(), "cmp.json");
+    flipWorkspace();
+    load(snap(["src/App.tsx", "src/Old.tsx", "src/Late.tsx"]), "home2.json");
+    expect(useWorkspace.getState().parked).toBeDefined();
+    load(comparison(), "cmp2.json");
+    expect(useWorkspace.getState().parked).toBeUndefined();
+    expect(useExplorer.getState().snapshotName).toBe("cmp2.json");
+    flipWorkspace();
+    load(snap(["src/Main.tsx"], {}, "/other"), "other.json");
+    expect(canFlip()).toBe(false);
   });
 });

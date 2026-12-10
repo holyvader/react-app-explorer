@@ -1,5 +1,6 @@
 import { ActionIconButton, Box, Flex, Popover, type Shortcut, ShortcutList, Text } from "@rae/design-system";
-import { IconError, IconKeyboard, IconWarning } from "@rae/design-system/icons";
+import { IconBranch, IconClose, IconError, IconKeyboard, IconWarning } from "@rae/design-system/icons";
+import { dropParked, FLIP_KEY, flipWorkspace, useWorkspace } from "../lib/workspace.ts";
 import { showProblems, useCodeEditor } from "../lib/codeEditor.ts";
 import { showPanel } from "../lib/panel.ts";
 import { type ReactNode, useState } from "react";
@@ -57,6 +58,7 @@ export function StatusBar() {
     <Flex role="toolbar" aria-label="Status bar" className="rae-status" align="center" gap="1" h="24px" px="1.5" flexShrink={0} bg="panel.bg" borderTopWidth="1px" borderColor="border">
       <ScriptsChips />
       <ProblemsChip />
+      <ParkedChip />
       <Box className="rae-status__divider" />
       <div className="rae-status__left" ref={(el) => void useSlots.setState({ left: el })} />
       <div className="rae-status__right" ref={(el) => void useSlots.setState({ right: el })} />
@@ -151,6 +153,25 @@ function ProjectStats() {
         types {stats.types ? "✓" : "–"}
       </span>
     </>
+  );
+}
+
+/**
+ * A comparison (or branch view) kept while the project shows (⌃⇧G left it): a click, or ⌃⇧G,
+ * brings it back as it was; × lets it go.
+ */
+function ParkedChip() {
+  const parked = useWorkspace((s) => s.parked);
+  if (!parked) return null;
+  return (
+    <span className="rae-status__parked">
+      <button type="button" title={`Back to the ${parked.compare ? "comparison" : "branch view"} as you left it (${FLIP_KEY})`} onClick={() => void flipWorkspace()}>
+        <IconBranch size={12} aria-hidden /> {parked.label} <span className="rae-status__mono">{FLIP_KEY}</span>
+      </button>
+      <button type="button" aria-label={`Close the kept ${parked.compare ? "comparison" : "branch view"}`} title="Close it" onClick={dropParked}>
+        <IconClose size={11} aria-hidden />
+      </button>
+    </span>
   );
 }
 
