@@ -1,9 +1,9 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import type { GitOverview, GitRequestList, GitTools, GitToolStatus, RequestSource, ReviewThreadList } from "@rae/schema";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { GitOverview, GitRequestList, GitStatus, GitStatusFile, GitTools, GitToolStatus, RequestSource, ReviewThreadList } from "@rae/schema";
 import { type HostTool, listViaGh, listViaGlab, remoteRepo, resetToolPaths, reviewViaGh, reviewViaGlab, SOURCES, toolFor, toolStatus } from "./hostCli.ts";
 import type { ScanDiffRequest } from "./job.ts";
-import { git, GIT_MISSING, gitPath, isBranchName, listBranches, listRequests, repoOf } from "./git.ts";
+import { changedFiles, git, GIT_MISSING, gitPath, isBranchName, listBranches, listRequests, mergeBase, repoOf, resolveRef } from "./git.ts";
 
 export { gitPath, isBranchName };
 
@@ -24,6 +24,46 @@ export async function gitOverview(path: string): Promise<GitOverview> {
     return { repo: { ...info, dirty: status.trim().length > 0 }, branches: branches.slice(0, 300) };
   } catch (e) {
     return { repo: null, branches: [], error: (e as Error).message };
+  }
+}
+
+/**
+ * The Changes view's list (an editor's Source Control): the project folder's working tree against
+ * `HEAD` (`against` "head"), or against the base branch from the merge-base ("base"). Whitespace
+ * changes count. Read only: `diff`, `ls-files`, `rev-parse` and `merge-base`, nothing written.
+ */
+export async function gitStatus(path: string, against: GitStatus["against"] = "head"): Promise<GitStatus> {
+  if (!gitPath()) return { repo: null, against, files: [], error: GIT_MISSING };
+  try {
+    const dir = realpathSync(folderOf(path));
+    const info = await repoOf(dir);
+    if (!info) return { repo: null, against, files: [] };
+    const repo = { ...info, dirty: false };
+    const head = (await git(info.root, ["rev-parse", "--verify", "--quiet", "HEAD"]).catch(() => "")).trim();
+    if (!head) return { repo, against, files: [], error: "This repository has no commit yet" };
+    let compared = { ref: "HEAD", sha: head };
+    if (against === "base") {
+      const ref = info.defaultBranch;
+      if (!ref) return { repo, against, files: [], error: "No base branch (no origin/HEAD, main or master)" };
+      compared = { ref, sha: await mergeBase(info.root, await resolveRef(info.root, ref), head) };
+    }
+    const sub = relative(info.root, dir).split(sep).join("/");
+    const prefix = sub ? `${sub}/` : "";
+    const changes = await changedFiles(info.root, compared.sha, undefined, { whitespace: true, scope: sub || undefined });
+    const files: GitStatusFile[] = changes
+      .filter((f) => !/(^|\/)\.explorer\//.test(f.path))
+      .map((f) => ({
+        path: f.path.slice(prefix.length),
+        status: f.untracked ? "untracked" : f.status,
+        ...(f.from ? { from: f.from.startsWith(prefix) ? f.from.slice(prefix.length) : `${relative(dir, join(info.root, f.from)).split(sep).join("/")}` } : {}),
+        additions: f.additions,
+        deletions: f.deletions,
+      }));
+    files.sort((a, b) => a.path.localeCompare(b.path));
+    repo.dirty = files.length > 0;
+    return { repo, against, compared, files };
+  } catch (e) {
+    return { repo: null, against, files: [], error: why(e) };
   }
 }
 

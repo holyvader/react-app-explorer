@@ -71,7 +71,7 @@ export async function scanDiff(input: string, opts: DiffScanOptions = {}): Promi
   const inside = (p: string) => !prefix || p.startsWith(prefix);
   const files = changes
     .filter((f) => inside(f.path) || (f.from && inside(f.from)))
-    .map((f) => ({ ...f, path: f.path.slice(prefix.length), from: f.from?.slice(prefix.length) }));
+    .map(({ untracked: _u, ...f }) => ({ ...f, path: f.path.slice(prefix.length), from: f.from?.slice(prefix.length) }));
 
   const sides = {
     base: { ref: baseRef, sha: baseTip, subject: baseInfo.subject },

@@ -142,3 +142,12 @@
 .rae-codev__sticky:hover { background: var(--chakra-colors-bg-subtle); }
 .rae-codev__sticky-no { flex-shrink: 0; width: 42px; padding-right: 14px; text-align: right; color: var(--fg-subtle); box-sizing: border-box; }
 .rae-codev__sticky-text { overflow: hidden; text-overflow: ellipsis; }
+
+/* a changed file's diff against HEAD (the Changes view): the toggle, the change count, the tab's mark */
+.rae-codev__diff { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
+.rae-codev__diff-toggle { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); padding: 0 6px; border-radius: 8px; }
+.rae-codev__diff-toggle:hover { background: var(--chakra-colors-bg-muted); color: var(--chakra-colors-fg); }
+.rae-codev__diff-toggle[data-on] { color: var(--chakra-colors-diff-added-fg); }
+.rae-codev__diff-toggle:focus-visible { outline: 1.5px solid var(--sel); }
+.rae-codev__diff-count { font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-subtle); padding: 0 4px; font-variant-numeric: tabular-nums; }
+.rae-codev__tab-diff { color: var(--chakra-colors-diff-added-fg); font-weight: 400; font-size: calc(10.5px * var(--rae-text-scale, 1)); }

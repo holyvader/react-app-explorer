@@ -64,3 +64,29 @@ export async function revertProject(dir: string): Promise<{ reverted: number; ba
   await git(root, ["clean", "-fdq", "-e", ".explorer", "--", scope]);
   return { reverted: changes.length, backup };
 }
+
+/**
+ * Reverts one file of the project to its last commit, after saving a backup (as `revertProject`):
+ * an edited or deleted file comes back as committed (staged changes to it dropped), a new file
+ * (untracked, or added to the index only) is removed. A renamed file: give its new path; the old
+ * one comes back too when `from` is given. `file` is relative to the project folder.
+ */
+export async function revertFile(dir: string, file: string, from?: string): Promise<{ reverted: number; backup: string | null }> {
+  const { root, prefix } = await scopeOf(dir);
+  const head = (await git(root, ["rev-parse", "--verify", "--quiet", "HEAD"]).catch(() => "")).trim();
+  if (!head) throw new Error("This repository has no commit yet: there's nothing to go back to");
+  const paths = [file, ...(from ? [from] : [])].map((p) => {
+    const rel = `${prefix}${p}`.split(sep).join("/");
+    if (!p || p.includes("\0") || p.startsWith("/") || rel.split("/").some((part) => part === "..") || /(^|\/)\.explorer\//.test(rel)) throw new Error(`Not a project file: ${p}`);
+    return rel;
+  });
+  const backup = await worktreeCommit(root, `React App Explorer: backup before reverting ${paths.join(", ")} (${new Date().toISOString()})`);
+  for (const rel of paths) {
+    const inHead = await git(root, ["cat-file", "-e", `${head}:${rel}`]).then(() => true, () => false);
+    // its staged change dropped (an index entry only for a new file), then the committed text back
+    await git(root, ["reset", "--quiet", "--", rel]).catch(() => {});
+    if (inHead) await git(root, ["checkout", "--quiet", head, "--", rel]);
+    else await git(root, ["clean", "-fq", "--", rel]);
+  }
+  return { reverted: paths.length, backup };
+}

@@ -213,6 +213,15 @@ export interface FileChange {
   from?: string;
   additions: number;
   deletions: number;
+  /** Not tracked by git (and not ignored): only when comparing with the working tree. */
+  untracked?: true;
+}
+
+export interface ChangedFilesOptions {
+  /** Count whitespace-only changes too (an editor's Source Control does; a diff scan doesn't). */
+  whitespace?: boolean;
+  /** Only under this folder (relative to the repo root, `/`-separated). */
+  scope?: string;
 }
 
 /**
@@ -221,12 +230,14 @@ export interface FileChange {
  * lines isn't listed (declarations are compared the same way: `codeHash`). Without `head`:
  * between `base` and the working tree (uncommitted changes included), untracked files (not ignored) as added.
  */
-export async function changedFiles(root: string, base: string, head?: string): Promise<FileChange[]> {
+export async function changedFiles(root: string, base: string, head?: string, opts: ChangedFilesOptions = {}): Promise<FileChange[]> {
   const range = head ? [base, head] : [base];
+  const ws = opts.whitespace ? [] : ["-w", "--ignore-blank-lines"];
+  const spec = opts.scope ? ["--", opts.scope] : ["--"];
   const [names, nums, untracked] = await Promise.all([
-    git(root, ["diff", "-z", "-M", "-w", "--ignore-blank-lines", "--name-status", ...range, "--"]),
-    git(root, ["diff", "-z", "-M", "-w", "--ignore-blank-lines", "--numstat", ...range, "--"]),
-    head ? Promise.resolve("") : git(root, ["ls-files", "-z", "--others", "--exclude-standard"]),
+    git(root, ["diff", "-z", "-M", ...ws, "--name-status", ...range, ...spec]),
+    git(root, ["diff", "-z", "-M", ...ws, "--numstat", ...range, ...spec]),
+    head ? Promise.resolve("") : git(root, ["ls-files", "-z", "--others", "--exclude-standard", ...spec]),
   ]);
   const files: FileChange[] = [];
   const parts = names.split("\0");
@@ -266,7 +277,7 @@ export async function changedFiles(root: string, base: string, head?: string): P
     } catch {
       /* unreadable (or binary): no line count */
     }
-    kept.push({ path, status: "added", additions, deletions: 0 });
+    kept.push({ path, status: "added", additions, deletions: 0, untracked: true });
   }
   return kept;
 }

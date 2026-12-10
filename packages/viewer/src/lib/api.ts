@@ -1,4 +1,4 @@
-import type { GitOverview, GitRequestList, GitTools, ProjectChange, RequestSource, ScanEvent, Snapshot, SnapshotIndexEntry } from "@rae/schema";
+import type { GitOverview, GitRequestList, GitStatus, GitTools, ProjectChange, RequestSource, ScanEvent, Snapshot, SnapshotIndexEntry } from "@rae/schema";
 import { applyDiff } from "./diff.ts";
 
 export interface SnapshotList {
@@ -189,6 +189,22 @@ export async function fetchProjectChanges(path: string): Promise<ProjectChange[]
 /** Reverts a project folder to its last commit; `backup` is a commit holding what was reverted. */
 export async function revertProject(path: string): Promise<{ reverted: number; backup: string | null }> {
   const res = await fetch("/api/git/revert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path }) });
+  const data = (await res.json().catch(() => ({}))) as { reverted?: number; backup?: string | null; error?: string };
+  if (!res.ok || data.reverted === undefined) throw new Error(data.error ?? `Couldn't revert (${res.status})`);
+  return { reverted: data.reverted, backup: data.backup ?? null };
+}
+
+/** The Changes view's files: the project folder's working tree against HEAD or the base branch (read only). */
+export async function fetchGitStatus(path: string, against: GitStatus["against"]): Promise<GitStatus> {
+  const res = await fetch(`/api/git/status?path=${encodeURIComponent(path)}&against=${against}`);
+  const data = (await res.json().catch(() => ({}))) as GitStatus & { error?: string };
+  if (!res.ok) throw new Error(data.error ?? `Couldn't list the changes (${res.status})`);
+  return data;
+}
+
+/** Reverts one file of a project folder to its last commit (a renamed one: its old path too); `backup` holds what was reverted. */
+export async function revertFile(path: string, file: string, from?: string): Promise<{ reverted: number; backup: string | null }> {
+  const res = await fetch("/api/git/revert", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path, file, ...(from ? { from } : {}) }) });
   const data = (await res.json().catch(() => ({}))) as { reverted?: number; backup?: string | null; error?: string };
   if (!res.ok || data.reverted === undefined) throw new Error(data.error ?? `Couldn't revert (${res.status})`);
   return { reverted: data.reverted, backup: data.backup ?? null };

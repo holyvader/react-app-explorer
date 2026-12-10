@@ -198,8 +198,11 @@ await page.locator(".react-flow__pane").click({ button: "right", position: { x: 
 await page.waitForTimeout(200);
 if ((await page.getByLabel("Filter elements").count()) !== 0) fail("a right-click on empty space must not open the picker");
 
-// The activity bar: Changes without a comparison lists what to compare with; the active icon again folds the panel.
+// The activity bar: Changes without a comparison lists your changes (against HEAD), and below, what
+// to compare with; the active icon again folds the panel.
 await page.getByRole("tab", { name: /^Changes/ }).click();
+await page.getByRole("radiogroup", { name: "Compare the files with" }).waitFor();
+await page.getByRole("button", { name: "Compare a branch or pull request" }).click();
 await page.getByText("Compare with").first().waitFor();
 await page.getByRole("tab", { name: /^Changes/ }).click();
 if (await store<boolean>("s.treeOpen")) fail("the active view's icon should fold the panel");

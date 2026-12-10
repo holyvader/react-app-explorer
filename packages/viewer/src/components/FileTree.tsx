@@ -12,7 +12,7 @@ import { useTreeReveal } from "../lib/treeReveal.ts";
 import { hasCallTree } from "../graph/callTree.ts";
 import { ElementTree } from "./picker/ElementTree.tsx";
 import { routesEntry, treeMenuEntries } from "./treeMenu.tsx";
-import { CompareSideView } from "./git/GitControls.tsx";
+import { ChangesView } from "./git/ChangesView.tsx";
 import { ExplorerSection } from "./explorer/ExplorerSection.tsx";
 import { Outline } from "./explorer/Outline.tsx";
 import { OUTLINE_SECTION } from "../lib/features.ts";
@@ -194,7 +194,7 @@ export function FileTree() {
         ) : showChanges ? (
           <ChangesList onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} />
         ) : view === "diff" ? (
-          <CompareSideView />
+          <ChangesView />
         ) : (
           // the Explorer: its sections (VS Code's), the project's files first
           <div className="rae-xsections">

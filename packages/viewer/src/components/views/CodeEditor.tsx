@@ -34,7 +34,9 @@ import { useAgent } from "../../lib/agent.ts";
 import { keyHint } from "../../lib/keymap.ts";
 import { copyText, groups, importStatement, showInSubmenu } from "../menus/elementMenu.tsx";
 import { editorLanguage } from "../../lib/editorThemes.ts";
-import { codeExtensions, type DiffMark, indentConf, indentExtensions, offsetOf, setDiffMarks, setPeek } from "../../lib/codeMirror.ts";
+import { codeExtensions, type DiffMark, diffAgainst, indentConf, indentExtensions, liveOriginal, mergeConf, offsetOf, setDiffMarks, setLiveOriginal, setPeek } from "../../lib/codeMirror.ts";
+import { useGitStatus } from "../../lib/gitStatus.ts";
+import { publishChanges } from "../../lib/diffChanges.ts";
 import { DEFAULT_FORMATTER, formatterKnown, loadFormatter } from "../../lib/formatter.ts";
 import { isComparison, sourceOf } from "../../lib/diff.ts";
 import { diffLines } from "../../lib/lineDiff.ts";
@@ -84,6 +86,8 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; pos: CodePos }>();
   const reveal = useCodeEditor((s) => s.reveal);
   const peek = useCodeEditor((s) => (s.peek?.file === file ? s.peek : undefined));
+  const diffOn = useCodeEditor((s) => !!s.diff[file]) && !isComparison(snapshot);
+  const original = useOriginal(snapshot, file, loaded?.text);
   const marks = useDiffMarks(snapshot, file, loaded?.text);
   const editable = checkerAnswers(snapshot);
 
@@ -165,12 +169,34 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
   }, [snapshot, loaded, skey, editable]);
 
-  // diff marks while comparing
+  // diff marks while comparing; else bars against HEAD (or the base branch) for a changed file, kept
+  // in step as you type — not while the file is shown as a diff (that has its own)
+  const diffShown = diffOn && original?.text !== undefined;
   useEffect(() => {
     const view = viewRef.current;
-    if (view && shown()) view.dispatch({ effects: setDiffMarks.of(marks ?? null) });
+    if (view && shown()) view.dispatch({ effects: setDiffMarks.of(diffShown ? null : (marks ?? null)) });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
-  }, [marks, loaded, skey]);
+  }, [marks, loaded, skey, diffShown]);
+  const live = !diffShown && original?.text !== undefined ? original.text : null;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (view && shown() && liveOriginal(view.state) !== live) view.dispatch({ effects: setLiveOriginal.of(live) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
+  }, [live, loaded, skey]);
+
+  // the file as a diff against HEAD (the Changes view): on, off, or against another original
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !shown()) return;
+    const entry = session.files.get(skey);
+    if (!entry) return;
+    const want = diffShown ? original!.text! : undefined;
+    if (merged.get(entry) === want) return void (focused && publishChanges(file, view.state));
+    view.dispatch({ effects: mergeConf.reconfigure(want === undefined ? [] : diffAgainst(want, (v) => focusedView() === v && publishChanges(file, v.state))) });
+    merged.set(entry, want);
+    if (focused) publishChanges(file, view.state);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
+  }, [diffShown, original, loaded, skey, focused]);
 
   // a jump (or the tab shown again) in this group: the caret there, its line in view (in the middle when out of sight)
   useEffect(() => {
@@ -320,24 +346,61 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
 
 
 /** While comparing: each head line's change against the base (the file's version compared against). */
+/** Which original each file's editor state is diffed against (undefined: not a diff). */
+const merged = new WeakMap<object, string | undefined>();
+const focusedView = () => session.current?.view;
+
+/**
+ * The text a project file is compared with outside a comparison: at HEAD, or at the merge-base with
+ * the base branch (the Changes view's choice). Asked of git only for a file it lists as changed;
+ * any other file is as committed. `missing`: a file new since then (all of it added).
+ */
+function useOriginal(snapshot: Snapshot, file: string, text: string | undefined): { key: string; text?: string; missing?: boolean } | undefined {
+  const comparing = isComparison(snapshot);
+  const sha = useGitStatus((s) => (s.dir === snapshot.rootDir ? s.status?.compared?.sha : undefined));
+  const listed = useGitStatus((s) => (s.dir === snapshot.rootDir ? s.status?.files.find((f) => f.path === file) : undefined));
+  const ask = !comparing && !!sha && !!listed;
+  // asked again when the commit changes, or when git's counts for the file do (a pull, a revert)
+  const key = `${snapshot.rootDir}|${sha}|${file}|${listed ? `${listed.status}${listed.additions}/${listed.deletions}` : ""}`;
+  const [base, setBase] = useState<{ key: string; text?: string; missing?: boolean }>();
+  useEffect(() => {
+    if (!ask || !sha) return;
+    let live = true;
+    fetchSource(snapshot.rootDir, sha, listed?.from ?? file)
+      .then((r) => live && setBase({ key, text: r.missing ? "" : r.text, missing: r.missing }))
+      .catch(() => live && setBase({ key, text: "", missing: true }));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` names everything asked
+  }, [ask, key]);
+  // a file git doesn't list is as committed (or ignored): its text on disk is the original, so the
+  // bars show what you type before it's saved
+  if (comparing || !sha) return undefined;
+  if (!listed) return text === undefined ? undefined : { key, text };
+  return base?.key === key ? base : undefined;
+}
+
+/** While comparing: marks against the comparison's base. */
 function useDiffMarks(snapshot: Snapshot, file: string, text: string | undefined): Map<number, DiffMark> | undefined {
   const diff = snapshot.diff;
   const comparing = isComparison(snapshot) && !!diff;
   const baseSha = diff?.compared;
-  const [base, setBase] = useState<{ key: string; text?: string; missing?: boolean }>();
-  const key = `${snapshot.rootDir}|${baseSha}|${file}`;
+  const [compared, setCompared] = useState<{ key: string; text?: string; missing?: boolean }>();
+  const ckey = `${snapshot.rootDir}|${baseSha}|${file}`;
   useEffect(() => {
     if (!comparing || !baseSha) return;
     let live = true;
     fetchSource(snapshot.rootDir, baseSha, file)
-      .then((r) => live && setBase({ key, text: r.text, missing: r.missing }))
-      .catch(() => live && setBase({ key, missing: true }));
+      .then((r) => live && setCompared({ key: ckey, text: r.text, missing: r.missing }))
+      .catch(() => live && setCompared({ key: ckey, missing: true }));
     return () => {
       live = false;
     };
-  }, [comparing, baseSha, key, snapshot.rootDir, file]);
+  }, [comparing, baseSha, ckey, snapshot.rootDir, file]);
   return useMemo(() => {
-    if (!comparing || text === undefined || base?.key !== key) return undefined;
+    const base = compared;
+    if (!comparing || text === undefined || !base || base.key !== ckey) return undefined;
     const head = text.replace(/\r/g, "").split("\n");
     const marks = new Map<number, DiffMark>();
     // a file the base didn't have: all of it added
@@ -358,7 +421,7 @@ function useDiffMarks(snapshot: Snapshot, file: string, text: string | undefined
       }
     }
     return marks;
-  }, [comparing, text, base, key]);
+  }, [comparing, text, compared, ckey]);
 }
 
 const PEEK_BEFORE = 3;

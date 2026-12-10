@@ -6,6 +6,7 @@ import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, t
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { type Diagnostic, forEachDiagnostic, linter, lintKeymap } from "@codemirror/lint";
+import { Chunk, getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@codemirror/merge";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, Facet, Prec, RangeSet, StateEffect, StateField, type Text } from "@codemirror/state";
 import {
@@ -223,7 +224,81 @@ const theme = EditorView.theme({
   ".cm-raeDiff[data-diff=added]": { backgroundColor: "var(--chakra-colors-diff-added-solid, var(--chakra-colors-diff-added-fg))" },
   ".cm-raeDiff[data-diff=changed]": { backgroundColor: "var(--chakra-colors-diff-changed-solid, var(--chakra-colors-diff-changed-fg))" },
   ".cm-raeDiff[data-diff=removed]": { height: "2px", backgroundColor: "var(--chakra-colors-diff-removed-solid, var(--chakra-colors-diff-removed-fg))" },
+  // the diff against HEAD (the Changes view): your lines on the added green, what they replaced above them on red
+  "&.cm-merge-b .cm-changedLine": { backgroundColor: "var(--chakra-colors-diff-added-subtle)" },
+  "&.cm-merge-b .cm-changedText": { background: "color-mix(in srgb, var(--chakra-colors-diff-added-fg) 22%, transparent)" },
+  ".cm-deletedChunk": { backgroundColor: "var(--chakra-colors-diff-removed-subtle)", paddingLeft: "6px", position: "relative" },
+  ".cm-deletedChunk .cm-deletedText": { background: "color-mix(in srgb, var(--chakra-colors-diff-removed-fg) 22%, transparent)" },
+  ".cm-deletedChunk .cm-deletedLine": { opacity: ".85" },
+  ".cm-changeGutter": { width: "3px", paddingLeft: "0" },
+  "&.cm-merge-b .cm-changedLineGutter": { background: "var(--chakra-colors-diff-added-solid, var(--chakra-colors-diff-added-fg))" },
+  ".cm-deletedLineGutter": { background: "var(--chakra-colors-diff-removed-solid, var(--chakra-colors-diff-removed-fg))" },
+  // each change's Revert on a slim row of its own above it, kept in view when the code scrolls sideways
+  ".cm-deletedChunk .cm-chunkButtons": { position: "sticky", left: "0", width: "max-content", padding: "2px 0", opacity: ".6" },
+  ".cm-deletedChunk:hover .cm-chunkButtons, .cm-deletedChunk .cm-chunkButtons:focus-within": { opacity: "1" },
+  ".cm-deletedChunk:not(:has(.cm-deletedLine))": { backgroundColor: "transparent" },
+  ".cm-raeRevertChunk": { fontFamily: "var(--chakra-fonts-body)", fontSize: "11px", lineHeight: "15px", padding: "0 6px", border: "1px solid var(--chakra-colors-border-emphasized)", borderRadius: "4px", background: "var(--chakra-colors-bg-panel, var(--chakra-colors-bg))", color: "var(--chakra-colors-fg-muted)", cursor: "pointer" },
+  ".cm-raeRevertChunk:hover": { color: "var(--chakra-colors-fg)", borderColor: "var(--chakra-colors-fg-subtle)" },
+  ".cm-collapsedLines": { color: "var(--chakra-colors-fg-subtle)", background: "var(--chakra-colors-bg-muted)", fontSize: "11px" },
 });
+
+/* ——— diff against HEAD (the Changes view): the file shown with what changed, editable, a change at a time ——— */
+
+/** The diff, on or off, per editor state (reconfigured when it's turned on or the original changes). */
+export const mergeConf = new Compartment();
+
+/**
+ * Your file against `original` (its text at HEAD, or at the merge-base): changed lines marked, what
+ * they replaced shown above them (read only), a Revert button on each change. The text stays yours
+ * to edit. F7 / ⇧F7 (IntelliJ) and ⌥F5 / ⇧⌥F5 (VS Code) go to the next / previous change.
+ */
+export function diffAgainst(original: string, onMove?: (view: EditorView) => void): Extension {
+  return [
+    ...(onMove ? [EditorView.updateListener.of((u) => (u.selectionSet || u.docChanged || u.focusChanged) && onMove(u.view))] : []),
+    unifiedMergeView({
+      original,
+      gutter: true,
+      highlightChanges: true,
+      syntaxHighlightDeletions: true,
+      // a change can only be reverted here (accepting means committing it: that's git's job)
+      mergeControls: (type, action) => {
+        const el = document.createElement("button");
+        if (type === "accept") {
+          el.hidden = true;
+          return el;
+        }
+        el.type = "button";
+        el.className = "cm-raeRevertChunk";
+        el.textContent = "Revert";
+        el.title = "Revert this change (back to the committed text)";
+        el.onmousedown = action;
+        return el;
+      },
+    }),
+    Prec.high(
+      keymap.of([
+        { key: "F7", run: goToNextChunk },
+        { key: "Shift-F7", run: goToPreviousChunk },
+        { key: "Alt-F5", run: goToNextChunk },
+        { key: "Shift-Alt-F5", run: goToPreviousChunk },
+      ]),
+    ),
+  ];
+}
+
+/** The changes in a diffed editor, and which one the caret is in (1-based; 0 before the first). */
+export function changeCount(state: EditorState): { count: number; at: number } | undefined {
+  const chunks = getChunks(state)?.chunks;
+  if (!chunks) return undefined;
+  const head = state.selection.main.head;
+  let at = 0;
+  chunks.forEach((c, i) => {
+    if (c.fromB <= head) at = i + 1;
+  });
+  return { count: chunks.length, at };
+}
+
+export { goToNextChunk, goToPreviousChunk };
 
 /* ——— the ⌘ / Ctrl link: the name under the mouse underlined while the key is held ——— */
 
@@ -275,7 +350,56 @@ const diffField = StateField.define<RangeSet<GutterMarker>>({
     return next;
   },
 });
-const diffGutter = [diffField, gutter({ class: "cm-raeDiffGutter", markers: (view) => view.state.field(diffField) })];
+/**
+ * Outside a comparison: bars against the file's text at HEAD (or the merge-base), kept in step as
+ * you type (VS Code's and IntelliJ's change bars). `setLiveOriginal` gives that text (null: none).
+ */
+export const setLiveOriginal = StateEffect.define<string | null>();
+interface LiveDiff {
+  original: string | null;
+  a?: Text;
+  chunks: readonly Chunk[];
+  marks: RangeSet<GutterMarker>;
+}
+const liveMarks = (doc: Text, chunks: readonly Chunk[]): RangeSet<GutterMarker> => {
+  const out: { line: number; m: DiffMark }[] = [];
+  for (const c of chunks) {
+    if (c.fromB === c.toB) {
+      // lines removed: a thin bar where they were
+      out.push({ line: doc.lineAt(Math.min(c.fromB, doc.length)).number, m: "removed" });
+      continue;
+    }
+    const kind: DiffMark = c.fromA === c.toA ? "added" : "changed";
+    const first = doc.lineAt(c.fromB).number;
+    const last = doc.lineAt(Math.min(c.endB, doc.length)).number;
+    for (let l = first; l <= last; l++) out.push({ line: l, m: kind });
+  }
+  const seen = new Set<number>();
+  return RangeSet.of(
+    out
+      .filter((o) => !seen.has(o.line) && (seen.add(o.line), true))
+      .sort((x, y) => x.line - y.line)
+      .map((o) => MARKERS[o.m].range(doc.line(o.line).from)),
+  );
+};
+const liveField = StateField.define<LiveDiff>({
+  create: () => ({ original: null, chunks: [], marks: RangeSet.empty }),
+  update(value, tr) {
+    for (const e of tr.effects) {
+      if (!e.is(setLiveOriginal)) continue;
+      if (e.value === null) return { original: null, chunks: [], marks: RangeSet.empty };
+      const a = tr.state.toText(e.value);
+      const chunks = Chunk.build(a, tr.state.doc);
+      return { original: e.value, a, chunks, marks: liveMarks(tr.state.doc, chunks) };
+    }
+    if (!tr.docChanged || !value.a) return value;
+    const chunks = Chunk.updateB(value.chunks, value.a, tr.state.doc, tr.changes);
+    return { ...value, chunks, marks: liveMarks(tr.state.doc, chunks) };
+  },
+});
+/** The text the live bars are against (null: none). */
+export const liveOriginal = (state: EditorState) => state.field(liveField, false)?.original ?? null;
+const diffGutter = [diffField, liveField, gutter({ class: "cm-raeDiffGutter", markers: (view) => [view.state.field(diffField), view.state.field(liveField).marks] })];
 
 /* ——— peek declaration: a block under a line, its content rendered by React (a portal) ——— */
 
@@ -672,6 +796,7 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     syntaxHighlighting(highlight),
     theme,
     indentConf.of(indentExtensions(indent)),
+    mergeConf.of([]),
     EditorState.readOnly.of(readOnly),
     lineNumbers(),
     diffGutter,
