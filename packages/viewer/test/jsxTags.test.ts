@@ -51,3 +51,35 @@ describe("paired rename: a name emptied, a name typed at its start", () => {
     expect(edit(src, 19, 19, "motion.")).toBe("const x = <motion.div>hi</motion.div>;");
   });
 });
+
+describe("paired rename keeps its pair while a name is emptied; a new tag inside a fragment isn't paired", () => {
+  const type = (doc: string, at: number, text: string, deleteBack = 0) => {
+    let s = state(doc);
+    let pos = at;
+    for (let i = 0; i < deleteBack; i++) {
+      const tr = s.update({ changes: { from: pos - 1, to: pos }, userEvent: "delete.backward" });
+      pos = tr.changes.mapPos(pos, -1);
+      s = tr.state;
+    }
+    for (const ch of text) {
+      const tr = s.update({ changes: { from: pos, insert: ch }, userEvent: "input.type" });
+      pos = tr.changes.mapPos(pos, 1);
+      s = tr.state;
+    }
+    return s.doc.toString();
+  };
+  test("a tag with attributes: emptied, then renamed, from either side", () => {
+    const src = 'const x = <section className="outer">hi</section>;';
+    const end = src.indexOf("section") + 7;
+    expect(type(src, end, "article", 7)).toBe('const x = <article className="outer">hi</article>;');
+    const closeEnd = src.lastIndexOf("section") + 7;
+    expect(type(src, closeEnd, "aside", 7)).toBe('const x = <aside className="outer">hi</aside>;');
+  });
+  test("typing a new element inside <>…</> leaves the fragment alone", () => {
+    const frag = "const x = (<>\n  <A />\n  \n</>);";
+    const at = frag.indexOf("\n</>");
+    expect(type(frag, at, "<Card")).toBe("const x = (<>\n  <A />\n  <Card\n</>);");
+    const empty = "const x = <></>;";
+    expect(type(empty, 12, "<b")).toBe("const x = <><b</>;");
+  });
+});
