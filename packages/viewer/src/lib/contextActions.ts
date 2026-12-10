@@ -149,7 +149,7 @@ export function scriptIntentions(state: EditorState, pos: number): { label: stri
   if (arrow) {
     const body = arrow.lastChild;
     const arrowTok = children(arrow).find((c) => c.name === "Arrow");
-    if (body && arrowTok && pos <= body.from + 1) {
+    if (body && arrowTok) {
       if (body.name !== "Block") {
         const expr = state.sliceDoc(body.from, body.to);
         const inner = /^\(\s*(\{[\s\S]*\})\s*\)$/.exec(expr)?.[1] ?? expr;
@@ -169,7 +169,8 @@ export function scriptIntentions(state: EditorState, pos: number): { label: stri
     }
   }
   const tag = up(here, (n) => n.name === "JSXOpenTag" || n.name === "JSXSelfClosingTag");
-  if (tag) {
+  // (on the tag, not in an attribute's value)
+  if (tag && !up(here, (n) => n.name === "JSXAttributeValue" || n.name === "JSXEscape")) {
     const el = tag.name === "JSXSelfClosingTag" ? (tag.parent?.name === "JSXElement" ? tag.parent : tag) : tag.parent;
     if (el) {
       const line = state.doc.lineAt(el.from);
@@ -196,6 +197,25 @@ export function styleIntentions(state: EditorState, pos: number): { label: strin
     const n = Number(m[1]);
     const next = m[2] === "px" ? `${+(n / 16).toFixed(4)}rem` : `${+(n * 16).toFixed(2)}px`;
     out.push({ label: `Convert to ${next}`, changes: { from, to, insert: next } });
+  }
+  // a colour: #hex ⇄ rgb()
+  for (const m of line.text.matchAll(/#([0-9a-f]{3,8})\b|rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)\s*(?:[,/]\s*([\d.]+%?)\s*)?\)/gi)) {
+    const from = line.from + m.index!;
+    const to = from + m[0].length;
+    if (pos < from || pos > to) continue;
+    if (m[1]) {
+      let h = m[1];
+      if (h.length === 3 || h.length === 4) h = [...h].map((c) => c + c).join("");
+      if (h.length !== 6 && h.length !== 8) continue;
+      const [r, g, b] = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+      const a = h.length === 8 ? ` / ${+(parseInt(h.slice(6), 16) / 255).toFixed(2)}` : "";
+      out.push({ label: `Convert to rgb(${r} ${g} ${b}${a})`, changes: { from, to, insert: `rgb(${r} ${g} ${b}${a})` } });
+    } else {
+      const hex = [m[2], m[3], m[4]].map((v) => Math.min(255, Number(v)).toString(16).padStart(2, "0")).join("");
+      const alpha = m[5] ? (m[5].endsWith("%") ? Number(m[5].slice(0, -1)) / 100 : Number(m[5])) : 1;
+      const next = `#${hex}${alpha < 1 ? Math.round(alpha * 255).toString(16).padStart(2, "0") : ""}`;
+      out.push({ label: `Convert to ${next}`, changes: { from, to, insert: next } });
+    }
   }
   return out;
 }

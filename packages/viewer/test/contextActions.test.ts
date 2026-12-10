@@ -76,5 +76,8 @@ describe("intentions", () => {
     const s = EditorState.create({ doc: ".a { width: 24px; }" });
     const i = styleIntentions(s, ".a { width: 2".length);
     expect(i.map((x) => x.label)).toEqual(["Convert to 1.5rem"]);
+    const c = EditorState.create({ doc: ".a { color: #3b82f6; background: rgb(59, 130, 246); }" });
+    expect(styleIntentions(c, ".a { color: #3".length).map((x) => x.label)).toEqual(["Convert to rgb(59 130 246)"]);
+    expect(styleIntentions(c, c.doc.toString().indexOf("rgb(") + 2).map((x) => x.label)).toEqual(["Convert to #3b82f6"]);
   });
 });

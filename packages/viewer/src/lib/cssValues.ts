@@ -1,4 +1,4 @@
-import type { Completion, CompletionContext, CompletionResult, CompletionSource } from "@codemirror/autocomplete";
+import { type Completion, type CompletionContext, type CompletionResult, type CompletionSource, startCompletion } from "@codemirror/autocomplete";
 
 /*
  * Stylesheet completion beyond the language's own (lang-css / lang-sass / lang-less, which list the
@@ -179,11 +179,16 @@ function valueCompletion(ctx: CompletionContext, property: string, value: string
   if (!word && !ctx.explicit && !/^\s*$/.test(value)) return null;
   const options: Completion[] = v.keywords.map((label, i) => ({ label, type: "keyword", boost: 50 - Math.min(i, 99) }));
   if (v.length) LENGTH_FUNCTIONS.forEach((f, i) => options.push(fn(f, -20 - i)));
-  if (v.color) COLOR_FUNCTIONS.forEach((f, i) => options.push(fn(f, -30 - i)));
-  options.push(fn("var", -10));
+  // a colour: currentColor, transparent and the functions before the named colours
+  if (v.color) {
+    for (const o of options) if (o.label === "currentColor" || o.label === "transparent") o.boost = o.label === "currentColor" ? 81 : 80;
+    COLOR_FUNCTIONS.forEach((f, i) => options.push(fn(f, 70 - i)));
+  }
+  options.push(fn("var", v.color ? 75 : -10));
   for (const label of GLOBAL) options.push({ label, type: "keyword", boost: -60 });
   if (value.trim()) options.push({ label: "!important", type: "keyword", boost: -70 });
-  return { from: ctx.pos - word.length, options, validFor: /^[\w-]*$/ };
+  // (a digit typed: asked again, for its units)
+  return { from: ctx.pos - word.length, options, validFor: /^(?:[a-z-][\w-]*)?$/i };
 }
 
 /** Completion for a stylesheet: the language's own source, with a property's values and `$` variables first. */
@@ -234,6 +239,37 @@ export function styleCompletion(base: CompletionSource, file: string, projectVar
       const values = await propertyValues(decl[1]!.toLowerCase());
       if (values) return valueCompletion(ctx, decl[1]!.toLowerCase(), decl[2]!, values);
     }
-    return base(ctx);
+    return propertyNames(await base(ctx), /-[\w-]*$/.test(before) && /(?:^|[\s{;])-[\w-]*$/.test(before));
+  };
+}
+
+const VENDOR = /^-?(?:webkit|moz|ms|o|epub)-/;
+
+/**
+ * The language's own list: a property picked writes `name: ` and lists its values at once (as
+ * IntelliJ does); prefixed ones (`-webkit-…`) after the standard ones.
+ */
+function propertyNames(r: CompletionResult | null, prefixed: boolean): CompletionResult | null {
+  if (!r) return r;
+  return {
+    ...r,
+    // vendor ones (the browser's style object names them `webkit-…`): only once `-` is typed, as `-webkit-…`
+    options: r.options.flatMap((o): Completion[] => {
+      if (o.type !== "property") return [o];
+      const vendor = VENDOR.test(o.label);
+      if (vendor && !prefixed) return [];
+      const label = vendor && !o.label.startsWith("-") ? `-${o.label}` : o.label;
+      return [{
+        ...o,
+        label,
+        apply: (view, _c, from, to) => {
+          // (renaming a property: the colon is there already)
+          const after = view.state.sliceDoc(to, to + 40);
+          const colon = /^\s*:/.test(after);
+          view.dispatch({ changes: { from, to, insert: colon ? label : `${label}: ` }, selection: { anchor: from + label.length + (colon ? 0 : 2) }, userEvent: "input.complete" });
+          if (!colon) startCompletion(view);
+        },
+      }];
+    }),
   };
 }

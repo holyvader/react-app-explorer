@@ -51,6 +51,27 @@ describe("stylesheet completion", () => {
     expect(labels(await at(".a { color: red !"))).toEqual(["!important"]);
   });
 
+  test("a colour: currentColor, transparent and the functions before the named colours", async () => {
+    const r = await at(".a { color: ");
+    const ranked = [...r!.options].sort((a, b) => (b.boost ?? 0) - (a.boost ?? 0)).map((o) => o.label);
+    expect(ranked.slice(0, 4)).toEqual(["currentColor", "transparent", "var()", "rgb()"]);
+  });
+
+  test("a property picked writes its colon and opens its values; prefixed ones last", async () => {
+    const lang = () => ({ from: 5, options: [{ label: "max-width", type: "property" }, { label: "webkit-box", type: "property" }] });
+    const r = await styleCompletion(lang, "a.css")(new CompletionContext(EditorState.create({ doc: ".a { max" }), 8, false));
+    expect(r!.options.map((o) => o.label)).toEqual(["max-width"]);
+    let state = EditorState.create({ doc: ".a { max" });
+    const view = { state, dispatch: (spec: object) => { state = state.update(spec).state; view.state = state; } };
+    try {
+      (r!.options[0]!.apply as (v: unknown, c: unknown, f: number, t: number) => void)(view, r!.options[0], 5, 8);
+    } catch {
+      // (startCompletion needs a real view)
+    }
+    expect(state.doc.toString()).toBe(".a { max-width: ");
+    expect(state.selection.main.head).toBe(".a { max-width: ".length);
+  });
+
   test("calc() puts the caret inside", async () => {
     const r = await at(".a { width: ca");
     const calc = r!.options.find((o) => o.label === "calc()")!;

@@ -509,8 +509,21 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     if (view.state.doc !== doc) return;
     const byName = new Map((r?.items ?? []).map((i) => [i.label.replace(/\?$/, ""), i]));
     const tail = (i: CodeCompletion | undefined) => (!i ? "={${}}" : i.attr === "bare" ? "" : i.attr === "string" || (!i.attr && attributeValue(i.type) === '=""') ? '="${}"' : "={${}}");
-    const gap = /^\s*\/?>/.test(view.state.sliceDoc(insertAt + 1, insertAt + 4)) && text.endsWith("/>") ? " " : "";
+    // (`<A/>`: a space before the `/>` too; `<A />` has one)
+    const gap = view.state.sliceDoc(insertAt + 1, insertAt + 2) === "/" ? " " : "";
     snippet(names.map((n) => `${n}${tail(byName.get(n))}`).join(" ") + gap)(view, null, insertAt + 1, insertAt + 1);
+  };
+  /** Where `async ` goes for the function around `pos` (before `function`, a method's name, an arrow's parameters). */
+  const asyncTarget = (state: EditorState, pos: number): number | undefined => {
+    type N = { from: number; name: string; parent: N | null; firstChild: N | null };
+    for (let n = syntaxTree(state).resolveInner(pos, 1) as unknown as N | null; n; n = n.parent) {
+      if (n.name === "ArrowFunction" || n.name === "FunctionExpression" || n.name === "MethodDeclaration") return n.from;
+      if (n.name === "FunctionDeclaration") {
+        const text = state.sliceDoc(n.from, n.from + 20);
+        return n.from + (/^export\s+(?:default\s+)?/.exec(text)?.[0].length ?? 0);
+      }
+    }
+    return undefined;
   };
   /** ⌥↵ / ⌘.: the fixes for the problems at the caret, then the intentions for the code there. */
   const scriptActions = (view: EditorView): ContextAction[] => {
@@ -519,9 +532,16 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     forEachDiagnostic(view.state, (d, from, to) => {
       if (from > head || head > to || !/^ts\(\d+\)$/.test(d.source ?? "")) return;
       const code = Number(/\d+/.exec(d.source!)![0]);
+      // “Did you mean 'X'?” (2551 a member, 2552 a name): the name as TypeScript spells it
+      const fixed = (code === 2551 || code === 2552) && !readOnly ? /Did you mean '([\w$]+)'\?/.exec(d.message)?.[1] : undefined;
+      if (fixed && /^[\w$]+$/.test(view.state.sliceDoc(from, to))) out.push({ label: `Change spelling to '${fixed}'`, kind: "fix", run: (v) => v.dispatch({ changes: { from, to, insert: fixed }, userEvent: "input.fix" }) });
       if (MISSING_NAME.has(code) && !readOnly) {
         const name = view.state.sliceDoc(from, to);
         out.push({ label: `Import '${name}'…`, kind: "fix", run: (v) => openImportFix(v, from, to) });
+      } else if ((code === 1308 || code === 2311) && !readOnly) {
+        // `await` outside an async function: the function made async
+        const fn = asyncTarget(view.state, from);
+        if (fn !== undefined) out.push({ label: "Make the function async", kind: "fix", run: (v) => v.dispatch({ changes: { from: fn, insert: "async " }, userEvent: "input.fix" }) });
       } else if ((code === 2741 || code === 2739 || code === 2740) && !readOnly) {
         const names = code === 2741 ? [/Property '([^']+)' is missing/.exec(d.message)?.[1]] : (/properties from type '[^']*': (.*?)(?:, and \d+ more)?\.?$/.exec(d.message)?.[1]?.split(/,\s*/) ?? []);
         const list = names.filter((n): n is string => !!n && /^[\w$-]+$/.test(n));

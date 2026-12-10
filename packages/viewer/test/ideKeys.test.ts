@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { javascript } from "@codemirror/lang-javascript";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { EditorState } from "@codemirror/state";
-import { growRange, statementSwap } from "../src/lib/ideKeys.ts";
+import { declarationStarts, growRange, statementSwap } from "../src/lib/ideKeys.ts";
+import { css } from "@codemirror/lang-css";
 
 const make = (doc: string) => {
   const state = EditorState.create({ doc, extensions: javascript({ typescript: true, jsx: true }) });
@@ -46,17 +47,47 @@ describe("move statement", () => {
   test("swaps whole statements, not lines", () => {
     const doc = "if (a) {\n  one();\n}\nconst b = [\n  1,\n];\n";
     const s = make(doc);
-    const swap = statementSwap(s, doc.indexOf("const"), -1)!;
+    const swap = statementSwap(s, doc.indexOf("const"), -1) as Exclude<ReturnType<typeof statementSwap>, "edge" | undefined>;
     expect(doc.slice(swap.a.from, swap.a.to)).toBe("const b = [\n  1,\n];");
     expect(doc.slice(swap.b.from, swap.b.to)).toBe("if (a) {\n  one();\n}");
   });
   test("object properties on their own lines; none on one line", () => {
     const doc = "const o = {\n  a: 1,\n  b: 2,\n};\nconst p = { c: 1, d: 2 };\n";
     const s = make(doc);
-    const swap = statementSwap(s, doc.indexOf("b: 2"), -1)!;
+    const swap = statementSwap(s, doc.indexOf("b: 2"), -1) as Exclude<ReturnType<typeof statementSwap>, "edge" | undefined>;
     expect(doc.slice(swap.b.from, swap.b.to)).toBe("  a: 1,");
     // (one line: the move falls back to moving the line)
     const inline = statementSwap(s, doc.indexOf("d: 2"), -1);
     expect(inline).toBeUndefined();
+  });
+});
+
+describe("move statement: JSX children and the ends of a list", () => {
+  test("a multi-line JSX child moves whole", () => {
+    const doc = "const e = (\n  <main>\n    <h1>Hi</h1>\n    <Suspense fallback={null}>\n      <List />\n    </Suspense>\n  </main>\n);\n";
+    const s = make(doc);
+    const swap = statementSwap(s, doc.indexOf("<Suspense") + 2, -1) as { a: { from: number; to: number }; b: { from: number; to: number } };
+    expect(doc.slice(swap.a.from, swap.a.to)).toBe("    <Suspense fallback={null}>\n      <List />\n    </Suspense>");
+    expect(doc.slice(swap.b.from, swap.b.to)).toBe("    <h1>Hi</h1>");
+    // the first child up, the last property down: stays put
+    expect(statementSwap(s, doc.indexOf("<h1") + 1, -1)).toBe("edge");
+  });
+  test("the last property down, a CSS declaration up out of its rule: stays put", () => {
+    const doc = "const o = {\n  a: 1,\n};\n";
+    expect(statementSwap(make(doc), doc.indexOf("a: 1"), 1)).toBe("edge");
+    const cssDoc = ".a {\n  color: red;\n  margin: 0;\n}\n";
+    const st = EditorState.create({ doc: cssDoc, extensions: css() });
+    ensureSyntaxTree(st, cssDoc.length, 5000);
+    expect(statementSwap(st, cssDoc.indexOf("color"), -1)).toBe("edge");
+    const down = statementSwap(st, cssDoc.indexOf("color"), 1) as { b: { from: number; to: number } };
+    expect(cssDoc.slice(down.b.from, down.b.to)).toBe("  margin: 0;");
+  });
+});
+
+describe("previous / next method", () => {
+  test("functions, arrow consts, methods; an export's line", () => {
+    const doc = "import x from 'x';\nexport function A() {}\nconst b = () => 1;\nclass C {\n  m() {}\n}\nconst n = 1;\n";
+    const starts = declarationStarts(make(doc)).map((p) => doc.slice(p, p + 12));
+    expect(starts).toEqual(["export funct", "const b = ()", "class C {\n  ", "m() {}\n}\ncon"]);
   });
 });

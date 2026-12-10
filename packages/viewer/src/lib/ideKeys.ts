@@ -98,11 +98,19 @@ export const shrinkSelection: Command = (view) => {
 
 /** Statements a move swaps: the children of these. */
 const LISTS = new Set(["Script", "Block", "ClassBody", "ObjectExpression", "ArrayExpression", "JSXElement", "SwitchBody", "StyleSheet"]);
-const PUNCT = new Set(["{", "}", "(", ")", "[", "]", ",", ";", "JSXStartTag", "JSXEndTag", "JSXText", "LineComment", "BlockComment"]);
+const PUNCT = new Set(["{", "}", "(", ")", "[", "]", ",", ";", "JSXStartTag", "JSXEndTag", "JSXOpenTag", "JSXCloseTag", "JSXSelfClosingTag", "JSXText", "LineComment", "BlockComment"]);
 
-/** The statement (or object property, array item, JSX child) the caret is in, as whole lines, and its neighbour that way. */
-export function statementSwap(state: EditorState, pos: number, dir: -1 | 1): { a: { from: number; to: number }; b: { from: number; to: number } } | undefined {
+/**
+ * The statement (or object property, array item, JSX child, CSS declaration) the caret is in, as
+ * whole lines, and its neighbour that way; `edge`: the first / last of its list (IntelliJ stays put);
+ * none: not in such a list, or the two share a line (a line move then).
+ */
+export function statementSwap(state: EditorState, pos: number, dir: -1 | 1): { a: { from: number; to: number }; b: { from: number; to: number } } | "edge" | undefined {
   let node = syntaxTree(state).resolveInner(pos, 1) as unknown as Node | null;
+  // (a caret at a line's indent: the line's first node)
+  const line = state.doc.lineAt(pos);
+  const indent = line.from + (/^\s*/.exec(line.text)?.[0].length ?? 0);
+  if (pos < indent) node = syntaxTree(state).resolveInner(indent, 1) as unknown as Node;
   for (; node && node.parent; node = node.parent) if (LISTS.has(node.parent.name) && !PUNCT.has(node.name)) break;
   if (!node || !node.parent) return undefined;
   const siblings: Node[] = [];
@@ -110,8 +118,9 @@ export function statementSwap(state: EditorState, pos: number, dir: -1 | 1): { a
     if (!PUNCT.has(c.name) || (c.name === "JSXText" && state.sliceDoc(c.from, c.to).trim())) siblings.push(c);
   }
   const i = siblings.findIndex((s) => s.from === node!.from && s.to === node!.to);
+  if (i < 0) return undefined;
   const other = siblings[i + dir];
-  if (i < 0 || !other) return undefined;
+  if (!other) return "edge";
   const lines = (n: Node) => ({ from: state.doc.lineAt(n.from).from, to: state.doc.lineAt(n.to).to });
   const a = lines(node);
   const b = lines(other);
@@ -124,6 +133,7 @@ const moveStatement = (dir: -1 | 1): Command => (view) => {
   const { state } = view;
   const head = state.selection.main.head;
   const swap = statementSwap(state, head, dir);
+  if (swap === "edge") return true;
   if (!swap) return (dir < 0 ? moveLineUp : moveLineDown)(view);
   const { a, b } = swap;
   const ta = state.sliceDoc(a.from, a.to);
@@ -152,12 +162,87 @@ const duplicate: Command = (view) => {
   return true;
 };
 
-/** ⌃⇧G: drops the occurrence added last. */
+/** The occurrences ⌃G added, last at the end (⌃⇧G takes them back in that order). */
+const added = new WeakMap<EditorView, number[]>();
+const addOccurrence: Command = (view) => {
+  const before = view.state.selection;
+  if (!selectNextOccurrence(view)) return false;
+  const after = view.state.selection;
+  // a caret becomes its word (the first press): nothing added yet
+  if (after.ranges.length > before.ranges.length) {
+    const fresh = after.ranges.find((r) => !before.ranges.some((b) => b.from === r.from && b.to === r.to));
+    if (fresh) added.set(view, [...(added.get(view) ?? []), fresh.from]);
+  } else added.delete(view);
+  return true;
+};
 const unselectOccurrence: Command = (view) => {
   const sel = view.state.selection;
   if (sel.ranges.length < 2) return false;
-  const ranges = sel.ranges.filter((_, i) => i !== sel.mainIndex);
+  // the last one added that is still selected (none: the main one)
+  const stack = [...(added.get(view) ?? [])];
+  let drop = -1;
+  while (stack.length && drop < 0) {
+    const from = stack.pop()!;
+    drop = sel.ranges.findIndex((r) => r.from === from);
+  }
+  added.set(view, stack);
+  if (drop < 0) drop = sel.mainIndex;
+  const ranges = sel.ranges.filter((_, i) => i !== drop);
   view.dispatch({ selection: EditorSelection.create(ranges, ranges.length - 1), scrollIntoView: true });
+  return true;
+};
+/** ⌘⌃G: every occurrence of the selection (a caret: of its word). */
+const selectAllOccurrences: Command = (view) => {
+  const r = view.state.selection.main;
+  if (r.empty) {
+    const w = view.state.wordAt(r.head);
+    if (!w) return false;
+    view.dispatch({ selection: { anchor: w.from, head: w.to } });
+  }
+  return selectSelectionMatches(view);
+};
+
+/** Where functions, methods and CSS rules start (⌃↑ / ⌃↓ go between them, as IntelliJ's previous / next method). */
+const DECLS = new Set(["FunctionDeclaration", "MethodDeclaration", "ClassDeclaration", "RuleSet", "KeyframesStatement", "MediaStatement"]);
+export function declarationStarts(state: EditorState): number[] {
+  const out: number[] = [];
+  syntaxTree(state).iterate({
+    enter: (n) => {
+      if (DECLS.has(n.name)) out.push(n.from);
+      // `const Card = () => …`, `const f = function …`: the declaration
+      else if (n.name === "VariableDeclaration") {
+        const value = n.node.getChild("ArrowFunction") ?? n.node.getChild("FunctionExpression");
+        if (value) out.push(n.from);
+      } else if (n.name === "Property" && (n.node.getChild("ArrowFunction") || n.node.getChild("FunctionExpression"))) out.push(n.from);
+    },
+  });
+  // (an `export` before one: the line's start)
+  return [...new Set(out.map((p) => {
+    const line = state.doc.lineAt(p);
+    return /^\s*export\b/.test(line.text) && p - line.from < 40 ? line.from + (/^\s*/.exec(line.text)?.[0].length ?? 0) : p;
+  }))].sort((a, b) => a - b);
+}
+const toDeclaration = (dir: -1 | 1, extend = false): Command => (view) => {
+  const head = view.state.selection.main.head;
+  const starts = declarationStarts(view.state);
+  const at = dir > 0 ? starts.find((p) => p > head) : [...starts].reverse().find((p) => p < head);
+  if (at === undefined) return true;
+  view.dispatch({ selection: extend ? { anchor: view.state.selection.main.anchor, head: at } : { anchor: at }, scrollIntoView: true, userEvent: "select" });
+  return true;
+};
+
+/** ⌥⌘[ / ⌥⌘]: the start / end of the block the caret is in (then of the one around it). */
+const toBlockEdge = (dir: -1 | 1, extend = false): Command => (view) => {
+  const head = view.state.selection.main.head;
+  for (let n = syntaxTree(view.state).resolveInner(head, dir) as unknown as Node | null; n; n = n.parent) {
+    const first = n.firstChild;
+    const last = n.lastChild;
+    if (!first || !last || first === last || !OPEN.has(view.state.sliceDoc(first.from, first.to)) || first.name === '"') continue;
+    const at = dir < 0 ? first.to : last.from;
+    if (at === head) continue;
+    view.dispatch({ selection: extend ? { anchor: view.state.selection.main.anchor, head: at } : { anchor: at }, scrollIntoView: true, userEvent: "select" });
+    return true;
+  }
   return true;
 };
 
@@ -231,9 +316,14 @@ export function intellijKeys(active: () => boolean, extra: { optimizeImports?: C
       { key: "Mod-Shift-ArrowUp", run: ed(moveStatement(-1)) },
       { key: "Mod-Shift-ArrowDown", run: ed(moveStatement(1)) },
       { key: "Mod-d", run: ed(duplicate) },
-      { key: "Alt-j", mac: "Ctrl-g", run: jb(selectNextOccurrence) },
-      { key: "Shift-Alt-j", mac: "Shift-Ctrl-g", run: jb(unselectOccurrence) },
-      { key: "Ctrl-Alt-Shift-j", mac: "Mod-Ctrl-g", run: jb(selectSelectionMatches) },
+      // (⇧ as the same key's shift: a letter's shifted name is its capital)
+      { key: "Alt-j", mac: "Ctrl-g", run: jb(addOccurrence), shift: jb(unselectOccurrence) },
+      { key: "Ctrl-Alt-Shift-j", mac: "Mod-Ctrl-g", run: jb(selectAllOccurrences) },
+      // previous / next method (⌃↑ / ⌃↓; Alt+↑ / ↓ elsewhere), ⇧ extends
+      { key: "Alt-ArrowUp", mac: "Ctrl-ArrowUp", run: jb(toDeclaration(-1)), shift: jb(toDeclaration(-1, true)) },
+      { key: "Alt-ArrowDown", mac: "Ctrl-ArrowDown", run: jb(toDeclaration(1)), shift: jb(toDeclaration(1, true)) },
+      // code block start / end (macOS: ⌥⌘[ ⌥⌘]; elsewhere Ctrl+[ ] is the app's Back / Forward)
+      ...(isMac ? [{ key: "Mod-Alt-[", run: jb(toBlockEdge(-1)), shift: jb(toBlockEdge(-1, true)) }, { key: "Mod-Alt-]", run: jb(toBlockEdge(1)), shift: jb(toBlockEdge(1, true)) }] : []),
       { key: "Ctrl-y", mac: "Mod-Backspace", run: ed(deleteLine) },
       { key: "Mod-Shift-/", mac: "Mod-Alt-/", run: ed(toggleBlockComment) },
       { key: "F2", run: jb(nextDiagnostic) },
