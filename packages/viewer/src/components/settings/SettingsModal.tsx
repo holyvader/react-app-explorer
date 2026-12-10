@@ -26,7 +26,7 @@ import {
 import { IconClear, IconImport, IconLibrary } from "@rae/design-system/icons";
 import { Fragment, type ReactNode, useRef, useState } from "react";
 import type { LayoutMode } from "../../graph/squareLayout.ts";
-import { FORMAT_ON_SAVE_KEY, forgetAllowedFormatters } from "../../lib/formatter.ts";
+import { FORMAT_ON_SAVE_KEY } from "../../lib/formatter.ts";
 import { usePersistentState } from "../../lib/settings.ts";
 import { type Keymap, KEYMAPS, useKeymap } from "../../lib/keymap.ts";
 import { useExplorer } from "../../store.ts";
@@ -297,21 +297,9 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       id: "format-on-save",
       section: "Editor",
       label: "Format on save",
-      hint: "With the project's formatter (oxfmt, Biome, Prettier or dprint), once you've allowed it for the project: ⌥⌘L asks",
-      keywords: "format formatter prettier biome oxfmt dprint save reformat indent",
+      hint: "As the project does it: its linter's safe fixes (Biome, ESLint), then its formatter (oxfmt, Biome, Prettier or dprint). ⌥⌘L any time",
+      keywords: "format formatter prettier biome oxfmt dprint eslint lint linter fix save reformat indent",
       switch: { checked: formatSaves, onChange: setFormatSaves },
-    },
-    {
-      id: "formatters-allowed",
-      section: "Editor",
-      label: "Formatters allowed",
-      hint: "A project's formatter is its own code: each runs only once allowed. Forget them all to be asked again",
-      keywords: "format formatter trust allow permission security prettier biome oxfmt dprint",
-      control: (
-        <Button size="xs" variant="outline" onClick={() => (forgetAllowedFormatters(), useExplorer.getState().notify("Formatters forgotten: each project's is asked about again"))}>
-          Forget all
-        </Button>
-      ),
     },
     {
       id: "editor-default",

@@ -64,21 +64,42 @@ describe("the project's formatter", () => {
     expect(formatterFor(dir, join(dir, "src/a.ts"))).toMatchObject({ name: "prettier", missing: true });
   });
 
-  test("formats with the launcher allowed (only), on stdin; says why when it can't", async () => {
+  test("formats with the project's launcher, on stdin, no question first; says why when it can't", async () => {
     const dir = project({ ".prettierrc": "{}", "node_modules/.bin/prettier": FAKE, "src/a.ts": "" });
     chmodSync(join(dir, "node_modules/.bin/prettier"), 0o755);
     const file = join(dir, "src/a.ts");
-    const bin = formatterFor(dir, file).bin;
-    expect(bin).toBe(join(dir, "node_modules/.bin/prettier"));
-    expect(await formatText(dir, file, "const a = 1;\n")).toMatchObject({ notAllowed: true });
-    expect(await formatText(dir, file, "x", "/somewhere/else")).toMatchObject({ notAllowed: true });
-    expect(await formatText(dir, file, "const a = 1;\n", bin)).toEqual({ text: "CONST A = 1;\n", formatter: "prettier" });
-    const bad = await formatText(dir, file, "bad", bin);
+    expect(formatterFor(dir, file).bin).toBe(join(dir, "node_modules/.bin/prettier"));
+    expect(await formatText(dir, file, "const a = 1;\n")).toEqual({ text: "CONST A = 1;\n", formatter: "prettier" });
+    const bad = await formatText(dir, file, "bad");
     expect(bad.text).toBeUndefined();
     expect(bad.error).toContain("SyntaxError");
     const none = project({ "src/a.ts": "" });
     expect((await formatText(none, join(none, "src/a.ts"), "x")).error).toContain("No formatter");
     const missing = project({ "biome.json": "{}", "a.ts": "" });
     expect((await formatText(missing, join(missing, "a.ts"), "x")).error).toContain("not installed");
+  });
+
+  test("Biome runs its check (lint fixes + imports), not only format", async () => {
+    // echoes its arguments, so what it was asked to do shows
+    const ARGS = `#!/usr/bin/env node\nprocess.stdin.resume(); process.stdin.on("end", () => process.stdout.write(process.argv.slice(2).join(" ")));`;
+    const dir = project({ "biome.json": "{}", "node_modules/.bin/biome": ARGS, "a.ts": "" });
+    expect((await formatText(dir, join(dir, "a.ts"), "x")).text).toBe(`check --write --stdin-file-path=${join(dir, "a.ts")}`);
+    expect(formatterFor(dir, join(dir, "a.ts")).eslint).toBeUndefined();
+  });
+
+  test("ESLint's fixes run before the formatter; failing, it doesn't stop formatting", async () => {
+    // a stand-in ESLint: --fix-dry-run's JSON, "var" fixed to "let"; "crash": exits 2
+    const ESLINT = `#!/usr/bin/env node
+let t = ""; process.stdin.on("data", (d) => (t += d)); process.stdin.on("end", () => { if (t.includes("crash")) { console.error("Oops! Something went wrong"); process.exit(2); } const out = t.replace(/\\bvar\\b/g, "let"); process.stdout.write(JSON.stringify([out === t ? { messages: [] } : { output: out, messages: [] }])); process.exit(1); });`;
+    const dir = project({ ".prettierrc": "{}", "eslint.config.js": "export default [];", "node_modules/.bin/prettier": FAKE, "node_modules/.bin/eslint": ESLINT, "src/a.ts": "" });
+    const file = join(dir, "src/a.ts");
+    expect(formatterFor(dir, file).eslint).toEqual({ config: join(dir, "eslint.config.js"), bin: join(dir, "node_modules/.bin/eslint") });
+    expect(await formatText(dir, file, "var a = 1;\n")).toEqual({ text: "LET A = 1;\n", formatter: "prettier" });
+    const crashed = await formatText(dir, file, "crash");
+    expect(crashed.text).toBe("CRASH");
+    expect(crashed.lintError).toContain("Something went wrong");
+    // ESLint alone (no formatter): its fixes are the result
+    const only = project({ "eslint.config.js": "", "node_modules/.bin/eslint": ESLINT, "a.ts": "" });
+    expect(await formatText(only, join(only, "a.ts"), "var b;")).toEqual({ text: "let b;" });
   });
 });

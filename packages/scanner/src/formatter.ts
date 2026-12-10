@@ -1,12 +1,14 @@
 /**
- * The project's code formatter, for the Code view's editor: which one a file falls under (the
- * nearest config: oxfmt, Biome, Prettier, dprint), the indentation it asks for (else .editorconfig's),
- * and formatting a text with it, through the project's own install (node_modules/.bin), as its CLI
- * does on stdin. Its launchers are JS (`#!/usr/bin/env node`): run with this process's runtime, so
+ * The project's code formatter and linter, for the Code view's editor: which formatter a file falls
+ * under (the nearest config: oxfmt, Biome, Prettier, dprint), the indentation it asks for (else
+ * .editorconfig's), and a text formatted with it — its linter's safe fixes first (Biome's `check
+ * --write`: lint fixes + import sorting; else ESLint's `--fix`, when configured) — through the
+ * project's own install (node_modules/.bin), as their CLIs do on stdin. As VS Code with the project's
+ * extensions, it always runs: the project's own code, like its scripts (the Scripts view). Its launchers are JS (`#!/usr/bin/env node`): run with this process's runtime, so
  * neither Node nor Bun has to be on PATH (the desktop app's sidecar runs as `bun`: BUN_BE_BUN).
  */
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 
 export type FormatterName = "oxfmt" | "biome" | "prettier" | "dprint";
@@ -18,8 +20,10 @@ export interface FormatterInfo {
   config?: string;
   /** Configured but not installed (no node_modules/.bin/<it>): formatting can't run. */
   missing?: boolean;
-  /** The launcher that would run (node_modules/.bin/<it>): the user allows this path, once. */
+  /** The launcher that runs (node_modules/.bin/<it>). */
   bin?: string;
+  /** ESLint's config, when the file falls under one and ESLint is installed: its fixes run before formatting (Biome lints itself). */
+  eslint?: { config: string; bin: string };
   /** Indentation: the formatter's, else .editorconfig's, else 2 spaces. */
   indent: { tabs: boolean; width: number };
 }
@@ -90,8 +94,20 @@ function findConfig(file: string, stop: string): { name: FormatterName; config: 
   return undefined;
 }
 
-/** The formatter's launcher in the nearest node_modules/.bin above the file; one leading out of the repo (a link elsewhere) doesn't count. */
-function findBin(file: string, name: FormatterName, stop: string): string | undefined {
+const ESLINT_CONFIGS = ["eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts", "eslint.config.cts", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yaml", ".eslintrc.yml", ".eslintrc"];
+
+/** The nearest ESLint config above a file (a package.json's "eslintConfig" key counts). */
+function findEslintConfig(file: string, stop: string): string | undefined {
+  for (const d of upFrom(dirname(file), stop)) {
+    for (const f of ESLINT_CONFIGS) if (existsSync(join(d, f))) return join(d, f);
+    const pkg = join(d, "package.json");
+    if (existsSync(pkg) && readJsonc(pkg)?.eslintConfig !== undefined) return pkg;
+  }
+  return undefined;
+}
+
+/** A launcher in the nearest node_modules/.bin above the file; one leading out of the repo (a link elsewhere) doesn't count. */
+function findBin(file: string, name: string, stop: string): string | undefined {
   const top = real(stop) ?? stop;
   for (const d of upFrom(dirname(file), stop)) {
     const bin = join(d, "node_modules", ".bin", name);
@@ -154,8 +170,11 @@ export function formatterFor(root: string, file: string): FormatterInfo {
   const fmt = found ? indentOf(found.name, found.config) : {};
   const ec = editorconfigIndent(file, stop);
   const bin = found && findBin(file, found.name, stop);
+  const eslintConfig = found?.name === "biome" ? undefined : findEslintConfig(file, stop);
+  const eslintBin = eslintConfig && findBin(file, "eslint", stop);
   const info: FormatterInfo = {
     ...(found ? { name: found.name, config: found.config, ...(bin ? { bin } : { missing: true }) } : {}),
+    ...(eslintConfig && eslintBin ? { eslint: { config: eslintConfig, bin: eslintBin } } : {}),
     indent: { tabs: fmt.tabs ?? ec.tabs ?? false, width: fmt.width ?? ec.width ?? 2 },
   };
   infos.set(key, info);
@@ -165,33 +184,29 @@ export function formatterFor(root: string, file: string): FormatterInfo {
 /** Forgets what's known (a config written, a formatter installed). */
 export const forgetFormatters = () => infos.clear();
 
-/** How each formatter reads a file from stdin and writes it formatted. */
+/** How each formatter reads a file from stdin and writes it formatted (Biome: with its linter's safe fixes and import sorting, as its editor extension does on save). */
 function argsFor(name: FormatterName, file: string): string[] {
   if (name === "oxfmt") return [`--stdin-filepath=${file}`];
-  if (name === "biome") return ["format", `--stdin-file-path=${file}`];
+  if (name === "biome") return ["check", "--write", `--stdin-file-path=${file}`];
   if (name === "prettier") return ["--stdin-filepath", file];
   return ["fmt", "--stdin", file];
 }
 
 const FORMAT_TIMEOUT_MS = 15_000;
 
-/**
- * A text formatted as the project's formatter writes it; `text` undefined when it couldn't. It runs
- * the project's own code, so only the launcher the user allowed: `allow` must be its path (another
- * one there since, e.g. a pull, is asked about again).
- */
-export function formatText(root: string, file: string, text: string, allow?: string): Promise<{ text?: string; formatter?: FormatterName; error?: string; notAllowed?: boolean }> {
-  const info = formatterFor(root, file);
-  if (!info.name) return Promise.resolve({ error: "No formatter is configured for this file (oxfmt, Biome, Prettier or dprint)." });
-  const bin = info.bin;
-  if (!bin) return Promise.resolve({ formatter: info.name, error: `${info.name} is configured (${info.config}) but not installed in this repository: node_modules/.bin/${info.name} is missing.` });
-  if (allow !== bin) return Promise.resolve({ formatter: info.name, notAllowed: true, error: `Running ${bin} wasn't allowed.` });
-  const name = info.name;
-  // dprint is a native binary; the others' launchers are JS, run with this runtime
-  const native = name === "dprint" && !readFileSync(bin, "utf8").startsWith("#!");
-  const [cmd, args] = native ? [bin, argsFor(name, file)] : [process.execPath, [bin, ...argsFor(name, file)]];
+/** A launcher run on stdin: JS ones (`#!`… node) with this runtime, a native one (dprint) as it is. */
+function runOnStdin(bin: string, args: string[], cwd: string, text: string): Promise<{ code: number | null; out: string; err: string }> {
+  const head = Buffer.alloc(2);
+  const fd = openSync(bin, "r");
+  try {
+    readSync(fd, head, 0, 2, 0);
+  } finally {
+    closeSync(fd);
+  }
+  const native = head.toString("latin1") !== "#!";
+  const [cmd, argv] = native ? [bin, args] : [process.execPath, [bin, ...args]];
   return new Promise((done) => {
-    const child = spawn(cmd, args, { cwd: dirname(info.config!), env: { ...process.env, BUN_BE_BUN: "1" }, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(cmd, argv, { cwd, env: { ...process.env, BUN_BE_BUN: "1" }, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
     let err = "";
     const timer = setTimeout(() => child.kill("SIGKILL"), FORMAT_TIMEOUT_MS);
@@ -199,14 +214,51 @@ export function formatText(root: string, file: string, text: string, allow?: str
     child.stderr.on("data", (d: Buffer) => (err += d.toString("utf8")));
     child.on("error", (e) => {
       clearTimeout(timer);
-      done({ formatter: name, error: e.message });
+      done({ code: -1, out: "", err: e.message });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      // nothing written for a text that isn't empty: an ignored file (left as it is) or a failure
-      if (code === 0 && (out || !text)) done({ text: out, formatter: name });
-      else done({ formatter: name, error: (err.trim() || `${name} exited with ${code}`).split("\n").slice(0, 6).join("\n") });
+      done({ code, out, err });
     });
     child.stdin.end(text);
   });
+}
+
+const firstLines = (s: string) => s.trim().split("\n").slice(0, 6).join("\n");
+
+/** ESLint's fixes for a text (`--fix-dry-run` on stdin: nothing written); what's left unfixed is only reported by it. */
+async function eslintFix(eslint: { config: string; bin: string }, file: string, text: string): Promise<{ text?: string; error?: string }> {
+  const r = await runOnStdin(eslint.bin, ["--stdin", "--stdin-filename", file, "--fix-dry-run", "--format", "json"], dirname(eslint.config), text);
+  // 1: problems left (still fixed what it could); 2: a crash or a bad config
+  if (r.code !== 0 && r.code !== 1) return { error: firstLines(r.err || r.out) || `eslint exited with ${r.code}` };
+  try {
+    const [res] = JSON.parse(r.out) as { output?: string }[];
+    return { text: res?.output ?? text };
+  } catch {
+    return { error: firstLines(r.err || r.out) || "eslint said nothing readable" };
+  }
+}
+
+/**
+ * A text as the project's linter fixes it and its formatter writes it; `text` undefined when it
+ * couldn't (no formatter or linter, not installed, a syntax error…). ESLint failing doesn't stop
+ * formatting: said in `lintError`.
+ */
+export async function formatText(root: string, file: string, text: string): Promise<{ text?: string; formatter?: FormatterName; error?: string; lintError?: string }> {
+  const info = formatterFor(root, file);
+  let lintError: string | undefined;
+  if (info.eslint) {
+    const fixed = await eslintFix(info.eslint, file, text);
+    if (fixed.text !== undefined) text = fixed.text;
+    else lintError = `ESLint: ${fixed.error}`;
+  }
+  const extra = lintError ? { lintError } : {};
+  if (!info.name) return info.eslint && !lintError ? { text } : { error: "No formatter is configured for this file (oxfmt, Biome, Prettier or dprint).", ...extra };
+  const bin = info.bin;
+  if (!bin) return { formatter: info.name, error: `${info.name} is configured (${info.config}) but not installed in this repository: node_modules/.bin/${info.name} is missing.`, ...extra };
+  const name = info.name;
+  const r = await runOnStdin(bin, argsFor(name, file), dirname(info.config!), text);
+  // nothing written for a text that isn't empty: an ignored file (left as it is) or a failure
+  if (r.code === 0 && (r.out || !text)) return { text: r.out, formatter: name, ...extra };
+  return { formatter: name, error: firstLines(r.err) || `${name} exited with ${r.code}`, ...extra };
 }

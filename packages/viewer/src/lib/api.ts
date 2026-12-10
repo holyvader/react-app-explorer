@@ -379,8 +379,10 @@ export interface FormatterInfo {
   config?: string;
   /** Configured but not installed. */
   missing?: boolean;
-  /** The launcher that would run: allowed by the user once per project (it's the project's code). */
+  /** The launcher that runs (the project's own install). */
   bin?: string;
+  /** ESLint's config and launcher: its fixes run before formatting (Biome lints in its own `check`). */
+  eslint?: { config: string; bin: string };
   indent: { tabs: boolean; width: number };
 }
 
@@ -392,10 +394,10 @@ export async function fetchFormatter(dir: string, file: string): Promise<Formatt
   return body as FormatterInfo;
 }
 
-/** A text formatted with the project's formatter (the file's path picks its config and parser). */
-export async function formatCode(dir: string, file: string, text: string, allow: string): Promise<{ text?: string; formatter?: string; error?: string; notAllowed?: boolean }> {
-  const res = await fetch("/api/code/format", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text, allow }) });
-  return (await res.json()) as { text?: string; formatter?: string; error?: string; notAllowed?: boolean };
+/** A text with the project's linter's safe fixes, formatted with its formatter (the file's path picks its configs and parser). */
+export async function formatCode(dir: string, file: string, text: string): Promise<{ text?: string; formatter?: string; error?: string; lintError?: string }> {
+  const res = await fetch("/api/code/format", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: dir, file, text }) });
+  return (await res.json()) as { text?: string; formatter?: string; error?: string; lintError?: string };
 }
 
 /** Deletes a project file (moved to the Trash on macOS). */
