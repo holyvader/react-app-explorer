@@ -263,7 +263,7 @@ export function toAppTheme(v: unknown, id?: string): AppTheme | undefined {
   }
   const label = isString(o.label) && o.label.trim() ? o.label.trim().slice(0, 40) : "Custom theme";
   const mode: ThemeMode = o.mode === "light" || o.mode === "dark" ? o.mode : isDark(out.background) ? "dark" : "light";
-  return { id: id ?? (isString(o.id) && o.id.startsWith("custom-") ? o.id : newThemeId()), label, mode, colors: out };
+  return { id: id ?? (isString(o.id) && /^custom-[a-z0-9]+$/.test(o.id) ? o.id : newThemeId()), label, mode, colors: out };
 }
 
 export const newThemeId = () => `custom-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;

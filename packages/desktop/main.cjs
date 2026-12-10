@@ -26,16 +26,32 @@ const isWebLink = (url) => {
     return false;
   }
 };
-/** The sidecar's pages (on the loopback address) or the bundled loading page. */
+/** The sidecar's origin (http://127.0.0.1:<port>), once it has printed it. */
+let sidecarOrigin = null;
+/** The sidecar's pages or the bundled loading page: not another server on the loopback address (a previewed app's proxy, a dev server). */
 const isOwnPage = (url) => {
   try {
     const u = new URL(url);
     if (u.protocol === "file:") return path.resolve(decodeURIComponent(u.pathname)) === path.resolve(loadingPage);
-    return u.protocol === "http:" && u.hostname === "127.0.0.1";
+    return u.protocol === "http:" && u.origin === sidecarOrigin;
   } catch {
     return false;
   }
 };
+/** On this machine (the sidecar, a live preview's proxy): the only pages asked anything is granted to. */
+const isLoopback = (url) => {
+  try {
+    const u = new URL(url);
+    return (u.protocol === "http:" || u.protocol === "https:") && ["127.0.0.1", "localhost", "[::1]"].includes(u.hostname);
+  } catch {
+    return false;
+  }
+};
+/**
+ * What a page may be granted (Electron grants every permission asked otherwise: camera, microphone,
+ * location, notifications, USB…). The viewer copies text and may go full screen; nothing else is used.
+ */
+const ALLOWED_PERMISSIONS = new Set(["clipboard-sanitized-write", "fullscreen"]);
 
 /** @type {import("node:child_process").ChildProcess | null} */
 let sidecar = null;
@@ -65,6 +81,11 @@ function start(win) {
       const url = line.trim().startsWith(URL_PREFIX) ? line.trim().slice(URL_PREFIX.length) : null;
       if (url && !navigated) {
         navigated = true;
+        try {
+          sidecarOrigin = new URL(url).origin;
+        } catch {
+          /* isOwnPage refuses everything on http then */
+        }
         console.log(`[rae] opening ${url}`);
         void win.loadURL(url);
       }
@@ -111,6 +132,9 @@ function createWindow() {
   win.webContents.on("will-navigate", (e, url) => {
     if (!isOwnPage(url)) e.preventDefault();
   });
+  win.webContents.on("will-redirect", (e, url) => {
+    if (!isOwnPage(url)) e.preventDefault();
+  });
   void win.loadFile(loadingPage);
   start(win);
 }
@@ -141,7 +165,16 @@ function buildMenu() {
 }
 
 app.setName("React App Explorer");
+// no <webview> tags (they could turn Node back on) and no other windows, whichever page asks
+app.on("web-contents-created", (_e, contents) => {
+  contents.on("will-attach-webview", (e) => e.preventDefault());
+});
 app.whenReady().then(() => {
+  const { session } = require("electron");
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    callback(ALLOWED_PERMISSIONS.has(permission) && isLoopback(details.requestingUrl ?? ""));
+  });
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => ALLOWED_PERMISSIONS.has(permission) && isLoopback(requestingOrigin));
   buildMenu();
   createWindow();
 });

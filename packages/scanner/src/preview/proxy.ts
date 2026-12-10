@@ -188,6 +188,13 @@ function listen(upstream: string, root: string, viewers: Set<string>, pinned: { 
       return;
     }
     if (path === RESOLVE_PATH && req.method === "POST") {
+      // the preview script on the proxy's own pages only: another site's page can't make it read files
+      const site = req.headers["sec-fetch-site"];
+      if (site && site !== "same-origin") {
+        res.writeHead(403, { "content-type": "text/plain" });
+        res.end("Only the preview's own pages");
+        return;
+      }
       void readBody(req).then(async (body) => {
         let frames: string[] = [];
         try {
