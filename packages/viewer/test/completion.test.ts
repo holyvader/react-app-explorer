@@ -4,7 +4,7 @@ import { javascript } from "@codemirror/lang-javascript";
 import { syntaxTree } from "@codemirror/language";
 import { matchName, rankCompletions } from "@rae/schema/match";
 import { attributeValue, importChange, shortSource, toOptions } from "../src/lib/completion.ts";
-import { stringAt } from "../src/lib/codeMirror.ts";
+import { stringAt, toDiagnostics } from "../src/lib/codeMirror.ts";
 
 const apply = (src: string, name: string, mod: string, typeOnly = false, asDefault = false) => {
   const doc = Text.of(src.split("\n"));
@@ -181,4 +181,20 @@ describe("round 2: JSX tags, repeated sources", () => {
     );
     expect(rows.map((r) => !!r.sameSource)).toEqual([false, true, false]);
   });
+});
+
+test("hints draw as faded / struck through; a missing name's problem offers the import", () => {
+  const doc = Text.of(["import { a } from 'x';", "b;"]);
+  const ds = toDiagnostics(
+    doc,
+    [
+      { line: 1, col: 9, endLine: 1, endCol: 10, message: "'a' is declared but its value is never read.", code: 6133, tag: "unused" },
+      { line: 2, col: 0, endLine: 2, endCol: 1, message: "Cannot find name 'b'.", code: 2304, severity: "error" },
+    ],
+    () => {},
+  );
+  expect(ds[0]).toMatchObject({ severity: "hint", markClass: "cm-raeUnused" });
+  expect(ds[0]!.actions).toBeUndefined();
+  expect(ds[1]).toMatchObject({ severity: "error" });
+  expect(ds[1]!.actions?.[0]?.name).toContain("Import");
 });

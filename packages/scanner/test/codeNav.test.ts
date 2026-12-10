@@ -293,6 +293,15 @@ describe("code navigation (tsgo)", () => {
       expect(labels).not.toContain("arguments");
       expect(labels).not.toContain("const");
       expect(r.items.find((i) => i.label === "div")?.kind).toBe("tag");
+      // no types (React's `ComponentProps`…), and the closing tag's name at `</`
+      const co = await completionsAt(root, "components/ZzTag.tsx", 4, 5, "t1", "", true);
+      expect(co.items.every((i) => i.kind !== "interface" && i.kind !== "type" && i.kind !== "enum")).toBe(true);
+      setBuffer(root, "components/ZzTag.tsx", ['import { TodoList } from "@/components/TodoList";', "export function Z() {", "  return (<section>", "  </", "  );", "}", ""].join("\n"));
+      const close = await completionsAt(root, "components/ZzTag.tsx", 4, 4, "t1", "");
+      expect(close.items.map((i) => [i.label, i.kind])).toEqual([["section>", "tag"]]);
+      // the unused import: a hint, not a problem
+      const pr = await fileProblems(root, "components/ZzTag.tsx", "t1");
+      expect(pr.hints?.some((h) => h.tag === "unused" && h.line === 1)).toBe(true);
       // typing on asks again: names to import come once something is typed
       expect(r.incomplete).toBe(true);
     } finally {

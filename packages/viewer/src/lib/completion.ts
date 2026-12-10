@@ -12,7 +12,7 @@ import type { EditorView } from "@codemirror/view";
 import { rankCompletions, SECTIONS, sectionOf } from "@rae/schema/match";
 import type { CodeCompletion } from "./api.ts";
 
-export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string; /** A string value (inside quotes). */ value?: boolean; /** Its string's quote. */ quote?: string; /** A module path's part. */ path?: boolean; /** A JSX attribute's name. */ attr?: boolean; /** Its source is the row above's. */ sameSource?: boolean };
+export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string; /** A string value (inside quotes). */ value?: boolean; /** Its string's quote. */ quote?: string; /** A module path's part. */ path?: boolean; /** A JSX attribute's name. */ attr?: boolean; /** Its source is the row above's. */ sameSource?: boolean; /** A JSX tag's name. */ tagRow?: boolean; /** Run after it's inserted (at the end of what was inserted). */ afterPick?: (view: EditorView, end: number) => void };
 
 /**
  * How much a name is used, for the list's order: each pick counts (kept, per the object's type
@@ -83,6 +83,7 @@ export function toOptions(items: readonly CodeCompletion[], word: string, more: 
   return ranked.map(({ item, match }, n) => ({
     label: item.label,
     type: item.kind,
+    ...(tags ? { tagRow: true } : {}),
     section: members ? MEMBERS : values ? VALUES : tags ? TAG_SECTIONS[item.kind === "tag" ? 2 : item.import ? 1 : 0] : SECTION_OBJECTS[sectionOf(item)],
     // the same source as the row above (a member list): shown on the selected row only
     ...(n && item.source && ranked[n - 1]!.item.source === item.source ? { sameSource: true } : {}),
@@ -95,7 +96,7 @@ export function toOptions(items: readonly CodeCompletion[], word: string, more: 
 }
 
 function applyCompletion(view: EditorView, completion: Completion, from: number, to: number) {
-  const { item, owner, value, path, attr } = completion as RaeCompletion;
+  const { item, owner, value, path, attr, afterPick } = completion as RaeCompletion;
   if (!value) notePick(owner, item.label);
   let end = to;
   if (picking.replaceWord) {
@@ -120,6 +121,8 @@ function applyCompletion(view: EditorView, completion: Completion, from: number,
     const change = importChange(view.state.doc, item.label, item.import, item.kind === "interface" || item.kind === "type", item.importDefault);
     if (change) view.dispatch({ changes: change, userEvent: "input.complete" });
   }
+  // (the caret: after what was inserted, moved by an import above it)
+  if (afterPick) void afterPick(view, view.state.selection.main.head);
 }
 
 const ATTR_TAIL = { string: '=""', expr: "={}", bare: "" } as const;
@@ -224,5 +227,6 @@ export const completionParts = [
 /** A row's extra class: struck through when @deprecated, dimmed when it needs an import. */
 export function completionClass(c: Completion): string {
   const item = (c as Partial<RaeCompletion>).item;
-  return [item?.deprecated && "cm-raeDeprecated", item?.import && "cm-raeToImport", item?.own && "cm-raeOwn"].filter(Boolean).join(" ");
+  if (c.type === "empty") return "cm-raeEmpty";
+  return [item?.kind === "tag" && "cm-raeTagRow", (c as Partial<RaeCompletion>).tagRow && "cm-raeTagRow",item?.deprecated && "cm-raeDeprecated", item?.import && "cm-raeToImport", item?.own && "cm-raeOwn"].filter(Boolean).join(" ");
 }

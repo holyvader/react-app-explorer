@@ -606,7 +606,7 @@ export function completionsAt(root: string, file: string, line: number, col: num
       let tagAt: TsNode | undefined = !inString && /\.[jt]sx$/i.test(path) && fileText(path).text[lt] === "<" ? nodeAt(sf, lt) : undefined;
       for (let up = 0; tagAt && up < 3 && !JSX_TAGS.has(tagAt.kind); up++) tagAt = tagAt.parent;
       const tag = !!tagAt && JSX_TAGS.has(tagAt.kind);
-      const entries = (info?.entries ?? []).filter((e) => !tag || (e.kind !== 14 && (/^[A-Z_$]/.test(e.name) || COMPLETION_KINDS[e.kind as number] === "property")));
+      const entries = (info?.entries ?? []).filter((e) => !tag || (e.kind !== 14 && (/^[A-Z_$]/.test(e.name) || COMPLETION_KINDS[e.kind as number] === "property" || !!(e.symbol && e.symbol.flags & SymbolFlags.Alias))));
       const receiver = member ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
       // a member list (after `.`) or nothing typed yet with no names to import: everything; else
       // names to import only once something is typed (thousands of them)
@@ -623,7 +623,8 @@ export function completionsAt(root: string, file: string, line: number, col: num
         let symbol = e.symbol;
         if (symbol && symbol.flags & SymbolFlags.Alias) symbol = (await project.checker.getAliasedSymbol(symbol).catch(() => undefined)) ?? symbol;
         // (a module path's folders and files keep their kind)
-        const kind = tag && !/^[A-Z_$]/.test(e.name) ? "tag" : inString && e.kind !== 17 && e.kind !== 19 ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
+        // (`</` + `section>`: the closing tag's name)
+        const kind = (tag && !/^[A-Z_$]/.test(e.name)) || e.name.endsWith(">") ? "tag" : inString && e.kind !== 17 && e.kind !== 19 ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
         const decl = symbol?.declarations?.[0];
         let where: { source?: string; group: CompletionGroup };
         if (toImport) {
@@ -634,8 +635,12 @@ export function completionsAt(root: string, file: string, line: number, col: num
         else where = { group: e.sortText && e.sortText < "15" ? "project" : "global" };
         // a global is a global wherever it's declared (`process` in @types/node)
         if (!toImport && e.sortText && e.sortText.replace(/^z/, "") >= "15") where.group = "global";
-        // a tag's name: a global (`Map`, `URL`, lib.dom's `Attr`) is no component
+        // a tag's name: a global (`Map`, `URL`, lib.dom's `Attr`) is no component, nor a type (`ButtonProps`,
+        // an enum); an imported object is (`motion` for `<motion.div>`), a plain imported function isn't
         if (tag && where.group === "global" && kind !== "tag") continue;
+        if (tag && symbol && !(symbol.flags & SymbolFlags.Value)) continue;
+        if (tag && (kind === "interface" || kind === "type" || kind === "enum")) continue;
+        if (tag && !/^[A-Z_$]/.test(e.name) && kind !== "tag" && symbol && symbol.flags & (SymbolFlags.Function | SymbolFlags.Class)) continue;
         candidates.push({
           label: e.name,
           ...(kind ? { kind } : {}),
@@ -1116,12 +1121,23 @@ export interface CodeProblem {
   severity: "error" | "warning";
 }
 
-type TsDiagnostic = { startPosition?: { line: number; character: number }; endPosition?: { line: number; character: number }; code: number; category: number; text: string; messageChain?: TsDiagnostic[] };
+type TsDiagnostic = { startPosition?: { line: number; character: number }; endPosition?: { line: number; character: number }; code: number; category: number; text: string; messageChain?: TsDiagnostic[]; reportsUnnecessary?: boolean; reportsDeprecated?: boolean };
+
+/** Code TypeScript only hints at: unused (faded), deprecated (struck through). Not a problem. */
+export interface CodeHint {
+  line: number;
+  col: number;
+  endLine: number;
+  endCol: number;
+  message: string;
+  code: number;
+  tag: "unused" | "deprecated";
+}
 
 const chainText = (d: TsDiagnostic, depth = 0): string => [`${"  ".repeat(depth)}${d.text}`, ...(d.messageChain ?? []).map((c) => chainText(c, depth + 1))].join("\n");
 
 /** The file's errors and warnings (syntax and types), as the editor's squiggles. */
-export function fileProblems(root: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; error?: string }> {
+export function fileProblems(root: string, file: string, rev?: string): Promise<{ problems: CodeProblem[]; hints?: CodeHint[]; error?: string }> {
   return serial(root, async () => {
     try {
       const { project, path } = await prepare(root, file, 1, 0, rev);
@@ -1141,7 +1157,14 @@ export function fileProblems(root: string, file: string, rev?: string): Promise<
         });
       }
       problems.sort((a, b) => a.line - b.line || a.col - b.col);
-      return { problems };
+      // unused names and imports, deprecated APIs: drawn faded / struck through
+      const hints: CodeHint[] = [];
+      for (const d of ((await project.program.getSuggestionDiagnostics(path).catch(() => [])) as unknown as TsDiagnostic[])) {
+        if (!d.startPosition || (!d.reportsUnnecessary && !d.reportsDeprecated)) continue;
+        const end = d.endPosition ?? d.startPosition;
+        hints.push({ line: d.startPosition.line + 1, col: d.startPosition.character, endLine: end.line + 1, endCol: end.character, message: chainText(d), code: d.code, tag: d.reportsDeprecated ? "deprecated" : "unused" });
+      }
+      return { problems, ...(hints.length ? { hints } : {}) };
     } catch (e) {
       return { problems: [], error: (e as Error).message };
     }
