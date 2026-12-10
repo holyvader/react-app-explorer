@@ -3,13 +3,11 @@
  * config, else .editorconfig's), ⌥⌘L / ⇧⌥F to reformat the file, and formatting on save
  * (Settings → Editor). Known per folder (a monorepo's packages may differ), asked once.
  *
- * Formatting runs the project's own code (its node_modules/.bin/<formatter>), so it runs only once
- * the user has allowed that launcher for the project (`rae.formatterAllowed`: project → its path;
- * another path there since is asked about again). Until then saving doesn't format, and ⌥⌘L asks.
+ * It always follows the project: its own formatter and its linter's safe fixes (Biome's `check`, else
+ * ESLint), as its CLIs would, with no question first (as the Scripts view runs its scripts).
  */
-import { create } from "zustand";
 import { type FormatterInfo, fetchFormatter, formatCode } from "./api.ts";
-import { readSetting, writeSetting } from "./settings.ts";
+import { readSetting } from "./settings.ts";
 
 export const FORMAT_ON_SAVE_KEY = "rae.formatOnSave";
 export const formatOnSave = () => readSetting(FORMAT_ON_SAVE_KEY, true);
@@ -38,52 +36,13 @@ export function loadFormatter(root: string, file: string): Promise<FormatterInfo
   return p;
 }
 
-const ALLOWED_KEY = "rae.formatterAllowed";
-const allowedFor = (root: string) => readSetting<Record<string, string[]>>(ALLOWED_KEY, {})[root] ?? [];
-export const isAllowed = (root: string, info: FormatterInfo | undefined) => !!info?.bin && allowedFor(root).includes(info.bin);
-function allow(root: string, bin: string) {
-  const all = readSetting<Record<string, string[]>>(ALLOWED_KEY, {});
-  all[root] = [...new Set([...(all[root] ?? []), bin])];
-  writeSetting(ALLOWED_KEY, all);
-  useFormatterAsk.setState((s) => ({ allowed: s.allowed + 1 }));
-}
-/** Forgets every formatter allowed (Settings → Editor). */
-export function forgetAllowedFormatters() {
-  writeSetting(ALLOWED_KEY, {});
-  useFormatterAsk.setState((s) => ({ allowed: s.allowed + 1 }));
-}
-
-/** The question on screen (FormatterTrust.tsx answers it); `allowed` bumps when an answer is kept. */
-export const useFormatterAsk = create<{ ask?: { root: string; info: FormatterInfo; answer: (yes: boolean) => void }; allowed: number }>(() => ({ allowed: 0 }));
-
-function askToRun(root: string, info: FormatterInfo): Promise<boolean> {
-  useFormatterAsk.getState().ask?.answer(false);
-  return new Promise((resolve) => {
-    useFormatterAsk.setState({
-      ask: {
-        root,
-        info,
-        answer: (yes) => {
-          useFormatterAsk.setState({ ask: undefined });
-          if (yes && info.bin) allow(root, info.bin);
-          resolve(yes);
-        },
-      },
-    });
-  });
-}
-
-/**
- * The text formatted, or why not (no formatter, not installed, a syntax error…). Not allowed yet:
- * asked (`ask`, ⌥⌘L), else skipped (`skipped`: on save).
- */
-export async function formatWithProject(root: string, file: string, text: string, ask: boolean): Promise<{ text?: string; error?: string; name?: string; skipped?: boolean }> {
+/** The text with the project's linter's fixes, formatted, or why not (no formatter, not installed, a syntax error…). */
+export async function formatWithProject(root: string, file: string, text: string): Promise<{ text?: string; error?: string; lintError?: string; name?: string }> {
   const info = await loadFormatter(root, file);
-  if (!info.name) return { error: "No formatter is configured for this file (oxfmt, Biome, Prettier or dprint)" };
-  if (!info.bin) return { error: `${formatterLabel(info)} is configured (${info.config}) but not installed in this repository`, name: formatterLabel(info) };
-  if (!isAllowed(root, info) && !(ask && (await askToRun(root, info)))) return { skipped: true, name: formatterLabel(info) };
-  const r = await formatCode(root, file, text, info.bin).catch((e: Error) => ({ error: e.message, text: undefined, notAllowed: false }));
-  return { text: r.text, error: r.error, name: formatterLabel(info) };
+  if (!info.name && !info.eslint) return { error: "No formatter is configured for this file (oxfmt, Biome, Prettier or dprint)" };
+  if (info.name && !info.bin) return { error: `${formatterLabel(info)} is configured (${info.config}) but not installed in this repository`, name: formatterLabel(info) };
+  const r = await formatCode(root, file, text).catch((e: Error) => ({ error: e.message, text: undefined, lintError: undefined }));
+  return { text: r.text, error: r.error, lintError: r.lintError, name: formatterLabel(info) ?? "ESLint" };
 }
 
 const NAMES: Record<string, string> = { oxfmt: "oxfmt", biome: "Biome", prettier: "Prettier", dprint: "dprint" };

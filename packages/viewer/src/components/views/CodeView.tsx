@@ -49,7 +49,7 @@ import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
 import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
 
 import type { FormatterInfo } from "../../lib/api.ts";
-import { formatterLabel, isAllowed, loadFormatter, useFormatterAsk } from "../../lib/formatter.ts";
+import { formatterLabel, loadFormatter } from "../../lib/formatter.ts";
 import { Editor } from "./CodeEditor.tsx";
 import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 import "../syntax.css";
@@ -395,8 +395,6 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
   }, [snapshot.rootDir, active]);
   const info = fmt?.key === fmtKey ? fmt.info : undefined;
   const fmtName = formatterLabel(info);
-  useFormatterAsk((s) => s.allowed);
-  const allowed = isAllowed(snapshot.rootDir, info);
   return (
     <>
       <StatusSlot side="left">
@@ -427,13 +425,11 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
                   ? "No formatter configured: the editor's indentation"
                   : info.missing
                     ? `${fmtName} is configured (${info.config}) but not installed in this repository`
-                    : allowed
-                      ? `Formatted with ${fmtName} (${info.config}): ⌥${MOD}L reformats, and saving does (Settings → Editor)`
-                      : `${fmtName} (${info.config}) runs the project's own code: ⌥${MOD}L asks to allow it; until then saving doesn't format`
+                    : `Formatted with ${fmtName} (${info.config})${info.eslint || info.name === "biome" ? `, its linter's safe fixes first${info.eslint ? ` (ESLint, ${info.eslint.config})` : ""}` : ""}: ⌥${MOD}L reformats, and saving does (Settings → Editor)`
               }
             >
               {info.indent.tabs ? "Tab" : `${info.indent.width} spaces`}
-              {fmtName ? ` · ${fmtName}${info.missing ? " (not installed)" : allowed ? "" : " (not allowed)"}` : ""}
+              {fmtName ? ` · ${fmtName}${info.missing ? " (not installed)" : ""}` : ""}
             </span>
           )}
           <span className="rae-status__text">{LANGUAGES[ext] ?? (ext.toUpperCase() || "Text")}</span>

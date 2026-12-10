@@ -145,6 +145,10 @@ export function CallTreeView() {
   // selection outside the tab (and its call tree) goes back to All.
   const [seen, setSeen] = useState<{ sel?: string | null; tab?: string; n: number }>({ n: 0 });
   const [leave, setLeave] = useState(0);
+  const [open, setOpen] = useState<{ of?: unknown; keys: ReadonlySet<string> }>({ keys: new Set() });
+  // (a file: its declarations' groups start closed — open the ones you want)
+  const openKeys = useMemo(() => (open.of === tree ? open.keys : new Set(tree?.decls !== undefined ? [] : all.filter((f) => f.branch && f.depth < OPEN_DEPTH).map((f) => f.key))), [open, tree, all]);
+  const setKeys = (keys: ReadonlySet<string>) => setOpen({ of: tree, keys });
   if (selectedId !== seen.sel || activeTab !== seen.tab) {
     const tabChanged = activeTab !== seen.tab;
     setSeen({ sel: selectedId, tab: activeTab, n: seen.n + 1 });
@@ -159,15 +163,23 @@ export function CallTreeView() {
       setRoot(selectedId!);
       if (activeTab && !inScope) setLeave(seen.n + 1);
     }
+    // already in it: its row shown (the folds above it opened), and a file's declaration (IconButton
+    // picked in the project tree while its file is shown) opened too: what it calls, not a folded row
+    else if (n && inTree.has(n.id)) {
+      const at = all.findIndex((f) => (f.row.kind === "el" || f.row.kind === "query") && f.row.id === n.id);
+      const hit = all[at];
+      if (hit) {
+        const next = new Set(openKeys);
+        for (let k = hit.key.lastIndexOf("."); k > 0; k = hit.key.lastIndexOf(".", k - 1)) next.add(hit.key.slice(0, k));
+        if (hit.branch && hit.depth === 0 && tree?.decls !== undefined) next.add(hit.key);
+        if (next.size !== openKeys.size) setKeys(next);
+      }
+    }
   }
   useEffect(() => {
     if (leave) useExplorer.getState().setTreeTab(undefined);
   }, [leave]);
 
-  const [open, setOpen] = useState<{ of?: unknown; keys: ReadonlySet<string> }>({ keys: new Set() });
-  // (a file: its declarations' groups start closed — open the ones you want)
-  const openKeys = useMemo(() => (open.of === tree ? open.keys : new Set(tree?.decls !== undefined ? [] : all.filter((f) => f.branch && f.depth < OPEN_DEPTH).map((f) => f.key))), [open, tree, all]);
-  const setKeys = (keys: ReadonlySet<string>) => setOpen({ of: tree, keys });
   const toggle = (key: string) => {
     const next = new Set(openKeys);
     if (next.has(key)) next.delete(key);

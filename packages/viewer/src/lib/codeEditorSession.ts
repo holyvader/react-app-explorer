@@ -103,13 +103,10 @@ const onName =
     return true;
   };
 
-/** Projects told this session that saving doesn't format until their formatter is allowed. */
-const toldNotAllowed = new Set<string>();
-
 /**
- * ⌥⌘L / ⇧⌥F: the file reformatted with the project's formatter (one undo step); its formatter not
- * allowed yet: asked first. `onSave`: never asks (said once instead), and no formatter configured
- * isn't worth saying. The text typed on meanwhile: left alone.
+ * ⌥⌘L / ⇧⌥F: the file reformatted as the project does it: its linter's safe fixes, then its
+ * formatter (one undo step). `onSave`: no formatter configured isn't worth saying. The text typed
+ * on meanwhile: left alone.
  */
 export async function reformatCurrent(onSave = false): Promise<boolean> {
   const c = session.current;
@@ -117,15 +114,9 @@ export async function reformatCurrent(onSave = false): Promise<boolean> {
   if (!c || !f || c.view.state.readOnly) return false;
   const doc = c.view.state.doc;
   const text = doc.toString();
-  const r = await formatWithProject(f.root, f.file, text, !onSave);
+  const r = await formatWithProject(f.root, f.file, text);
   if (!onSave) c.view.focus();
-  if (r.skipped) {
-    if (onSave && !toldNotAllowed.has(f.root)) {
-      toldNotAllowed.add(f.root);
-      useExplorer.getState().notify(`Saved without formatting: ${r.name} runs the project's own code, so it runs once you allow it (${isMac ? "⌥⌘L" : "Ctrl+Alt+L"})`);
-    }
-    return false;
-  }
+  if (r.lintError && !onSave) useExplorer.getState().notify(r.lintError);
   if (r.text === undefined) {
     if (!onSave || r.name) useExplorer.getState().notify(r.name ? `${r.name} couldn't format ${f.file.split("/").pop()}: ${r.error}` : `${r.error}`);
     return false;

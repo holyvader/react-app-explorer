@@ -8,7 +8,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AgentPanel } from "./components/agent/AgentPanel.tsx";
 import { Canvas } from "./components/Canvas.tsx";
 import { ConfirmExpansion } from "./components/ConfirmExpansion.tsx";
-import { FormatterTrust } from "./components/views/FormatterTrust.tsx";
 import { DeleteFileDialog } from "./components/DeleteFileDialog.tsx";
 import { DetailsPanel } from "./components/DetailsPanel.tsx";
 import { SettingsModal } from "./components/settings/SettingsModal.tsx";
@@ -431,7 +430,6 @@ export function App() {
       {/* ⌘P / ⌘T / ⌘⇧O / ⌃G in every view, and the title bar's command center */}
       <QuickOpen />
       <ConfirmExpansion />
-      <FormatterTrust />
       <DeleteFileDialog />
     </ReactFlowProvider>
   );
