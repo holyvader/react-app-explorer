@@ -92,7 +92,7 @@ function FrameNodeImpl({ id, data }: NodeProps<FrameFlowNode>) {
   // a double-click zooms in until it opens
   if (data.collapsed) {
     return (
-      <div className="rae-frame" data-kind={folder ? "folder" : route ? "route" : "module"} data-collapsed="" data-change={data.change}>
+      <div className="rae-frame" data-kind={folder ? "folder" : route ? "route" : "module"} data-collapsed="" data-change={data.change} data-ai={data.ai}>
         <Handle type="target" position={Position.Top} isConnectable={false} style={HIDDEN_HANDLE} />
         <div
           className={`rae-frame__block ${FRAME_HANDLE}`}
@@ -110,7 +110,7 @@ function FrameNodeImpl({ id, data }: NodeProps<FrameFlowNode>) {
     );
   }
   return (
-    <div className="rae-frame" data-kind={folder ? "folder" : route ? "route" : "module"} data-refused={refused || undefined} data-change={data.change}>
+    <div className="rae-frame" data-kind={folder ? "folder" : route ? "route" : "module"} data-refused={refused || undefined} data-change={data.change} data-ai={data.ai}>
       {data.change && (
         <span className="rae-change" data-change={data.change} title={`${CHANGE_WORD[data.change]} in this diff`}>
           {CHANGE_LETTER[data.change]}

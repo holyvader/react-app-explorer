@@ -1,14 +1,23 @@
-import { ActionIconButton, Box, Button, chakra, EmptyState, Flex, Panel, PanelBar, Spinner, Text, Textarea, textPx } from "@rae/design-system";
-import { IconAgent, IconArrowUp, IconBack, IconCheck, IconClose, IconFile, IconHistory, IconNewChat, IconPermission, IconRescan, IconScripts, IconSearch, IconStop, IconWarning } from "@rae/design-system/icons";
+import { ActionIconButton, Box, Button, chakra, EmptyState, Flex, Panel, PanelBar, SegmentedControl, Spinner, TagChip, Text, Textarea, textPx } from "@rae/design-system";
+import { IconAgent, IconArrowUp, IconBack, IconCheck, IconClose, IconFile, IconHistory, IconLibrary, IconNewChat, IconPermission, IconRepeat, IconRescan, IconScripts, IconSearch, IconStop, IconWarning } from "@rae/design-system/icons";
+import type { AgentMode } from "@rae/schema";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { type AgentRef, elementForPath, SELECTION_MAX, selectionKey, selectionRefs } from "../../lib/agentRefs.ts";
-import { type AgentItem, fromRecord, useAgent } from "../../lib/agent.ts";
+import { type AgentItem, fromRecord, MODE_LABEL, MODE_PLACEHOLDER, MODES, useAgent } from "../../lib/agent.ts";
+import { runLoop, stopLoop, useLoop } from "../../lib/agentLoop.ts";
+import { totalCost } from "../../lib/followClaude.ts";
+import { keyHint } from "../../lib/keymap.ts";
 import { isComparison } from "../../lib/diff.ts";
 import { reveal } from "../../lib/reveal.ts";
 import { SIDEBAR_WIDTH, useExplorer } from "../../store.ts";
 import { SidebarTabs } from "../SidebarTabs.tsx";
+import { ChangesReview } from "./ChangesReview.tsx";
+import { AgentPicker, Announcer, LoopDivider, MoreOptions } from "./ComposerControls.tsx";
+import { Library } from "./Library.tsx";
 import { type LinkOf, Markdown } from "./Markdown.tsx";
 import { Mention } from "./Mention.tsx";
+import { PlanCard } from "./PlanCard.tsx";
+import { TasksStrip } from "./TasksStrip.tsx";
 
 /** Mentions of files as links to their elements on the diagram, for the open snapshot (none without one). */
 function useLinkOf(): LinkOf | undefined {
@@ -43,7 +52,8 @@ export function AgentPanel() {
       flexDirection="column"
       overflowY="hidden"
       onKeyDown={(e) => {
-        if (e.key === "Escape") {
+        // (a popover opened from the panel is portalled outside it: its Esc closes it, not the panel)
+        if (e.key === "Escape" && !e.defaultPrevented && e.currentTarget.contains(e.target as Node)) {
           e.stopPropagation();
           useAgent.getState().setOpen(false);
         }
@@ -61,8 +71,10 @@ function AgentBody() {
   const empty = useAgent((s) => !s.items.length);
   const snapshot = useExplorer((s) => s.snapshot);
   const historyOpen = useAgent((s) => s.historyOpen);
+  const libraryOpen = useAgent((s) => s.libraryOpen);
   const pastCount = useAgent((s) => s.past.length);
-  const { setOpen, reset, checkStatus, showHistory } = useAgent.getState();
+  const cost = useAgent((s) => totalCost(s.items));
+  const { setOpen, reset, checkStatus, showHistory, showLibrary } = useAgent.getState();
 
   let body: ReactNode;
   if (statusError) body = <Unavailable title="Couldn't reach Claude Code" text={statusError} onRetry={() => void checkStatus(true)} />;
@@ -80,6 +92,7 @@ function AgentBody() {
       </Flex>
     );
   else if (historyOpen) body = <History />;
+  else if (libraryOpen) body = <Library />;
   else
     body = (
       <>
@@ -91,6 +104,13 @@ function AgentBody() {
   return (
     <>
       <PanelBar label={<SidebarTabs />}>
+        {status?.fake && <TagChip color="diff.changed.fg">Fake agent</TagChip>}
+        {cost > 0 && (
+          <Text as="span" fontFamily="mono" fontSize={textPx(11.5)} color="fg.subtle" title="Cost of this conversation" aria-label={`Cost of this conversation: $${cost.toFixed(2)}`}>
+            ${cost.toFixed(2)}
+          </Text>
+        )}
+        <ActionIconButton label="Agents & skills" icon={<IconLibrary />} size="2xs" color="fg.subtle" aria-pressed={libraryOpen} disabled={!snapshot} onClick={() => showLibrary(!libraryOpen)} />
         <ActionIconButton
           label={historyOpen ? "Back to the conversation" : `History${pastCount ? ` (${pastCount})` : ""}`}
           icon={historyOpen ? <IconBack /> : <IconHistory />}
@@ -109,6 +129,7 @@ function AgentBody() {
           onClick={() => {
             reset();
             showHistory(false);
+            showLibrary(false);
           }}
         />
         <ActionIconButton label="Close (Esc)" icon={<IconClose />} size="2xs" color="fg.subtle" onClick={() => setOpen(false)} />
@@ -224,6 +245,9 @@ function ConversationView({ items, draft = "", running = false, readOnly = false
   const asked = new Map<string, "waiting" | "allowed" | "denied">();
   for (const it of items) if (it.kind === "permission") asked.set(it.id, it.state);
   const toolIds = new Set(items.flatMap((it) => (it.kind === "tool" ? [it.id] : [])));
+  // only the latest plan, with no message after it, has its buttons (D7)
+  const lastPlan = items.findLastIndex((it) => it.kind === "plan");
+  const activePlan = !readOnly && !running && lastPlan >= 0 && !items.slice(lastPlan + 1).some((it) => it.kind === "user") ? lastPlan : -1;
   return (
     <Box
       ref={box}
@@ -253,6 +277,7 @@ function ConversationView({ items, draft = "", running = false, readOnly = false
       {items.map((it, i) => {
         if (it.kind === "tool" && asked.get(it.id) === "waiting") return null;
         if (it.kind === "permission" && it.state !== "waiting" && toolIds.has(it.id)) return null;
+        if (it.kind === "plan") return <PlanCard key={i} item={it} active={i === activePlan} linkOf={linkOf} />;
         return <Item key={i} item={it} answer={it.kind === "tool" ? asked.get(it.id) : undefined} linkOf={linkOf} readOnly={readOnly} />;
       })}
       {draft && <Markdown text={draft} linkOf={linkOf} />}
@@ -296,6 +321,13 @@ function Item({ item, answer, linkOf, readOnly }: { item: AgentItem; answer?: "w
     case "user":
       return (
         <Box alignSelf="flex-end" maxW="88%" bg="bg.muted" rounded="l3" px="3" py="2" whiteSpace="pre-wrap" css={{ overflowWrap: "anywhere" }}>
+          {item.agent && (
+            <Flex mb="1">
+              <TagChip color="kind.module.fg" mono title={`Sent to the ${item.agent} agent`}>
+                {item.agent}
+              </TagChip>
+            </Flex>
+          )}
           {item.text}
           {item.refs && (
             <Flex gap="1" wrap="wrap" mt="1.5">
@@ -355,12 +387,16 @@ function Item({ item, answer, linkOf, readOnly }: { item: AgentItem; answer?: "w
         <Flex align="center" gap="2" color={item.ok || item.stopped ? "fg.subtle" : "diff.removed.fg"} fontSize={textPx(11.5)} borderTopWidth="1px" borderColor="border.muted" pt="2">
           {item.ok && <IconCheck size={12} />}
           <Text as="span" whiteSpace="pre-wrap">
-            {item.stopped ? "Stopped" : item.ok ? "Done" : `Didn't finish: ${item.text ?? "unknown error"}`}
+            {item.plan ? "Plan ready" : item.stopped ? "Stopped" : item.ok ? "Done" : `Didn't finish: ${item.text ?? "unknown error"}`}
             {item.ms !== undefined && ` · ${formatMs(item.ms)}`}
             {!!item.costUsd && ` · $${item.costUsd.toFixed(item.costUsd < 0.1 ? 3 : 2)}`}
           </Text>
         </Flex>
       );
+    case "plan":
+      return <PlanCard item={item} active={false} linkOf={linkOf} />;
+    case "loop":
+      return <LoopDivider item={item} />;
     case "error":
       return (
         <Flex align="flex-start" gap="2" color="diff.removed.fg" fontSize={textPx(12)}>
@@ -525,79 +561,57 @@ function SelectionChips() {
   );
 }
 
-/** After a turn that changed files: keep them (the comparison starts over), or put them back as they were. */
-function ChangesBar() {
-  const changed = useAgent((s) => s.changed.length);
-  const running = useAgent((s) => s.running);
-  const baseline = useAgent((s) => s.baseline);
-  const discarding = useAgent((s) => s.discarding);
-  const { keep, discard } = useAgent.getState();
-  const [confirming, setConfirming] = useState(false);
-  if (!changed || running) return null;
-  const time = baseline ? new Date(baseline.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-  const canDiscard = !!baseline?.sha;
-  if (confirming)
-    return (
-      <Box mb="2.5" px="3" py="2.5" rounded="l3" borderWidth="1px" borderColor="diff.removed.solid" bg="diff.removed.subtle">
-        <Text mb="2">
-          Put every file Claude changed back as it was at {time}? Edits you made to those files since then are lost too.
-        </Text>
-        <Flex gap="2" justify="flex-end">
-          <Button size="xs" variant="outline" onClick={() => setConfirming(false)}>
-            Cancel
-          </Button>
-          <Button
-            size="xs"
-            colorPalette="red"
-            loading={discarding}
-            onClick={() => {
-              void discard().finally(() => setConfirming(false));
-            }}
-          >
-            Discard changes
-          </Button>
-        </Flex>
-      </Box>
-    );
-  return (
-    <Flex align="center" gap="2" mb="2.5" fontSize={textPx(12)} color="fg.muted">
-      <Text flex="1" minW="0" truncate>
-        Claude changed {changed} {changed === 1 ? "file" : "files"}
-      </Text>
-      <Button size="2xs" variant="outline" onClick={keep} title="The changes stay; from the next message on, the diagram compares with the project as it is then">
-        Keep
-      </Button>
-      <Button size="2xs" variant="outline" color="diff.removed.fg" disabled={!canDiscard} title={canDiscard ? `Put the files back as they were at ${time}` : "Discarding needs a git repository (or the app restarted since this conversation started)"} onClick={() => setConfirming(true)}>
-        Discard…
-      </Button>
-    </Flex>
-  );
-}
-
-/** The message box: Enter sends, Shift+Enter a new line; Stop while Claude works. */
+/** The message box: Enter sends, Shift+Enter a new line; Stop while Claude works. Mode, Agent and "…" under it (they keep the box where it was). */
 function Composer() {
   const running = useAgent((s) => s.running);
+  const looping = useLoop((s) => s.running);
+  const busy = running || looping;
   const followError = useAgent((s) => s.followError);
   const follows = useExplorer((s) => !!s.snapshot && !isComparison(s.snapshot) && !s.snapshot.commit);
   const refs = useAgent((s) => s.refs);
   const selected = useExplorer((s) => s.selection.length);
   const selectionOff = useAgent((s) => !!s.selectionOff);
   const focusToken = useAgent((s) => s.focusToken);
-  const { send, stop, detach } = useAgent.getState();
-  const [text, setText] = useState("");
+  const mode = useAgent((s) => s.mode);
+  const revising = useAgent((s) => s.revising);
+  const insert = useAgent((s) => s.insert);
+  const armed = useLoop((s) => s.armed);
+  const { send, stop, detach, setMode } = useAgent.getState();
+  // text put in from elsewhere (a skill's Use): taken once — when the box mounts with it (it was
+  // put in from the Library page), or by its number while the box is there — then cleared
+  const [text, setText] = useState(() => insert?.text ?? "");
+  const [taken, setTaken] = useState(insert?.n ?? 0);
+  if (insert && insert.n !== taken) {
+    setTaken(insert.n);
+    setText((t) => (t && !t.endsWith(" ") ? `${t} ${insert.text}` : `${t}${insert.text}`));
+  }
+  useEffect(() => {
+    if (insert) useAgent.setState({ insert: undefined });
+  }, [insert]);
   const box = useRef<HTMLTextAreaElement>(null);
   // something was attached from the diagram: the box takes the focus, ready for the question
   useEffect(() => {
     if (focusToken) box.current?.focus();
   }, [focusToken]);
   const submit = () => {
-    if (!text.trim() || running) return;
-    void send(text);
+    if (!text.trim() || busy) return;
+    if (armed) void runLoop(armed, text, useAgent.getState().agentName || undefined);
+    else void send(text);
     setText("");
   };
+  const cycleMode = () => setMode(MODES[(MODES.indexOf(mode) + 1) % MODES.length]!);
+  const placeholder = running
+    ? "Claude is working…"
+    : revising && mode === "plan"
+      ? "What should change in the plan?"
+      : refs.length || (selected && !selectionOff)
+        ? "What should Claude do with these?"
+        : MODE_PLACEHOLDER[mode];
   return (
-    <Box flexShrink={0} borderTopWidth="1px" borderColor="border.muted" px="3" pt="2.5" pb="3">
-      <ChangesBar />
+    <Box flexShrink={0} borderTopWidth="1px" borderColor="border.muted" px="3" pt="2.5" pb="3" position="relative">
+      <Announcer />
+      <TasksStrip />
+      <ChangesReview />
       <SelectionChips />
       {(followError || !follows) && (
         <Text fontSize={textPx(11)} color="fg.subtle" mb="2">
@@ -611,6 +625,26 @@ function Composer() {
           ))}
         </Flex>
       )}
+      {armed && (
+        <Flex align="center" gap="1.5" h="22px" mb="2" pl="2" pr="0.5" rounded="l1" bg="bg.subtle" borderWidth="1px" borderColor="border.muted" fontSize={textPx(11.5)} role="group" aria-label="Loop armed">
+          <IconRepeat size={12} />
+          <Text as="span" flex="1" truncate>
+            Loop: until{" "}
+            {armed.until.kind === "script" ? (
+              <>
+                <Text as="span" fontFamily="mono">
+                  {armed.until.script}
+                </Text>{" "}
+                passes
+              </>
+            ) : (
+              <>{armed.until.agent} approves</>
+            )}{" "}
+            · max {armed.max}
+          </Text>
+          <ActionIconButton label="Don't loop" icon={<IconClose />} size="2xs" minW="18px" h="18px" color="fg.subtle" disabled={looping} onClick={() => useLoop.getState().arm(undefined)} />
+        </Flex>
+      )}
       <Box position="relative">
         <Textarea
           ref={box}
@@ -620,9 +654,12 @@ function Composer() {
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
+            } else if (e.key === "." && (e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+              e.preventDefault();
+              if (!busy) cycleMode();
             }
           }}
-          placeholder={running ? "Claude is working…" : refs.length || (selected && !selectionOff) ? "What should Claude do with these?" : "Ask Claude to change the project"}
+          placeholder={placeholder}
           aria-label="Message to Claude"
           rows={3}
           resize="none"
@@ -632,13 +669,20 @@ function Composer() {
           rounded="l3"
         />
         <Box position="absolute" right="2" bottom="2">
-          {running ? (
-            <ActionIconButton label="Stop" icon={<IconStop />} size="xs" variant="outline" onClick={() => void stop()} />
+          {busy ? (
+            <ActionIconButton label={looping ? "Stop loop" : "Stop"} icon={<IconStop />} size="xs" variant="outline" onClick={() => void (looping ? stopLoop() : stop())} />
           ) : (
             <ActionIconButton label="Send (Enter)" icon={<IconArrowUp />} size="xs" variant="solid" colorPalette="accent" disabled={!text.trim()} onClick={submit} />
           )}
         </Box>
       </Box>
+      <Flex align="center" gap="2" mt="2">
+        <Box title={`Mode (${keyHint("modeCycle")} cycles it)`}>
+          <SegmentedControl label="Mode" value={mode} onValueChange={(v) => setMode(v as AgentMode)} options={MODES.map((m) => ({ value: m, label: MODE_LABEL[m], disabled: busy }))} />
+        </Box>
+        <AgentPicker disabled={busy} />
+        <MoreOptions disabled={busy} />
+      </Flex>
     </Box>
   );
 }

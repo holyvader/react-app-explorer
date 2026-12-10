@@ -17,6 +17,9 @@ const RETRY_MS = 3000;
  */
 function followed(s: Snapshot | undefined): { dir: string; settings: Pick<ScanSettings, "latest" | "diff">; key: string } | undefined {
   if (!s?.rootDir) return undefined;
+  // Claude's changes (a session diff): its "before Claude" side is a baseline, not a git ref; the
+  // agent's refresh events keep it current
+  if (s.diff?.session) return undefined;
   if (s.diff) return s.diff.head.worktree ? { dir: s.rootDir, settings: { diff: diffRequestOf(s.diff) }, key: `${s.rootDir}|diff:${s.diff.base.ref}+wt` } : undefined;
   if (s.commit) return undefined;
   return { dir: s.rootDir, settings: {}, key: `${s.rootDir}|worktree` };

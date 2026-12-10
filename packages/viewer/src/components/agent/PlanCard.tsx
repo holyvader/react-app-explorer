@@ -1,0 +1,65 @@
+import { Box, Button, chakra, Flex, Text, textPx } from "@rae/design-system";
+import { IconPlan } from "@rae/design-system/icons";
+import { useState } from "react";
+import { type AgentItem, implementPlan, useAgent } from "../../lib/agent.ts";
+import { type LinkOf, Markdown } from "./Markdown.tsx";
+
+
+/**
+ * A finished plan (plan mode): its Markdown, and on the latest one with no message after it (D7)
+ * **Revise** (the composer asks what should change, Mode stays Plan) and **Implement**. Older ones
+ * fold to three lines with "Show plan". ⌘Enter on the focused card implements it.
+ */
+export function PlanCard({ item, active, linkOf }: { item: Extract<AgentItem, { kind: "plan" }>; active: boolean; linkOf?: LinkOf }) {
+  const running = useAgent((s) => s.running);
+  const [open, setOpen] = useState(false);
+  const folded = !active && !open;
+  return (
+    <Box
+      role="article"
+      aria-label="Plan"
+      tabIndex={active ? 0 : undefined}
+      borderWidth="1px"
+      borderColor="border.emphasized"
+      rounded="l3"
+      px="3"
+      py="2.5"
+      onKeyDown={(e) => {
+        if (active && (e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          e.preventDefault();
+          implementPlan();
+        }
+      }}
+    >
+      <Flex align="center" gap="2" mb="1.5">
+        <IconPlan size={14} />
+        <Text fontWeight="medium" flex="1">
+          Plan
+        </Text>
+        {active && (
+          <Text fontSize={textPx(11)} color="fg.subtle">
+            Ready
+          </Text>
+        )}
+      </Flex>
+      <Box maxH={folded ? "3lh" : "320px"} overflowY={folded ? "hidden" : "auto"}>
+        <Markdown text={item.text} linkOf={linkOf} />
+      </Box>
+      {!active && (
+        <chakra.button type="button" mt="1" fontSize={textPx(11.5)} color="fg.subtle" _hover={{ color: "fg" }} onClick={() => setOpen((o) => !o)}>
+          {open ? "Fold plan" : "Show plan"}
+        </chakra.button>
+      )}
+      {active && (
+        <Flex gap="2" mt="2.5" justify="flex-end">
+          <Button size="xs" variant="outline" disabled={running} onClick={() => useAgent.getState().revise()}>
+            Revise
+          </Button>
+          <Button size="xs" colorPalette="accent" disabled={running} onClick={implementPlan}>
+            Implement
+          </Button>
+        </Flex>
+      )}
+    </Box>
+  );
+}

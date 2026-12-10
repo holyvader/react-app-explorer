@@ -107,7 +107,7 @@ function CardNodeImpl({ data, width, height }: NodeProps<CardFlowNode>) {
     const kind = element.kind === "folder" ? "folder" : node?.kind;
     if (!kind) return null;
     return (
-      <div className="rae-card" data-kind={kind} data-missing={node?.missing || undefined} data-change={data.change} data-lod="overview">
+      <div className="rae-card" data-kind={kind} data-missing={node?.missing || undefined} data-change={data.change} data-ai={data.ai} data-lod="overview">
         {tag}
         <Handle type="target" position={Position.Top} isConnectable={false} style={HIDDEN_HANDLE} />
         <div className="rae-card__big">{isComponent ? <JsxName name={element.name} /> : element.name}</div>
@@ -164,7 +164,7 @@ function CardNodeImpl({ data, width, height }: NodeProps<CardFlowNode>) {
     ),
   ].filter(Boolean);
   return (
-    <div className="rae-card" data-kind={node.kind} data-missing={node.missing || undefined} data-change={data.change} data-more={data.undrawnContents ? "" : undefined}>
+    <div className="rae-card" data-kind={node.kind} data-missing={node.missing || undefined} data-change={data.change} data-ai={data.ai} data-more={data.undrawnContents ? "" : undefined}>
       {tag}
       {data.change && (
         <span className="rae-change" data-change={data.change} title={`${CHANGE_WORD[data.change]} in this diff`}>

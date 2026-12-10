@@ -46,6 +46,8 @@ const KEYS = {
   redo: `${MOD}${SHIFT}Z`,
   panel: `${MOD}J`,
   claude: isMac ? "⌃⌘I" : "Ctrl+Alt+I",
+  /** The Claude composer: Ask → Plan → Edit (VS Code chat's key). */
+  modeCycle: `${MOD}.`,
 } as const;
 export type KeyAction = keyof typeof KEYS;
 

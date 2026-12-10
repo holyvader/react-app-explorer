@@ -1,0 +1,294 @@
+import { ActionIconButton, Alert, Box, Button, Flex, FormField, Input, SegmentedControl, Select, Spinner, Switch, TagChip, Text, Textarea, textPx } from "@rae/design-system";
+import { IconBack, IconCopy, IconEdit, IconPlus, IconTrash } from "@rae/design-system/icons";
+import type { AgentDef, SkillDef } from "@rae/schema";
+import { useEffect, useState } from "react";
+import { MODEL_CHOICES, useAgent } from "../../lib/agent.ts";
+import { type EntryForm, LibraryError, NAME_RE, useLibrary } from "../../lib/agentLibrary.ts";
+import { useExplorer } from "../../store.ts";
+
+/*
+ * Agents & skills (the Claude panel's header button; opens like History, with a back arrow): the
+ * agents and skills Claude Code reads, as the files it reads them from. Project entries can be edited
+ * and deleted; built-in and user ones duplicated to the project. Skills have a switch (off: the
+ * project's deny-list, sent as `skillsOff`) and Use (puts `/<name> ` in the composer).
+ */
+
+type Tab = "agents" | "skills";
+const SOURCE_COLOR: Record<string, string> = { builtin: "kind.module.fg", project: "accent.fg", user: "kind.hook.fg" };
+const SOURCE_LABEL: Record<string, string> = { builtin: "built-in", project: "project", user: "user" };
+
+const MODEL_OPTIONS = [{ value: "", label: "Default" }, ...MODEL_CHOICES.map((m) => ({ value: m, label: m[0]!.toUpperCase() + m.slice(1) }))];
+
+interface FormState extends EntryForm {
+  locked: string[];
+  toolsText: string;
+}
+
+export function Library() {
+  const root = useExplorer((s) => s.snapshot?.rootDir);
+  const lib = useLibrary((s) => s.lib);
+  const loading = useLibrary((s) => s.loading);
+  const error = useLibrary((s) => s.error);
+  const running = useAgent((s) => s.running);
+  const [tab, setTab] = useState<Tab>("agents");
+  const [form, setForm] = useState<FormState>();
+  useEffect(() => {
+    if (root) void useLibrary.getState().load(root, true);
+  }, [root]);
+
+  const startNew = () => setForm({ kind: tab === "agents" ? "agent" : "skill", create: true, name: "", description: "", prompt: "", model: "", toolsText: "", locked: [] });
+  const edit = (e: AgentDef | SkillDef, create: boolean) =>
+    setForm({
+      kind: "prompt" in e ? "agent" : "skill",
+      create,
+      name: e.name,
+      description: e.description,
+      prompt: "prompt" in e ? e.prompt : (e.body ?? ""),
+      model: "model" in e && e.model ? e.model : "",
+      toolsText: "tools" in e && e.tools ? e.tools.join(", ") : "",
+      // a duplicate is a new file: what was locked in the old one is written as the form has it
+      locked: create ? [] : ("locked" in e ? (e.locked ?? []) : []),
+    });
+
+  return (
+    <Flex direction="column" flex="1" minH="0" aria-label="Agents and skills" role="region">
+      <Flex align="center" gap="2" px="3" py="2" borderBottomWidth="1px" borderColor="border.muted" flexShrink={0}>
+        <ActionIconButton label={form ? "Back to the list" : "Back to the conversation"} icon={<IconBack />} size="2xs" color="fg.subtle" onClick={() => (form ? setForm(undefined) : useAgent.getState().showLibrary(false))} />
+        <Text fontWeight="medium" flex="1" truncate>
+          {form ? (form.create ? `New ${form.kind}` : `Edit ${form.name}`) : "Agents & skills"}
+        </Text>
+        {!form && (
+          <>
+            <SegmentedControl
+              label="Show"
+              value={tab}
+              onValueChange={(v) => setTab(v as Tab)}
+              options={[
+                { value: "agents", label: "Agents" },
+                { value: "skills", label: "Skills" },
+              ]}
+            />
+            <Button size="2xs" variant="outline" disabled={running} onClick={startNew}>
+              <IconPlus size={12} /> {tab === "agents" ? "New agent" : "New skill"}
+            </Button>
+          </>
+        )}
+      </Flex>
+      <Box flex="1" minH="0" overflowY="auto">
+        {form ? (
+          <EntryEditor form={form} setForm={setForm} disabled={running} />
+        ) : error ? (
+          <Box p="3">
+            <Alert status="error" title="Couldn't read the agents and skills">
+              <Text mb="2">{error}</Text>
+              <Button size="xs" variant="outline" onClick={() => root && void useLibrary.getState().load(root, true)}>
+                Try again
+              </Button>
+            </Alert>
+          </Box>
+        ) : !lib ? (
+          <Flex justify="center" py="6">{loading && <Spinner size="sm" />}</Flex>
+        ) : (
+          <>
+            {lib.truncated && (
+              <Text px="4" pt="2" fontSize={textPx(11)} color="fg.subtle">
+                Showing the first 200
+              </Text>
+            )}
+            {tab === "agents" ? <AgentList agents={lib.agents} onEdit={edit} disabled={running} /> : <SkillList skills={lib.skills} onEdit={edit} disabled={running} />}
+          </>
+        )}
+      </Box>
+    </Flex>
+  );
+}
+
+function Row({ name, description, source, children, confirm }: { name: string; description: string; source: string; children: React.ReactNode; confirm?: React.ReactNode }) {
+  return (
+    <Box role="listitem" aria-label={name} px="4" py="1.5" minH="44px" borderBottomWidth="1px" borderColor="border.muted" _last={{ borderBottomWidth: 0 }}>
+      {confirm ?? (
+        <Flex align="center" gap="2">
+          <Box flex="1" minW="0">
+            <Flex align="center" gap="2">
+              <Text fontFamily="mono" fontSize={textPx(12)} truncate>
+                {name}
+              </Text>
+              <TagChip color={SOURCE_COLOR[source] ?? "fg.muted"}>{SOURCE_LABEL[source] ?? source}</TagChip>
+            </Flex>
+            <Text fontSize={textPx(11.5)} color="fg.muted" truncate title={description}>
+              {description || "No description"}
+            </Text>
+          </Box>
+          {children}
+        </Flex>
+      )}
+    </Box>
+  );
+}
+
+function DeleteConfirm({ kind, name, onCancel }: { kind: "agent" | "skill"; name: string; onCancel: () => void }) {
+  const [err, setErr] = useState<string>();
+  const file = kind === "agent" ? `.claude/agents/${name}.md` : `.claude/skills/${name}/SKILL.md`;
+  return (
+    <Box py="1">
+      <Text mb="1.5">
+        Delete {name}? This removes {file}.
+      </Text>
+      {err && (
+        <Text mb="1.5" color="diff.removed.fg" fontSize={textPx(11.5)}>
+          {err}
+        </Text>
+      )}
+      <Flex gap="2" justify="flex-end">
+        <Button size="2xs" variant="outline" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button size="2xs" colorPalette="red" onClick={() => void useLibrary.getState().remove(kind, name).then(onCancel, (e: Error) => setErr(e.message))}>
+          Delete
+        </Button>
+      </Flex>
+    </Box>
+  );
+}
+
+function AgentList({ agents, onEdit, disabled }: { agents: AgentDef[]; onEdit: (e: AgentDef, create: boolean) => void; disabled: boolean }) {
+  const [deleting, setDeleting] = useState<string>();
+  const project = agents.filter((a) => a.source === "project");
+  return (
+    <Box role="list" aria-label="Agents">
+      {agents.map((a) => (
+        <Row key={`${a.source}:${a.name}`} name={a.name} description={a.description} source={a.source} confirm={deleting === a.name && a.source === "project" ? <DeleteConfirm kind="agent" name={a.name} onCancel={() => setDeleting(undefined)} /> : undefined}>
+          {a.source === "project" ? (
+            <>
+              <ActionIconButton label={`Edit ${a.name}`} icon={<IconEdit />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => onEdit(a, false)} />
+              <ActionIconButton label={`Delete ${a.name}`} icon={<IconTrash />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => setDeleting(a.name)} />
+            </>
+          ) : (
+            <ActionIconButton label={`Duplicate ${a.name} to project`} icon={<IconCopy />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => onEdit(a, true)} />
+          )}
+        </Row>
+      ))}
+      {!project.length && (
+        <Text px="4" py="3" color="fg.muted" fontSize={textPx(12)}>
+          No project agents yet. New agent saves one in .claude/agents.
+        </Text>
+      )}
+    </Box>
+  );
+}
+
+function SkillList({ skills, onEdit, disabled }: { skills: SkillDef[]; onEdit: (e: SkillDef, create: boolean) => void; disabled: boolean }) {
+  const [deleting, setDeleting] = useState<string>();
+  const off = useAgent((s) => s.skillsOff);
+  return (
+    <Box role="list" aria-label="Skills">
+      {skills.map((sk) => (
+        <Row key={`${sk.source}:${sk.name}`} name={sk.name} description={sk.description} source={sk.source} confirm={deleting === sk.name && sk.source === "project" ? <DeleteConfirm kind="skill" name={sk.name} onCancel={() => setDeleting(undefined)} /> : undefined}>
+          <Switch size="xs" checked={!off.includes(sk.name)} label={`Use skill ${sk.name}`} onCheckedChange={(on) => useAgent.getState().setSkillOff(sk.name, !on)} />
+          <Button size="2xs" variant="ghost" onClick={() => useAgent.getState().insertText(`/${sk.name} `)} aria-label={`Use ${sk.name}`}>
+            Use
+          </Button>
+          {sk.source === "project" ? (
+            <>
+              <ActionIconButton label={`Edit ${sk.name}`} icon={<IconEdit />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => onEdit(sk, false)} />
+              <ActionIconButton label={`Delete ${sk.name}`} icon={<IconTrash />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => setDeleting(sk.name)} />
+            </>
+          ) : (
+            <ActionIconButton label={`Duplicate ${sk.name} to project`} icon={<IconCopy />} size="2xs" color="fg.subtle" disabled={disabled} onClick={() => onEdit(sk, true)} />
+          )}
+        </Row>
+      ))}
+      {!skills.some((s) => s.source === "project") && (
+        <Text px="4" py="3" color="fg.muted" fontSize={textPx(12)}>
+          No project skills yet. New skill saves one in .claude/skills.
+        </Text>
+      )}
+    </Box>
+  );
+}
+
+const NAME_HINT = "Lowercase letters, digits and dashes, starting with a letter or digit.";
+
+function EntryEditor({ form, setForm, disabled }: { form: FormState; setForm: (f: FormState | undefined) => void; disabled: boolean }) {
+  const [nameError, setNameError] = useState<string>();
+  const [saveError, setSaveError] = useState<string>();
+  const [saving, setSaving] = useState(false);
+  const agent = form.kind === "agent";
+  const set = (patch: Partial<FormState>) => setForm({ ...form, ...patch });
+  const save = async () => {
+    if (!NAME_RE.test(form.name)) return setNameError(NAME_HINT);
+    setNameError(undefined);
+    setSaveError(undefined);
+    setSaving(true);
+    try {
+      const tools = form.toolsText
+        .split(",")
+        .map((t) => t.trim())
+        .filter(Boolean);
+      await useLibrary.getState().save({
+        kind: form.kind,
+        create: form.create,
+        name: form.name,
+        description: form.description,
+        prompt: form.prompt,
+        ...(agent ? { model: form.locked.includes("model") ? undefined : form.model, ...(form.locked.includes("tools") ? {} : { tools }) } : {}),
+      });
+      setForm(undefined);
+    } catch (e) {
+      const status = e instanceof LibraryError ? e.status : 0;
+      if (status === 409) setNameError(`An ${form.kind} named ${form.name} already exists.`);
+      else if (status === 404) setSaveError(`This ${form.kind} no longer exists.`);
+      else setSaveError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const lockedModel = form.locked.includes("model");
+  const lockedTools = form.locked.includes("tools");
+  return (
+    <Flex
+      as="form"
+      direction="column"
+      gap="3"
+      px="4"
+      py="3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <FormField label="Name" required error={nameError} hint={form.create ? NAME_HINT : undefined} readOnly={!form.create}>
+        <Input size="sm" fontFamily="mono" value={form.name} readOnly={!form.create} onChange={(e) => set({ name: e.target.value.trim() })} />
+      </FormField>
+      <FormField label="Description">
+        <Input size="sm" value={form.description} onChange={(e) => set({ description: e.target.value.replace(/[\r\n]+/g, " ") })} />
+      </FormField>
+      {agent && (
+        <FormField label="Model" locked={lockedModel}>
+          {lockedModel ? <Input size="sm" fontFamily="mono" value={form.model ?? ""} readOnly /> : <Select size="sm" label="Model" value={form.model ?? ""} onValueChange={(v) => set({ model: v })} options={MODEL_OPTIONS} />}
+        </FormField>
+      )}
+      {agent && (
+        <FormField label="Tools" locked={lockedTools} hint="Comma-separated, e.g. Read, Grep. Empty: all tools.">
+          <Input size="sm" fontFamily="mono" value={form.toolsText} readOnly={lockedTools} onChange={(e) => set({ toolsText: e.target.value })} />
+        </FormField>
+      )}
+      <FormField label={agent ? "Prompt" : "Instructions"}>
+        <Textarea size="sm" rows={10} value={form.prompt} onChange={(e) => set({ prompt: e.target.value })} />
+      </FormField>
+      {saveError && (
+        <Text color="diff.removed.fg" fontSize={textPx(12)} role="alert">
+          {saveError}
+        </Text>
+      )}
+      <Flex gap="2" justify="flex-end">
+        <Button size="xs" variant="outline" onClick={() => setForm(undefined)}>
+          Cancel
+        </Button>
+        <Button size="xs" colorPalette="accent" type="submit" loading={saving} disabled={disabled}>
+          Save
+        </Button>
+      </Flex>
+    </Flex>
+  );
+}

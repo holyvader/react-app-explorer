@@ -14,6 +14,9 @@ import { KIND_META, nodeIcon } from "../../lib/kinds.tsx";
 import { goBack, goForward } from "../../lib/selectionHistory.ts";
 import { useExplorer, useRelationFilter } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
+import { followInView } from "./follow.ts";
+import { useAgent } from "../../lib/agent.ts";
+import { TREE_MAX, userBusy } from "../../lib/followClaude.ts";
 import { CodeActions } from "./ViewParts.tsx";
 import { pinEntry, usesMenuEntries, viewMenuEntries } from "./viewMenu.tsx";
 import { ElementMenuTitle } from "../menus/ElementMenuTitle.tsx";
@@ -124,6 +127,19 @@ export function RenderTreeView() {
   const selectedId = useExplorer((s) => s.inspectedId ?? s.selectedId);
   const diffOverlay = useExplorer((s) => s.diffOverlay);
   const focus = useExplorer((s) => s.viewFocus);
+  // Follow Claude: rows of its last edit's elements tinted for a moment (up to TREE_MAX, none in a
+  // burst), and the view taken to the first component (Follow on, the user not busy here)
+  const fresh = useAgent((s) => s.fresh);
+  const burst = useAgent((s) => !!s.tick?.burst);
+  const freshSet = useMemo(() => new Set(burst ? [] : fresh.slice(0, TREE_MAX)), [fresh, burst]);
+  const tickN = useAgent((s) => s.tick?.n);
+  useEffect(() => {
+    const { tick, follow } = useAgent.getState();
+    const st = useExplorer.getState();
+    if (!tickN || !tick || tick.burst || !follow || userBusy() || !st.snapshot) return;
+    const first = tick.ids.find((id) => st.snapshot!.nodes[id]?.kind === "component");
+    if (first) followInView(first);
+  }, [tickN]);
   const filter = useRelationFilter({ allGroups: true }).libraries;
   const forest = useMemo(() => (snapshot && index ? renderForest(snapshot, index, filter) : undefined), [snapshot, index, filter]);
   // comparing: per entry point (and each "not reached" one), the changed files its tree holds
@@ -511,6 +527,7 @@ export function RenderTreeView() {
                 data-own={r.own || undefined}
                 data-kind={el?.kind}
                 data-change={change}
+                data-ai={freshSet.has(r.node.id) ? "fresh" : undefined}
                 style={{ paddingLeft: 8 + r.depth * 18 }}
                 title={[name, el ? KIND_META[el.kind].label.toLowerCase() : "", side, r.prop ? `passed as the prop ${r.prop}` : undefined, conds?.length ? `rendered ${conds.map(formatCondition).join(" ∧ ")}` : undefined].filter(Boolean).join(" · ")}
                 onClick={() => openRow(r)}

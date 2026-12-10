@@ -1,4 +1,4 @@
-import type { AgentConversationRecord, AgentEvent, AgentHistory, AgentStatus } from "@rae/schema";
+import type { AgentConversationRecord, AgentEvent, AgentHistory, AgentMode, AgentStatus, AgentTodo } from "@rae/schema";
 import { create } from "zustand";
 import { useExplorer } from "../store.ts";
 import { fetchSnapshot, readNdjson } from "./api.ts";
@@ -6,6 +6,7 @@ import { applyDiff, isComparison } from "./diff.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 import { type AgentRef, refsOf, SELECTION_MAX, selectionKey, selectionRefs, withRefs } from "./agentRefs.ts";
 import { openView, read } from "./projects.ts";
+import { FRESH_MS, freshIds, GLIDE_MS, mergeTick, nextActiveFile, type Tick, TICK_MS, userBusy } from "./followClaude.ts";
 
 /**
  * Claude Code on the open project (both servers' /api/agent, scanner/src/agent.ts): a turn streams
@@ -28,6 +29,10 @@ export interface AgentTurn {
   model?: string;
   /** The open snapshot's file: the diagram follows the edits. */
   snapshot?: string;
+  baseline?: string;
+  mode?: AgentMode;
+  agent?: string;
+  skillsOff?: string[];
 }
 
 /** Runs one turn; resolves when the stream ends (after `done`). Aborting the signal stops the session. */
@@ -58,6 +63,28 @@ export const stopAgent = () => post("/api/agent/stop", {}).then((d) => (d as { s
 let loading: Promise<void> | undefined;
 let queued: { file: string; files: Set<string>; diff?: Extract<AgentEvent, { type: "refresh" }>["diff"] } | undefined;
 
+let lastGlide = 0;
+let tickTimer: ReturnType<typeof setTimeout> | undefined;
+let freshTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** A refresh's elements: `fresh` for FRESH_MS, one tick per TICK_MS (faster ones merge into the next). */
+function freshTick(ids: string[], files: string[]) {
+  const { tick: prev } = useAgent.getState();
+  const { tick, merged } = mergeTick(prev, ids, files, Date.now());
+  if (!merged) publish(tick);
+  else {
+    // the window's end sends the union as a new tick
+    useAgent.setState({ tick: { ...tick } });
+    clearTimeout(tickTimer);
+    tickTimer = setTimeout(() => publish({ ...useAgent.getState().tick!, n: useAgent.getState().tick!.n + 1, at: Date.now() }), Math.max(0, tick.at + TICK_MS - Date.now()));
+  }
+}
+function publish(tick: Tick) {
+  useAgent.setState({ tick, fresh: tick.ids });
+  clearTimeout(freshTimer);
+  freshTimer = setTimeout(() => useAgent.setState({ fresh: [] }), FRESH_MS);
+}
+
 /** Puts a `refresh` event's snapshot under the open diagram (ignored if another snapshot is open by then). */
 export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Promise<void> {
   if (queued && queued.file === e.file) {
@@ -73,7 +100,13 @@ export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Prom
           // Claude's changes since the conversation started, on the working tree (in memory only)
           const snapshot = await fetchSnapshot(file);
           if (diff) applyDiff(Object.assign(snapshot, { diff }));
-          useExplorer.getState().followSnapshot(snapshot, file, [...files]);
+          // the camera glides to the edit only with Follow on, at most every few seconds, never while the user moves
+          const a = useAgent.getState();
+          const now = Date.now();
+          const glide = a.follow && !userBusy(now) && now - lastGlide >= GLIDE_MS;
+          useExplorer.getState().followSnapshot(snapshot, file, [...files], glide);
+          if (glide && files.size) lastGlide = now;
+          if (useExplorer.getState().snapshotName === file) freshTick(freshIds(snapshot, files), [...files]);
         } catch (err) {
           useExplorer.getState().notify(`Couldn't show Claude's changes: ${(err as Error).message}`);
         }
@@ -87,7 +120,7 @@ export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Prom
 
 /** One entry of the conversation, in order. */
 export type AgentItem =
-  | { kind: "user"; text: string; refs?: AgentRef[] }
+  | { kind: "user"; text: string; refs?: AgentRef[]; agent?: string }
   /** Something the app did (Keep, Discard), said in the conversation. */
   | { kind: "note"; text: string }
   /** Claude's text (whole: streamed text is `draft` until it is). */
@@ -97,8 +130,14 @@ export type AgentItem =
   | { kind: "file"; path: string }
   | { kind: "permission"; id: string; tool: string; summary: string; input: string; truncated?: number; blockedPath?: string; state: "waiting" | "allowed" | "denied" }
   /** A turn ended: finished (`ok`), failed (`text` says why) or stopped. */
-  | { kind: "end"; ok: boolean; stopped?: boolean; text?: string; costUsd?: number; ms?: number }
-  | { kind: "error"; text: string };
+  | { kind: "end"; ok: boolean; stopped?: boolean; text?: string; costUsd?: number; ms?: number; plan?: boolean }
+  | { kind: "error"; text: string }
+  /** A finished plan (plan mode): Implement / Revise on the latest one. */
+  | { kind: "plan"; id: string; text: string }
+  /** A loop's step, drawn as a divider. */
+  | { kind: "loop"; iteration: number; max: number; phase: LoopPhase; detail?: string };
+
+export type LoopPhase = "work" | "check" | "passed" | "failed" | "max" | "stopped";
 
 export interface Conversation {
   items: AgentItem[];
@@ -112,10 +151,12 @@ export interface Conversation {
   followError?: string;
   /** The project before Claude's first edit: later turns compare with it too. */
   baseline?: { id: string; at: string; sha?: string };
+  /** Claude's task list (TodoWrite), the latest. */
+  todos?: AgentTodo[];
 }
 
 /** A conversation with nothing in it. Every field is listed (undefined too): zustand merges a `set`, so a field left out would keep the last conversation's value. */
-export const EMPTY_CONVERSATION: Required<Pick<Conversation, "items" | "draft" | "changed">> & { [K in "sessionId" | "model" | "followError" | "baseline"]: undefined } = {
+export const EMPTY_CONVERSATION: Required<Pick<Conversation, "items" | "draft" | "changed">> & { [K in "sessionId" | "model" | "followError" | "baseline" | "todos"]: undefined } & { reviewed: string[]; activeFile: undefined } = {
   items: [],
   draft: "",
   changed: [],
@@ -123,7 +164,22 @@ export const EMPTY_CONVERSATION: Required<Pick<Conversation, "items" | "draft" |
   model: undefined,
   followError: undefined,
   baseline: undefined,
+  todos: undefined,
+  reviewed: [],
+  activeFile: undefined,
 };
+
+/** Whether the turn going on (since the last message) showed a plan: it then ends as "Plan ready". */
+const planned = (items: readonly AgentItem[]) => {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const k = items[i]!.kind;
+    if (k === "plan") return true;
+    if (k === "user") return false;
+  }
+  return false;
+};
+/** The end of a turn that showed a plan: ready, never an error. */
+const planEnd = (c: Conversation, e?: { costUsd?: number; ms?: number }): Conversation => ({ ...c, draft: "", items: [...c.items, { kind: "end", ok: true, plan: true, ...(e?.costUsd ? { costUsd: e.costUsd } : {}), ...(e?.ms !== undefined ? { ms: e.ms } : {}) }] });
 
 /** A conversation after one event (pure: the store and the tests use it). */
 export function reduceAgent(c: Conversation, e: AgentEvent): Conversation {
@@ -157,18 +213,62 @@ export function reduceAgent(c: Conversation, e: AgentEvent): Conversation {
     case "baseline":
       return { ...c, baseline: { id: e.id, at: e.at, ...(e.sha ? { sha: e.sha } : {}) } };
     case "result":
+      if (planned(c.items)) return c.items.at(-1)?.kind === "end" ? c : planEnd(c, e);
       // a finished turn's text is already in the conversation; a failed one says why
       return { ...c, draft: "", items: [...c.items, { kind: "end", ok: e.ok, ...(e.ok ? {} : { text: e.text }), costUsd: e.costUsd, ms: e.ms }] };
     case "cancelled":
+      if (planned(c.items)) return c.items.at(-1)?.kind === "end" ? c : planEnd(c);
       return { ...c, draft: "", items: [...c.items, { kind: "end", ok: false, stopped: true }] };
     case "error":
+      if (planned(c.items)) return c.items.at(-1)?.kind === "end" ? c : planEnd(c);
       return { ...c, draft: "", items: [...c.items, { kind: "error", text: e.message }] };
+    case "plan":
+      return { ...c, draft: "", items: [...(c.draft ? [...c.items, { kind: "text" as const, text: c.draft }] : c.items), { kind: "plan", id: e.id, text: e.text }] };
+    case "todos":
+      return { ...c, todos: e.items };
     case "done":
       return c.draft ? { ...c, draft: "", items: [...c.items, { kind: "text", text: c.draft }] } : c;
   }
 }
 
 const OPEN_KEY = "rae.agentOpen";
+const FOLLOW_KEY = "rae.agentFollow";
+const MODE_KEY = "rae.agentMode";
+const MODEL_KEY = "rae.agentModel";
+const SKILLS_OFF_KEY = "rae.agentSkillsOff";
+
+export const MODES: AgentMode[] = ["ask", "plan", "edit"];
+export const MODE_LABEL: Record<AgentMode, string> = { ask: "Ask", plan: "Plan", edit: "Edit" };
+export const MODE_PLACEHOLDER: Record<AgentMode, string> = { ask: "Ask about the project", plan: "Describe what to plan", edit: "Ask Claude to change the project" };
+/** Sent by a plan's Implement: the plan's session goes on, in Edit mode. */
+export const IMPLEMENT_PROMPT = "Implement the approved plan.";
+
+/** Implement: Mode becomes Edit, and the plan's session is asked to carry it out. */
+export function implementPlan() {
+  const a = useAgent.getState();
+  if (a.running) return;
+  a.setMode("edit");
+  void a.send(IMPLEMENT_PROMPT);
+}
+export const MODEL_CHOICES = ["opus", "sonnet", "haiku"];
+
+/** Overrides for one turn (the loop's reviewer turns): `resume: null` starts a new session. */
+export interface SendOverrides {
+  resume?: string | null;
+  mode?: AgentMode;
+  agent?: string;
+}
+
+/** How a turn ended, for the loop. */
+export interface TurnOutcome {
+  ok: boolean;
+  stopped: boolean;
+  /** Claude's last text in the turn. */
+  lastText?: string;
+}
+
+/** Skills switched off, per project (`rae.agentSkillsOff`: { [rootDir]: names }). */
+export const skillsOffFor = (root: string | undefined): string[] => (root ? (readSetting<Record<string, string[]>>(SKILLS_OFF_KEY, {})[root] ?? []) : []);
 
 interface AgentState extends Conversation {
   open: boolean;
@@ -181,8 +281,8 @@ interface AgentState extends Conversation {
   running: boolean;
   setOpen: (open: boolean) => void;
   checkStatus: (refresh?: boolean) => Promise<void>;
-  /** Sends a message about the open project: a new session, or the same one continued. */
-  send: (prompt: string) => Promise<void>;
+  /** Sends a message about the open project: a new session, or the same one continued (`over`: one turn's mode, agent, session). */
+  send: (prompt: string, over?: SendOverrides) => Promise<TurnOutcome>;
   stop: () => Promise<void>;
   answer: (id: string, allow: boolean) => Promise<void>;
   /** A new conversation (not while a turn runs). */
@@ -198,8 +298,8 @@ interface AgentState extends Conversation {
   detach: (id: string) => void;
   /** Keep Claude's changes: they stay, and the next turn compares with the project as it is then. */
   keep: () => void;
-  /** Discard Claude's changes: the files put back as they were when the conversation started. */
-  discard: () => Promise<void>;
+  /** Discard Claude's changes: the files put back as they were when the conversation started (`files`: only those). */
+  discard: (files?: string[]) => Promise<string | undefined>;
   /** A discard is in progress. */
   discarding: boolean;
   /** The selection the user left out of the next message (its key): a new selection comes back in. */
@@ -215,16 +315,60 @@ interface AgentState extends Conversation {
   historyOpen: boolean;
   viewing?: string;
   showHistory: (open: boolean, viewing?: string) => void;
+  /** The panel shows Agents & skills (it and History replace each other). */
+  libraryOpen: boolean;
+  showLibrary: (open: boolean) => void;
   /** Loads a project's conversations: the one going on comes back, the ones before it go to History. */
   loadHistory: (rootDir: string) => Promise<void>;
   /** Leaves the current selection out of the next message (or takes it back in). */
   toggleSelection: () => void;
+  /** Follow Claude: the views go where it edits (`rae.agentFollow`). */
+  follow: boolean;
+  setFollow: (on: boolean) => void;
+  /** The file Claude is editing (project-relative): the last edited this turn. */
+  activeFile?: string;
+  /** Node ids in the files of the last refresh (cleared after FRESH_MS). */
+  fresh: string[];
+  /** The last tick (views react to `tick.n`). */
+  tick?: Tick;
+  /** Files marked reviewed in the changes list (client state only: nothing is re-baselined). */
+  reviewed: string[];
+  toggleReviewed: (path: string) => void;
+  /** The composer's mode, agent ("" = default) and model ("" = default). */
+  mode: AgentMode;
+  setMode: (mode: AgentMode) => void;
+  agentName: string;
+  setAgentName: (name: string) => void;
+  modelChoice: string;
+  setModelChoice: (model: string) => void;
+  /** Skills switched off for the open project. */
+  skillsOff: string[];
+  setSkillOff: (name: string, off: boolean) => void;
+  /** Revise was pressed on a plan: the composer asks what should change. */
+  revising: boolean;
+  revise: () => void;
+  /** Text put in the composer from elsewhere (a skill's Use): taken by the composer. */
+  insert?: { text: string; n: number };
+  insertText: (text: string) => void;
+  /** A loop running: where it is (the pill, Stop loop). */
+  loopRun?: { iteration: number; max: number; phase: LoopPhase };
+  /** Adds a loop divider to the conversation. */
+  addLoopItem: (item: Omit<Extract<AgentItem, { kind: "loop" }>, "kind">) => void;
 }
 
 let turn: AbortController | undefined;
+/** Texts put in the composer so far (each `insert` is told apart by its number). */
+let inserts = 0;
 
 export const useAgent = create<AgentState>((set, get) => ({
   ...EMPTY_CONVERSATION,
+  follow: readSetting(FOLLOW_KEY, true),
+  fresh: [],
+  mode: ((m) => (MODES.includes(m as AgentMode) ? (m as AgentMode) : "edit"))(readSetting<string>(MODE_KEY, "edit")),
+  agentName: "",
+  modelChoice: ((m) => (MODEL_CHOICES.includes(m) ? m : ""))(readSetting<string>(MODEL_KEY, "")),
+  skillsOff: [],
+  revising: false,
   open: readSetting(OPEN_KEY, false),
   running: false,
   refs: [],
@@ -234,7 +378,37 @@ export const useAgent = create<AgentState>((set, get) => ({
   past: [],
   historyOpen: false,
 
-  showHistory: (historyOpen, viewing) => set({ historyOpen, viewing: historyOpen ? viewing : undefined }),
+  showHistory: (historyOpen, viewing) => set({ historyOpen, viewing: historyOpen ? viewing : undefined, ...(historyOpen ? { libraryOpen: false } : {}) }),
+  libraryOpen: false,
+  showLibrary: (libraryOpen) => set({ libraryOpen, ...(libraryOpen ? { historyOpen: false, viewing: undefined } : {}) }),
+
+  setFollow: (follow) => {
+    writeSetting(FOLLOW_KEY, follow);
+    set({ follow });
+  },
+  toggleReviewed: (path) => set((s) => ({ reviewed: s.reviewed.includes(path) ? s.reviewed.filter((p) => p !== path) : [...s.reviewed, path] })),
+  setMode: (mode) => {
+    writeSetting(MODE_KEY, mode);
+    set({ mode, ...(mode !== "plan" ? { revising: false } : {}) });
+  },
+  setAgentName: (agentName) => set({ agentName }),
+  setModelChoice: (modelChoice) => {
+    writeSetting(MODEL_KEY, modelChoice || undefined);
+    set({ modelChoice });
+  },
+  setSkillOff: (name, off) => {
+    const root = useExplorer.getState().snapshot?.rootDir;
+    if (!root) return;
+    const all = readSetting<Record<string, string[]>>(SKILLS_OFF_KEY, {});
+    const now = (all[root] ?? []).filter((n) => n !== name);
+    if (off) now.push(name);
+    const { [root]: _, ...rest } = all;
+    writeSetting(SKILLS_OFF_KEY, now.length ? { ...rest, [root]: now } : rest);
+    set({ skillsOff: now });
+  },
+  revise: () => set((s) => ({ revising: true, focusToken: s.focusToken + 1 })),
+  insertText: (text) => set((s) => ({ insert: { text, n: ++inserts }, focusToken: s.focusToken + 1, historyOpen: false, libraryOpen: false })),
+  addLoopItem: (item) => set((s) => ({ items: [...s.items, { kind: "loop", ...item }] })),
 
   loadHistory: async (rootDir) => {
     if (get().running) return; // a turn is going on: its conversation stays (loaded once it ends)
@@ -252,10 +426,11 @@ export const useAgent = create<AgentState>((set, get) => ({
         project: rootDir,
         historyFor: rootDir,
         viewing: undefined,
+        skillsOff: skillsOffFor(rootDir),
       });
     } catch {
       // the history can't be read: a fresh conversation, saved from now on
-      set({ ...EMPTY_CONVERSATION, conversationId: newId(), startedAt: undefined, past: [], project: rootDir, historyFor: rootDir });
+      set({ ...EMPTY_CONVERSATION, conversationId: newId(), startedAt: undefined, past: [], project: rootDir, historyFor: rootDir, skillsOff: skillsOffFor(rootDir) });
     }
   },
 
@@ -273,10 +448,11 @@ export const useAgent = create<AgentState>((set, get) => ({
     }
   },
 
-  send: async (prompt) => {
+  send: async (prompt, over = {}) => {
     const text = prompt.trim();
     const first = useExplorer.getState().snapshot;
-    if (!text || !first || get().running) return;
+    const stopped: TurnOutcome = { ok: false, stopped: true };
+    if (!text || !first || get().running) return stopped;
     // another project: its own conversation (kept with it) comes back first
     if (get().historyFor !== first.rootDir) await get().loadHistory(first.rootDir);
     if (!get().startedAt) set({ startedAt: new Date().toISOString() });
@@ -287,29 +463,54 @@ export const useAgent = create<AgentState>((set, get) => ({
       await openView(first.rootDir, { kind: "worktree" }, { refresh: false }).catch(() => {});
     }
     const { snapshot, snapshotName } = useExplorer.getState();
-    if (!snapshot) return;
+    if (!snapshot) return stopped;
     const follow = !isComparison(snapshot) && !snapshot.commit;
     turn = new AbortController();
     // what's attached, then what's selected on the diagram (unless left out), each once
     const selection = useExplorer.getState().selection;
     const selected = get().selectionOff === selectionKey(selection) ? [] : selectionRefs(snapshot, selection, get().refs).slice(0, SELECTION_MAX);
     const refs = [...get().refs, ...selected];
-    set((s) => ({ running: true, refs: [], selectionOff: undefined, items: [...s.items, { kind: "user", text, ...(refs.length ? { refs } : {}) }] }));
+    const mode = over.mode ?? get().mode;
+    const agent = over.agent ?? (get().agentName || undefined);
+    const resume = over.resume === null ? undefined : (over.resume ?? get().sessionId);
+    const model = get().modelChoice || undefined;
+    const skillsOff = get().skillsOff;
+    set((s) => ({ running: true, refs: [], selectionOff: undefined, revising: false, activeFile: undefined, items: [...s.items, { kind: "user", text, ...(refs.length ? { refs } : {}), ...(agent ? { agent } : {}) }] }));
+    let outcome: TurnOutcome = { ok: false, stopped: false };
+    let lastText: string | undefined;
     try {
       await runAgentTurn(
-        { path: snapshot.rootDir, prompt: withRefs(text, refs), resume: get().sessionId, ...(follow && snapshotName ? { snapshot: snapshotName, baseline: get().baseline?.id } : {}) },
+        {
+          path: snapshot.rootDir,
+          prompt: withRefs(text, refs),
+          resume,
+          mode,
+          ...(agent ? { agent } : {}),
+          ...(model ? { model } : {}),
+          ...(skillsOff.length ? { skillsOff } : {}),
+          ...(follow && snapshotName ? { snapshot: snapshotName, baseline: get().baseline?.id } : {}),
+        },
         (e) => {
           if (e.type === "refresh") void followRefresh(e);
-          set((s) => reduceAgent(s, e));
+          if (e.type === "text") lastText = e.text;
+          if (e.type === "result") outcome = { ok: e.ok, stopped: false };
+          if (e.type === "cancelled") outcome = { ok: false, stopped: true };
+          set((s) => ({ ...reduceAgent(s, e), activeFile: nextActiveFile(s.activeFile, e) }));
         },
         turn.signal,
       );
     } catch (e) {
       if (!turn?.signal.aborted) set((s) => reduceAgent(s, { type: "error", message: (e as Error).message }));
+      outcome = { ok: false, stopped: !!turn?.signal.aborted };
     } finally {
       turn = undefined;
-      set((s) => ({ running: false, ...(s.draft ? reduceAgent(s, { type: "done" }) : {}) }));
+      set((s) => ({ running: false, activeFile: undefined, ...(s.draft ? reduceAgent(s, { type: "done" }) : {}) }));
     }
+    // a plan ends a turn well, whatever followed it
+    const items = get().items;
+    const end = items.at(-1);
+    if (end?.kind === "end" && end.plan) outcome = { ok: true, stopped: false };
+    return { ...outcome, lastText };
   },
 
   // the server stops the session; the stream then ends by itself (cancelled, done)
@@ -356,26 +557,32 @@ export const useAgent = create<AgentState>((set, get) => ({
 
   keep: () => {
     const n = get().changed.length;
-    set((s) => ({ baseline: undefined, changed: [], items: [...s.items, { kind: "note", text: `Kept Claude's changes to ${n} ${n === 1 ? "file" : "files"}. The diagram compares with the project as it is now from the next message on.` }] }));
+    set((s) => ({ baseline: undefined, changed: [], reviewed: [], items: [...s.items, { kind: "note", text: `Kept Claude's changes to ${n} ${n === 1 ? "file" : "files"}. The diagram compares with the project as it is now from the next message on.` }] }));
     void clearChanges();
   },
 
-  discard: async () => {
+  discard: async (files) => {
     const { baseline, running } = get();
     const dir = useExplorer.getState().snapshot?.rootDir;
-    if (!baseline || running || !dir || get().discarding) return;
+    if (!baseline || running || !dir || get().discarding) return "Not now";
     set({ discarding: true });
     try {
-      const res = await fetch("/api/agent/discard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: dir, baseline: baseline.id }) });
+      const res = await fetch("/api/agent/discard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: dir, baseline: baseline.id, ...(files ? { files } : {}) }) });
       const data = (await res.json().catch(() => ({}))) as { restored?: string[]; error?: string };
       if (!res.ok || !data.restored) throw new Error(data.error ?? `Discard failed (${res.status})`);
       const n = data.restored.length;
       const time = new Date(baseline.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      set((s) => ({ changed: [], items: [...s.items, { kind: "note", text: n ? `Discarded Claude's changes: ${n} ${n === 1 ? "file" : "files"} put back as they were at ${time}.` : "Nothing to discard: the files are as they were." }] }));
+      const back = new Set(data.restored);
+      set((s) => ({
+        changed: files ? s.changed.filter((f) => !back.has(f) && !files.includes(f)) : [],
+        reviewed: files ? s.reviewed.filter((f) => !files.includes(f)) : [],
+        items: [...s.items, { kind: "note", text: n ? `Discarded Claude's changes: ${n} ${n === 1 ? "file" : "files"} put back as they were at ${time}.` : "Nothing to discard: the files are as they were." }],
+      }));
       // the files changed on disk: the project read again (quietly), without Claude's changes on it
       void read(dir, {}, true);
     } catch (e) {
-      set((s) => reduceAgent(s, { type: "error", message: (e as Error).message }));
+      if (!files) set((s) => reduceAgent(s, { type: "error", message: (e as Error).message }));
+      return (e as Error).message;
     } finally {
       set({ discarding: false });
     }
@@ -436,25 +643,30 @@ export function toRecord(s: Conversation & { conversationId: string; startedAt?:
     ...(s.sessionId ? { sessionId: s.sessionId } : {}),
     ...(s.baseline ? { baseline: s.baseline } : {}),
     ...(s.changed.length ? { changed: s.changed } : {}),
+    ...(s.todos?.length ? { todos: s.todos } : {}),
   };
 }
 
 /** A kept conversation back in the panel. A question that was waiting when it was saved can't be answered any more: denied. */
 export function fromRecord(r: AgentConversationRecord) {
   const items = (r.items as AgentItem[]).map((it) => (it.kind === "permission" && it.state === "waiting" ? { ...it, state: "denied" as const } : it.kind === "tool" && it.status === "running" ? { ...it, status: "failed" as const } : it));
-  return { conversationId: r.id, startedAt: r.startedAt, items, sessionId: r.sessionId, baseline: r.baseline, changed: r.changed ?? [] };
+  return { conversationId: r.id, startedAt: r.startedAt, items, sessionId: r.sessionId, baseline: r.baseline, changed: r.changed ?? [], todos: r.todos };
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 /** Saves the project's conversations now. */
-function saveNow() {
+function saveNow(keepalive = false) {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   const s = useAgent.getState();
   if (!s.historyFor) return;
   const history: AgentHistory = { ...(s.items.length ? { current: toRecord(s) } : {}), past: s.past };
-  void fetch("/api/agent/history", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: s.historyFor, history }) }).catch(() => {});
+  const body = JSON.stringify({ path: s.historyFor, history });
+  // keepalive (the page going away) carries at most 64 KB: a bigger history goes as usual
+  void fetch("/api/agent/history", { method: "PUT", headers: { "Content-Type": "application/json" }, body, keepalive: keepalive && body.length < 60_000 }).catch(() => {});
 }
+// a reload (or the window closing) right after a turn: what's waiting is saved on the way out
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => saveTimer && saveNow(true));
 /** Saves a moment after a change (a turn's events come in bursts). */
 function scheduleSave() {
   clearTimeout(saveTimer);
@@ -462,7 +674,7 @@ function scheduleSave() {
 }
 
 useAgent.subscribe((s, prev) => {
-  if (s.historyFor && (s.items !== prev.items || s.past !== prev.past || s.sessionId !== prev.sessionId || s.baseline !== prev.baseline || s.changed !== prev.changed)) scheduleSave();
+  if (s.historyFor && (s.items !== prev.items || s.past !== prev.past || s.sessionId !== prev.sessionId || s.baseline !== prev.baseline || s.changed !== prev.changed || s.todos !== prev.todos)) scheduleSave();
   // a turn ended while another project was opened: that one's conversation comes now
   if (prev.running && !s.running) {
     const root = useExplorer.getState().snapshot?.rootDir;

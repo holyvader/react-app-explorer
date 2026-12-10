@@ -1,6 +1,8 @@
 import { ActionIconButton, Button, ContextMenu, type MenuEntry, Select, Spinner } from "@rae/design-system";
 import { IconBack, IconForward, IconInspect, IconPlay, IconRestart, IconViewPreview } from "@rae/design-system/icons";
 import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae/schema";
+import { useAgent } from "../../lib/agent.ts";
+import { freshOnScreen } from "../../lib/followClaude.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkerAnswers } from "../../lib/codeEditor.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf, sourceOf } from "../../lib/diff.ts";
@@ -230,6 +232,17 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
     const ids = [...matchedRef.current].filter(([, n]) => n === shown || snapshot.nodes[n]?.moduleId === shown).map(([id]) => id);
     if (ids.length) send({ rae: "preview", type: "highlight", ids });
   }, [shown, snapshot]);
+
+  // Follow Claude: after each tick, its fresh components on screen flash in the diff colour (never
+  // scrolling the page, at most PREVIEW_MAX, none in a burst)
+  const tickN = useAgent((s) => s.tick?.n);
+  useEffect(() => {
+    const { tick, follow } = useAgent.getState();
+    if (!tickN || !tick || tick.burst || !follow) return;
+    const ids = freshOnScreen(matchedRef.current, tick.ids, snapshot);
+    if (ids.length) send({ rae: "preview", type: "highlight", ids, tone: "change", scroll: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per tick, on the snapshot it came with
+  }, [tickN]);
 
   // changed components on screen (each once, however many instances), removed ones in the diff
   const removed = useMemo(() => Object.values(snapshot.nodes).filter((n) => n.kind === "component" && changeOf(snapshot, n.id) === "removed").length, [snapshot]);

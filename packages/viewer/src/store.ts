@@ -42,6 +42,8 @@ export interface DiagramState {
 const HISTORY_LIMIT = 100;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let appearTimer: ReturnType<typeof setTimeout> | undefined;
+/** The last "Claude added N elements" notice: not repeated on every refresh of a turn (D9). */
+let lastFollowNotice: string | undefined;
 /** How long an element a Claude edit adds takes to fade in (canvas.css `rae-appear`). */
 /** An added element's fade-in (canvas.css .rae-appear): its relations fade after it. */
 export const APPEAR_MS = MOTION.hover + MOTION.panel;
@@ -221,7 +223,8 @@ interface ExplorerState {
    * declare beside it (up to the confirmation limit), and the view glides to what they touched. Not an
    * undo step.
    */
-  followSnapshot: (snapshot: Snapshot, name: string, files: string[]) => void;
+  /** `follow`: the view glides to what the edit touched (Follow Claude on); otherwise it stays. */
+  followSnapshot: (snapshot: Snapshot, name: string, files: string[], follow?: boolean) => void;
   setScan: (scan: ScanState | undefined) => void;
   /** No snapshot loaded (e.g. the last one was deleted). */
   unloadSnapshot: () => void;
@@ -511,7 +514,8 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       set({ snapshot, index: buildIndex(snapshot) });
     },
 
-    followSnapshot: (snapshot, name, files) => {
+    followSnapshot: (snapshot, name, files, follow = true) => {
+      if (!files.length) lastFollowNotice = undefined;
       const s = get();
       if (s.snapshotName !== name || !s.snapshot) return; // the user moved on to another snapshot
       const before = s.snapshot;
@@ -539,8 +543,13 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       }
       // the view glides to what this edit touched (only as far as needed: it stays when that's in view)
       const touched = visible.filter((id) => !isFolder(id) && changed.has(snapshot.nodes[id]?.filePath ?? ""));
-      redraw({ snapshot, index, visible, selection, selectedId, ...(touched.length && !s.focusId ? { fitIds: touched } : {}) }, added[0] ?? null);
-      if (added.length < toAdd.length) get().notify(`Claude added ${toAdd.length} elements: ${added.length} are on the diagram. Add the rest from the picker.`);
+      redraw({ snapshot, index, visible, selection, selectedId, ...(follow && touched.length && !s.focusId ? { fitIds: touched } : {}) }, added[0] ?? null);
+      if (added.length < toAdd.length) {
+        // said once per turn (D9): not on every refresh while Claude works
+        const msg = `Claude added ${toAdd.length} elements: ${added.length} are on the diagram. Add the rest from the picker.`;
+        if (msg !== lastFollowNotice) get().notify(msg);
+        lastFollowNotice = msg;
+      }
     },
 
     setScan: (scan) => set({ scan }),

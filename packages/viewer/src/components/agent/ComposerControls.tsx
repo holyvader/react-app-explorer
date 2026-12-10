@@ -1,0 +1,193 @@
+import { ActionIconButton, Box, Button, Flex, Input, Popover, Select, type SelectOption, SwitchField, Text, textPx } from "@rae/design-system";
+import { IconMore, IconRepeat } from "@rae/design-system/icons";
+import { useEffect, useMemo, useState } from "react";
+import { type AgentItem, MODEL_CHOICES, useAgent } from "../../lib/agent.ts";
+import { useLibrary } from "../../lib/agentLibrary.ts";
+import { DEFAULT_MAX, type LoopConfig, type LoopUntil, MAX_ITERATIONS, saveScenario, savedScenarios, useLoop } from "../../lib/agentLoop.ts";
+import { useScripts } from "../../lib/scripts.ts";
+import { useExplorer } from "../../store.ts";
+
+/*
+ * The composer's row under the message box: Mode (in AgentPanel), the Agent picker and "…" (Model and
+ * Loop); the loop's dividers in the conversation; the hidden live region that says how things ended.
+ */
+
+const MODEL_OPTIONS: SelectOption[] = [{ value: "", label: "Default" }, ...MODEL_CHOICES.map((m) => ({ value: m, label: m[0]!.toUpperCase() + m.slice(1) }))];
+const BUILT_IN_SCENARIOS = { script: "Fix until a script passes", review: "Implement → review → fix" };
+
+/** A loop's step as a divider: centred text between rules, coloured by how it went. */
+export function LoopDivider({ item }: { item: Extract<AgentItem, { kind: "loop" }> }) {
+  const color = item.phase === "passed" ? "diff.added.fg" : item.phase === "failed" ? "diff.removed.fg" : item.phase === "max" || item.phase === "stopped" ? "fg.muted" : "fg.subtle";
+  const ended = item.phase === "passed" || item.phase === "max" || item.phase === "stopped";
+  const text = (ended ? (item.detail ?? "Loop ended") : `Iteration ${item.iteration}/${item.max}${item.detail ? ` · ${item.detail}` : " · working"}`).replace(/`/g, "");
+  return (
+    <Flex align="center" gap="2" color={color} fontSize={textPx(11.5)} role="separator" aria-label={text} data-loop={item.phase}>
+      <Box flex="1" borderTopWidth="1px" borderColor="border.muted" />
+      <IconRepeat size={12} />
+      <Text as="span" textAlign="center">
+        {text}
+      </Text>
+      <Box flex="1" borderTopWidth="1px" borderColor="border.muted" />
+    </Flex>
+  );
+}
+
+/** The composer's Agent picker: Default, then built-in, project and user agents (read again when it's opened). */
+export function AgentPicker({ disabled }: { disabled: boolean }) {
+  const root = useExplorer((s) => s.snapshot?.rootDir);
+  const lib = useLibrary((s) => s.lib);
+  const name = useAgent((s) => s.agentName);
+  useEffect(() => {
+    if (root) void useLibrary.getState().load(root);
+  }, [root]);
+  const options: SelectOption[] = [
+    { value: "", label: "Default" },
+    ...(lib?.agents ?? []).map((a) => ({ value: a.name, label: a.name, group: a.source === "builtin" ? "Built-in" : a.source === "project" ? "Project" : "User" })),
+  ];
+  // an agent picked before that's gone now: still shown, so the select says what will be sent
+  if (name && !options.some((o) => o.value === name)) options.push({ value: name, label: name });
+  const reload = () => root && void useLibrary.getState().load(root, true);
+  return (
+    <Box onPointerDownCapture={reload} onFocusCapture={reload}>
+      <Select size="xs" label="Agent" width="150px" value={name} onValueChange={(v) => useAgent.getState().setAgentName(v)} options={options} disabled={disabled} />
+    </Box>
+  );
+}
+
+/** Model and loop ("…" at the composer row's end). */
+export function MoreOptions({ disabled }: { disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const model = useAgent((s) => s.modelChoice);
+  const armed = useLoop((s) => s.armed);
+  const root = useExplorer((s) => s.snapshot?.rootDir);
+  const scripts = useScripts((s) => s.info?.scripts);
+  const lib = useLibrary((s) => s.lib);
+  const [naming, setNaming] = useState<string>();
+  const [saved, setSaved] = useState(0);
+  const scriptNames = Object.keys(scripts ?? {});
+  const defaultScript = scriptNames.includes("typecheck") ? "typecheck" : scriptNames.includes("test") ? "test" : scriptNames[0];
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `saved` re-reads the setting
+  const scenarios = useMemo(() => savedScenarios(root), [root, saved]);
+  const arm = (c: LoopConfig | undefined) => useLoop.getState().arm(c);
+  const loop = armed;
+  const untilValue = loop ? (loop.until.kind === "script" ? `script:${loop.until.script}` : `agent:${loop.until.agent}`) : "";
+  const untilOptions: SelectOption[] = [
+    ...scriptNames.map((n) => ({ value: `script:${n}`, label: n, group: "Scripts" })),
+    ...(lib?.agents ?? []).map((a) => ({ value: `agent:${a.name}`, label: a.name, group: "Reviewers" })),
+  ];
+  if (!untilOptions.some((o) => o.value === "agent:reviewer")) untilOptions.push({ value: "agent:reviewer", label: "reviewer", group: "Reviewers" });
+  if (loop && !untilOptions.some((o) => o.value === untilValue)) untilOptions.push({ value: untilValue, label: untilValue.replace(/^\w+:/, "") });
+  const scenarioValue = !loop ? "" : (scenarios.find((sc) => sc.max === loop.max && JSON.stringify(sc.until) === JSON.stringify(loop.until))?.name ?? (loop.until.kind === "script" ? "script" : "review"));
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      label="Model and loop"
+      placement="top-end"
+      width="300px"
+      trigger={
+        <Box display="inline-flex" ml="auto">
+          <ActionIconButton label="More options" icon={<IconMore />} size="xs" color="fg.subtle" aria-pressed={open} disabled={disabled} />
+        </Box>
+      }
+    >
+      <Flex direction="column" gap="3" p="3" fontSize={textPx(12)}>
+        <Box>
+          <Text mb="1" color="fg.muted" fontWeight="medium">
+            Model
+          </Text>
+          <Select size="xs" label="Model" value={model} onValueChange={(v) => useAgent.getState().setModelChoice(v)} options={MODEL_OPTIONS} />
+        </Box>
+        <SwitchField
+          label="Repeat until a check passes"
+          ariaLabel="Loop"
+          size="xs"
+          px="0"
+          checked={!!loop}
+          onCheckedChange={(on) => arm(on ? (defaultScript ? { until: { kind: "script", script: defaultScript }, max: DEFAULT_MAX } : { until: { kind: "review", agent: "reviewer" }, max: DEFAULT_MAX }) : undefined)}
+        />
+        {loop && (
+          <>
+            <Box>
+              <Text mb="1" color="fg.muted">
+                Scenario
+              </Text>
+              <Select
+                size="xs"
+                label="Scenario"
+                value={scenarioValue}
+                onValueChange={(v) => {
+                  const sc = scenarios.find((x) => x.name === v);
+                  if (sc) arm({ until: sc.until, max: sc.max });
+                  else if (v === "script") arm({ until: { kind: "script", script: defaultScript ?? "test" }, max: loop.max });
+                  else arm({ until: { kind: "review", agent: "reviewer" }, max: loop.max });
+                }}
+                options={[{ value: "script", label: BUILT_IN_SCENARIOS.script }, { value: "review", label: BUILT_IN_SCENARIOS.review }, ...scenarios.map((sc) => ({ value: sc.name, label: sc.name, group: "Saved" }))]}
+              />
+            </Box>
+            <Box>
+              <Text mb="1" color="fg.muted">
+                Until
+              </Text>
+              <Select
+                size="xs"
+                label="Until"
+                value={untilValue}
+                onValueChange={(v) => {
+                  const until: LoopUntil = v.startsWith("script:") ? { kind: "script", script: v.slice(7) } : { kind: "review", agent: v.slice(6) };
+                  arm({ ...loop, until });
+                }}
+                options={untilOptions}
+              />
+            </Box>
+            <Box>
+              <Text mb="1" color="fg.muted">
+                Max iterations
+              </Text>
+              <Select size="xs" label="Max iterations" value={String(loop.max)} onValueChange={(v) => arm({ ...loop, max: Number(v) })} options={Array.from({ length: MAX_ITERATIONS }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))} />
+            </Box>
+            {naming === undefined ? (
+              <Button size="2xs" variant="ghost" alignSelf="flex-start" onClick={() => setNaming("")}>
+                Save as scenario…
+              </Button>
+            ) : (
+              <Flex
+                as="form"
+                gap="2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!root || !naming.trim()) return;
+                  saveScenario(root, { name: naming.trim(), ...loop });
+                  setNaming(undefined);
+                  setSaved((n) => n + 1);
+                }}
+              >
+                <Input size="xs" aria-label="Scenario name" placeholder="Name" value={naming} onChange={(e) => setNaming(e.target.value)} autoFocus />
+                <Button size="xs" type="submit" disabled={!naming.trim()}>
+                  Save
+                </Button>
+              </Flex>
+            )}
+          </>
+        )}
+      </Flex>
+    </Popover>
+  );
+}
+
+/** Outcomes, said once for screen readers (the pill isn't live). */
+export function Announcer() {
+  const text = useAgent((s) => {
+    if (s.running) return s.items.some((it) => it.kind === "permission" && it.state === "waiting") ? "Claude needs your permission." : "";
+    const last = s.items.at(-1);
+    if (!last) return "";
+    if (last.kind === "loop") return last.phase === "passed" ? `Loop ${(last.detail ?? "passed").toLowerCase()}.` : last.phase === "stopped" || last.phase === "max" ? `${last.detail ?? "Loop stopped"}.` : "";
+    if (last.kind === "end") return last.plan ? "Plan ready." : last.ok ? `Done.${s.changed.length ? ` Claude changed ${s.changed.length} ${s.changed.length === 1 ? "file" : "files"}.` : ""}` : "";
+    return "";
+  });
+  return (
+    <Box role="status" aria-live="polite" position="absolute" width="1px" height="1px" overflow="hidden" css={{ clip: "rect(0 0 0 0)", whiteSpace: "nowrap" }}>
+      {text}
+    </Box>
+  );
+}

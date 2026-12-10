@@ -31,6 +31,7 @@ import {
 } from "../../lib/codeEditor.ts";
 import { editorHooks, FROM_DISK, keyOf, minimalChange, reformatCurrent, session, stateKey } from "../../lib/codeEditorSession.ts";
 import { useAgent } from "../../lib/agent.ts";
+import { useCodeFollow } from "../../lib/codeFollow.ts";
 import { keyHint } from "../../lib/keymap.ts";
 import { copyText, groups, importStatement, showInSubmenu } from "../menus/elementMenu.tsx";
 import { editorLanguage } from "../../lib/editorThemes.ts";
@@ -85,6 +86,7 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
   const reveal = useCodeEditor((s) => s.reveal);
   const peek = useCodeEditor((s) => (s.peek?.file === file ? s.peek : undefined));
   const marks = useDiffMarks(snapshot, file, loaded?.text);
+  const followScroll = useCodeFollow((s) => s.scrollTo === file);
   const editable = checkerAnswers(snapshot);
 
   // one view per editor group
@@ -165,12 +167,17 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
   }, [snapshot, loaded, skey, editable]);
 
-  // diff marks while comparing
+  // diff marks while comparing; following Claude, its first change scrolled to (⅓ down)
   useEffect(() => {
     const view = viewRef.current;
     if (view && shown()) view.dispatch({ effects: setDiffMarks.of(marks ?? null) });
+    if (view && shown() && marks?.size && useCodeFollow.getState().scrollTo === file) {
+      useCodeFollow.setState({ scrollTo: undefined });
+      const first = Math.min(...marks.keys());
+      if (first <= view.state.doc.lines) view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.line(first).from, { y: "start", yMargin: view.dom.clientHeight / 3 }) });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
-  }, [marks, loaded, skey]);
+  }, [marks, loaded, skey, followScroll]);
 
   // a jump (or the tab shown again) in this group: the caret there, its line in view (in the middle when out of sight)
   useEffect(() => {
@@ -319,25 +326,30 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
 }
 
 
-/** While comparing: each head line's change against the base (the file's version compared against). */
+/**
+ * While comparing, or with Claude's changes on the working tree (against "before Claude"): each line's
+ * change against the base (the file's version compared against).
+ */
 function useDiffMarks(snapshot: Snapshot, file: string, text: string | undefined): Map<number, DiffMark> | undefined {
   const diff = snapshot.diff;
-  const comparing = isComparison(snapshot) && !!diff;
+  const comparing = !!diff && (isComparison(snapshot) || (!!diff.session && !!diff.compared));
   const baseSha = diff?.compared;
-  const [base, setBase] = useState<{ key: string; text?: string; missing?: boolean }>();
+  const [base, setBase] = useState<{ key: string; text?: string; missing?: boolean; failed?: boolean }>();
   const key = `${snapshot.rootDir}|${baseSha}|${file}`;
   useEffect(() => {
     if (!comparing || !baseSha) return;
     let live = true;
     fetchSource(snapshot.rootDir, baseSha, file)
       .then((r) => live && setBase({ key, text: r.text, missing: r.missing }))
-      .catch(() => live && setBase({ key, missing: true }));
+      // Claude's baseline commit may be gone (git gc): no marks, no error
+      .catch(() => live && setBase(diff?.session ? { key, failed: true } : { key, missing: true }));
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `diff.session` is read once per key
   }, [comparing, baseSha, key, snapshot.rootDir, file]);
   return useMemo(() => {
-    if (!comparing || text === undefined || base?.key !== key) return undefined;
+    if (!comparing || text === undefined || base?.key !== key || base.failed) return undefined;
     const head = text.replace(/\r/g, "").split("\n");
     const marks = new Map<number, DiffMark>();
     // a file the base didn't have: all of it added
