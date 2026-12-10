@@ -59,3 +59,4 @@ export { SegmentedControl, type SegmentOption, SegmentedToggles, type ToggleItem
 export { ProgressBar, type ProgressBarProps } from "./components/ProgressBar.tsx";
 export { BrandMark } from "./components/BrandMark.tsx";
 export { ColorField, type ColorFieldProps } from "./components/ColorField.tsx";
+export { FormField, type FormFieldProps } from "./components/FormField.tsx";

@@ -91,6 +91,18 @@ description: Build, run or change the desktop app (Electron, packages/desktop) a
 - The Claude panel's conversations are kept per project (`scanner/src/agentHistory.ts`, GET / PUT
   /api/agent/history): one JSON file per project (sha1 of its real path) in `agent-history/` next to the
   snapshots folder (dev: `.explorer/agent-history/`), at most 50 past ones and 16 MB, written atomically.
+- The agents and skills Claude Code reads (`scanner/src/agentLibrary.ts`, `libraryRequest`): GET
+  /api/agent/library?path= lists `.claude/agents/*.md` and `.claude/skills/*/SKILL.md` of the project (editable)
+  and of `~/.claude` (read-only), plus four built-ins passed as `agents`; POST /library/save | /library/delete
+  write only inside the project's `.claude/` (names `^[a-z0-9][a-z0-9-]{0,63}$`, no symlinks on the path, create
+  via O_EXCL + link → 409 when it exists, 409 while Claude works). Both servers call the same handler.
+- Turns take `mode` (ask → default + no edit/Bash tools, plan → plan, edit → acceptEdits), `agent`,
+  `skillsOff` (→ `settings.skillOverrides`). In plan mode `ExitPlanMode` becomes a `plan` event and the turn is
+  interrupted (it ends as "Plan ready"); TodoWrite becomes `todos` events.
+- **Fake agent** (`scanner/src/fakeAgent.ts`): `RAE_FAKE_AGENT=1` (exactly "1") replaces the SDK's `query` —
+  no login, no network. Every turn echoes its options (`fake-options {…}`) and acts on directives in the prompt:
+  `[[write path]]`, `[[bash cmd]]`, `[[plan]]`, `[[todos]]`, `[[verdict done|changes]]`, `[[sleep ms]]`, each with
+  an optional `turn=N` (a loop's iteration / review round). GET /api/agent says `fake: true`.
 - **Code view navigation** (`/api/code/<op>`, `scanner/src/codeNav.ts`; `buffer` and `save` are POSTs with a JSON body, which both servers parse and pass to `codeRequest`): a long-lived tsgo `API` per project folder (through `tsgoPath()`, so the packaged binary + its lib files), closed after 10 min idle and on SIGTERM (`closeCodeNav`). Same route in the Vite plugin.
 - Revert all changes (branch chip → "Revert all changes…", `scanner/src/revert.ts`): GET /api/git/changes lists
   every uncommitted change in the project folder (untracked too, `.explorer/` out); POST /api/git/revert saves a

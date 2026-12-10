@@ -78,9 +78,11 @@ export interface CanvasNodesInput {
   bigFile: { lines: number; functions: number };
   /** Elements fading in (a Claude edit just added them). */
   appearing: ReadonlySet<string>;
+  /** The file Claude is editing (project-relative): its file card or frame wears `data-ai="editing"`. */
+  editingFile?: string;
 }
 
-export function useCanvasNodes({ snapshot, index, placed, filter, showDiff, collapse, selection, related, bigFile, review, appearing }: CanvasNodesInput): ElementFlowNode[] {
+export function useCanvasNodes({ snapshot, index, placed, filter, showDiff, collapse, selection, related, bigFile, review, appearing, editingFile }: CanvasNodesInput): ElementFlowNode[] {
   // Scanned elements (files + declarations) under each folder, for folder headers.
   const scannedUnder = useMemo(() => {
     const counts = new Map<string, number>();
@@ -229,5 +231,13 @@ export function useCanvasNodes({ snapshot, index, placed, filter, showDiff, coll
     () => (appearing.size ? selectedNodes.map((n) => (appearing.has(n.id) ? ({ ...n, className: n.className ? `${n.className} rae-appear` : "rae-appear" } as ElementFlowNode) : n)) : selectedNodes),
     [selectedNodes, appearing],
   );
-  return appearingNodes;
+  // The file Claude is editing: its module card or frame only (a merged file's node too), so the
+  // outline marks the file, not every declaration in it
+  return useMemo(() => {
+    if (!editingFile || !snapshot) return appearingNodes;
+    return appearingNodes.map((n) => {
+      const node = n.data.node;
+      return node && node.filePath === editingFile && (node.kind === "module" || node.file) ? ({ ...n, data: { ...n.data, ai: "editing" } } as ElementFlowNode) : n;
+    });
+  }, [appearingNodes, editingFile, snapshot]);
 }

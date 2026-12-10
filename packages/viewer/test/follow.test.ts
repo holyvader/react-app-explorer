@@ -59,8 +59,22 @@ describe("followSnapshot (the diagram while Claude edits)", () => {
     expect(s.graph.elements.map((e) => e.id)).not.toContain("src/Old.tsx");
   });
 
-  test("ignored once another snapshot is open; capped at the confirmation limit", () => {
-    useExplorer.getState().followSnapshot(snap(["src/X.tsx"]), "other.json", ["src/X.tsx"]);
+  test("the same working tree read again under another name meanwhile is followed under the new name", () => {
+    // the open copy was replaced by a quiet re-read (the start's, the watcher's): Claude's refresh names the new file
+    useExplorer.getState().followSnapshot(snap(["src/App.tsx", "src/Old.tsx", "src/Hello.tsx"]), "newer.json", ["src/Hello.tsx"]);
+    expect(useExplorer.getState().snapshotName).toBe("newer.json");
+    expect(useExplorer.getState().visible).toContain("src/Hello.tsx");
+    // another project, or a branch of this one, on screen: ignored
+    const other = { ...snap(["src/X.tsx"]), rootDir: "/elsewhere" } as Snapshot;
+    useExplorer.getState().followSnapshot(other, "x.json", ["src/X.tsx"]);
+    expect(useExplorer.getState().snapshotName).toBe("newer.json");
+    useExplorer.getState().setSnapshot({ ...snap(["src/App.tsx"]), commit: { ref: "main" } } as unknown as Snapshot, "branch.json");
+    useExplorer.getState().followSnapshot(snap(["src/App.tsx", "src/Y.tsx"]), "wt.json", ["src/Y.tsx"]);
+    expect(useExplorer.getState().snapshotName).toBe("branch.json");
+  });
+
+  test("ignored once another project is open; capped at the confirmation limit", () => {
+    useExplorer.getState().followSnapshot({ ...snap(["src/X.tsx"]), rootDir: "/other" } as Snapshot, "other.json", ["src/X.tsx"]);
     expect(useExplorer.getState().visible).toEqual(["src/App.tsx", "src/Old.tsx"]);
 
     useExplorer.setState({ confirmAbove: 2 });
@@ -69,6 +83,36 @@ describe("followSnapshot (the diagram while Claude edits)", () => {
     const s = useExplorer.getState();
     expect(s.visible).toEqual(["src/App.tsx", "src/Old.tsx", "src/N0.tsx", "src/N1.tsx"]);
     expect(s.notice).toContain("Claude added 5 elements: 2 are on the diagram");
+  });
+});
+
+describe("D9: what the diagram left out is said once per turn, at its end", () => {
+  test("no notice during the turn, however the counts change; one at the end, from the turn's union", () => {
+    const st = () => useExplorer.getState();
+    st().notify(undefined);
+    useExplorer.setState({ confirmAbove: 2 });
+    const notices: (string | undefined)[] = [];
+    const off = useExplorer.subscribe((s, prev) => s.notice !== prev.notice && s.notice && notices.push(s.notice));
+    st().followTurn("start");
+    const a = ["src/A0.tsx", "src/A1.tsx", "src/A2.tsx"];
+    const b = ["src/B0.tsx", "src/B1.tsx", "src/B2.tsx", "src/B3.tsx"];
+    st().followSnapshot(snap(["src/App.tsx", "src/Old.tsx", ...a]), "s.json", a);
+    st().followSnapshot(snap(["src/App.tsx", "src/Old.tsx", ...a, ...b]), "s.json", b);
+    st().followSnapshot(snap(["src/App.tsx", "src/Old.tsx", ...a, ...b]), "s.json", []); // the turn's last refresh
+    expect(notices).toEqual([]);
+    st().followTurn("end");
+    off();
+    // 7 brought, 2 + 2 on the diagram
+    expect(notices).toEqual(["Claude added 7 elements: 4 are on the diagram. Add the rest from the picker."]);
+    expect(st().visible.length).toBe(6);
+  });
+
+  test("a turn that left nothing out says nothing", () => {
+    useExplorer.getState().notify(undefined);
+    useExplorer.getState().followTurn("start");
+    useExplorer.getState().followSnapshot(snap(["src/App.tsx", "src/Old.tsx", "src/N.tsx"]), "s.json", ["src/N.tsx"]);
+    useExplorer.getState().followTurn("end");
+    expect(useExplorer.getState().notice).toBeUndefined();
   });
 });
 

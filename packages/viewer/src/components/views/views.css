@@ -268,3 +268,7 @@ button.rae-crumbs__seg:hover { color: var(--fg); background: var(--chakra-colors
 .rae-pane-sash:hover::after, .rae-pane-sash[data-dragging]::after, .rae-pane-sash:focus-visible::after { background: var(--chakra-colors-selection-solid); }
 .rae-pane-sash:focus-visible { outline: none; }
 body.rae-sashing iframe { pointer-events: none; }
+/* Follow Claude: the rows of its last edit (data-ai="fresh", 2.5 s), tinted in their diff colour, then faded */
+.rae-rtree__row { transition: background-color var(--rae-dur-panel) var(--rae-ease); }
+.rae-rtree__row[data-ai="fresh"] { background-color: var(--chakra-colors-diff-changed-subtle); transition: none; }
+.rae-rtree__row[data-ai="fresh"][data-change="added"] { background-color: var(--chakra-colors-diff-added-subtle); }

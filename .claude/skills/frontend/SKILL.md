@@ -34,6 +34,18 @@ src/components/agent/   the Claude panel (AgentPanel: the secondary sidebar's Cl
                         after a change (flushed before another project loads); New conversation moves the current one
                         to `past` (History tab: list → read-only view, no links). EMPTY_CONVERSATION lists every field
                         (undefined too): a zustand `set` merges, so a field left out would carry over.
+                        Modes (Ask / Plan / Edit, ⌘. cycles; `rae.agentMode`), the Agent picker (Default + the
+                        Library's agents), More (Model, Loop). Plan mode: a `plan` event → PlanCard (Revise /
+                        Implement → Edit, resuming the plan's session); `todos` → TasksStrip. ChangesReview: per-file
+                        open / Mark reviewed / Discard (POST discard with `files`). Library.tsx: agents and skills
+                        (lib/agentLibrary.ts → /api/agent/library). Loops: lib/agentLoop.ts (`loopNext` pure; the
+                        runner sends turns and runs the check script through useScripts; LoopDivider items).
+                        Follow Claude (lib/followClaude.ts: the calm budget's constants and pure helpers;
+                        `activeFile`, `fresh`, `tick` in useAgent): the diagram's `data-ai="editing"` outline, the
+                        Render tree's `data-ai="fresh"` rows, preview flashes (`tone: "change"`), and the Code view's
+                        follow tab (lib/codeFollow.ts, imported once in App.tsx). The status bar's ClaudeActivity
+                        pill holds what Claude is doing and the Follow Claude toggle (`rae.agentFollow`). User input
+                        outside the Claude panel and status bar pauses automatic moves for 3 s (`userBusy`).
 src/components/picker/  adding: ExplorationPicker (the tree picker: Space, ⌘K, a right-click on empty space), ElementTree
 src/store.ts            zustand store (single source of UI state)
 src/graph/              pure graph logic (drawn graph, relations, square layout by relations, placement engine, library filter), no React; tests in test/
@@ -43,6 +55,8 @@ src/lib/agent.ts        Claude Code client (/api/agent): turns as NDJSON AgentEv
                         drops what's gone, draws what the changed files newly declare; not an undo step)
 src/components/         React components
 e2e/smoke.ts            headless smoke test (playwright-core)
+e2e/agent.ts            the Claude panel end to end against the fake agent (sets up its own fixture copy and dev
+                        server with RAE_FAKE_AGENT=1; `PW_CHROMIUM_PATH=… bun packages/viewer/e2e/agent.ts [outDir]`)
 ```
 
 ## Import rules (lint-enforced)

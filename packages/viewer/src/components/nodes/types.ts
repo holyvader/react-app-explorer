@@ -39,6 +39,8 @@ export type ElementNodeData = {
    * own; `groupStart`: the first of its kind group (a hairline above it).
    */
   row?: { groupStart: boolean };
+  /** Claude is editing this file now (Follow Claude): a dashed outline. */
+  ai?: "editing";
 };
 
 export type CardFlowNode = Node<ElementNodeData, "card">;

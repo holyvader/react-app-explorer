@@ -210,3 +210,57 @@ describe("the conversation kept with the project", () => {
     expect(s.conversationId).not.toBe("c1");
   });
 });
+
+describe("reduceAgent: plans and tasks (F7, F8)", () => {
+  const user = { kind: "user" as const, text: "plan it" };
+  const result = { type: "result" as const, ok: false, text: "denied", sessionId: "s", turns: 1, costUsd: 0.01, ms: 10 };
+  test("a plan is an item; its turn ends as Plan ready, never an error", () => {
+    const c = play([{ type: "delta", text: "Thinking" }, { type: "plan", id: "p1", text: "# Plan\n- one" }, result, { type: "done" }], { ...EMPTY_CONVERSATION, items: [user] });
+    expect(c.items).toEqual([user, { kind: "text", text: "Thinking" }, { kind: "plan", id: "p1", text: "# Plan\n- one" }, { kind: "end", ok: true, plan: true, costUsd: 0.01, ms: 10 }]);
+  });
+  test("after a plan, cancelled and error end the turn as Plan ready too (once)", () => {
+    for (const e of [{ type: "cancelled" }, { type: "error", message: "interrupted" }] as AgentEvent[]) {
+      const c = play([{ type: "plan", id: "p", text: "x" }, e, result], { ...EMPTY_CONVERSATION, items: [user] });
+      expect(c.items.filter((it) => it.kind === "end")).toEqual([{ kind: "end", ok: true, plan: true }]);
+      expect(c.items.some((it) => it.kind === "error")).toBe(false);
+    }
+  });
+  test("a plan of an earlier turn doesn't change how a later turn ends", () => {
+    const c = play([{ type: "plan", id: "p", text: "x" }, result], { ...EMPTY_CONVERSATION, items: [user] });
+    const next = play([result], { ...c, items: [...c.items, { kind: "user", text: "go" }] });
+    expect(next.items.at(-1)).toEqual({ kind: "end", ok: false, text: "denied", costUsd: 0.01, ms: 10 });
+  });
+  test("todos replace the task list", () => {
+    const c = play([
+      { type: "todos", items: [{ text: "a", status: "pending" }, { text: "b", status: "pending" }] },
+      { type: "todos", items: [{ text: "a", status: "completed" }, { text: "b", status: "in_progress" }] },
+    ]);
+    expect(c.todos).toEqual([{ text: "a", status: "completed" }, { text: "b", status: "in_progress" }]);
+    expect(c.items).toEqual([]);
+  });
+  test("a new conversation has no tasks, nothing reviewed, no active file", () => {
+    expect(EMPTY_CONVERSATION.todos).toBeUndefined();
+    expect(EMPTY_CONVERSATION.reviewed).toEqual([]);
+    expect(EMPTY_CONVERSATION.activeFile).toBeUndefined();
+  });
+});
+
+describe("fix round 2", () => {
+  test("names a turn can't send (an old setting, a skill folder like MySkill) are left out of it", async () => {
+    const { sendableAgent, sendableSkillsOff } = await import("../src/lib/agentLibrary.ts");
+    expect(sendableSkillsOff(["greet", "MySkill", "plugin:x", "my skill"])).toEqual(["greet", "plugin:x"]);
+    expect(sendableAgent("reviewer")).toBe("reviewer");
+    expect(sendableAgent("My Agent")).toBeUndefined();
+    expect(sendableAgent(undefined)).toBeUndefined();
+  });
+
+  test("the file watcher follows the working tree with Claude's changes on it too (read with the diff kept)", async () => {
+    const { followed } = await import("../src/lib/watch.ts");
+    const base = { rootDir: "/p", nodes: {}, edges: [] } as never as import("@rae/schema").Snapshot;
+    expect(followed(base)).toEqual({ dir: "/p", settings: {}, key: "/p|worktree" });
+    const session = { ...base, diff: { session: { at: "t" }, head: { worktree: true } } } as never as import("@rae/schema").Snapshot;
+    expect(followed(session)).toEqual({ dir: "/p", settings: {}, key: "/p|worktree", session: true });
+    // a branch is read from git: not followed
+    expect(followed({ ...base, commit: { sha: "x" } } as never)).toBeUndefined();
+  });
+});

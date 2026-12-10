@@ -7,6 +7,7 @@ import { type ReactNode, useState } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { ScriptsChips } from "./scripts/ScriptsChips.tsx";
+import { ClaudeActivity } from "./agent/ClaudeActivity.tsx";
 import { useExplorer } from "../store.ts";
 import "./statusBar.css";
 
@@ -58,6 +59,7 @@ export function StatusBar() {
     <Flex role="toolbar" aria-label="Status bar" className="rae-status" align="center" gap="1" h="24px" px="1.5" flexShrink={0} bg="panel.bg" borderTopWidth="1px" borderColor="border">
       <ScriptsChips />
       <ProblemsChip />
+      <ClaudeActivity />
       <ParkedChip />
       <Box className="rae-status__divider" />
       <div className="rae-status__left" ref={(el) => void useSlots.setState({ left: el })} />

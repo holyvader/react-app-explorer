@@ -1,0 +1,709 @@
+/**
+ * Headless end-to-end test of the Claude panel against the fake agent (RAE_FAKE_AGENT=1): no login.
+ * It sets everything up itself: a copy of packages/fixtures/next-app in a temp folder (git repo, a
+ * `rae-check` script, `packageManager: bun@1`), scanned with --no-merge, and a dev server on PORT
+ * (default 5199) with RAE_FAKE_AGENT=1 — stopped at the end (its process group).
+ * Run: PW_CHROMIUM_PATH=<chromium binary> bun packages/viewer/e2e/agent.ts [outDir]
+ * It walks the acceptance steps of F0–F9 (spec-v2) by role and label, with real keystrokes, and fails
+ * on any console error. KEEP=1 leaves the server and the folder for a look afterwards.
+ */
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { chromium } from "playwright-core";
+
+const repo = resolve(import.meta.dir, "../../..");
+const port = Number(process.env.PORT ?? 5199);
+const url = `http://localhost:${port}/`;
+const outDir = process.argv[2];
+const keep = process.env.KEEP === "1";
+
+// ── Setup: the fixture copy, its scan, the server ────────────────────────────────────────────────
+const tmp = realpathSync(mkdtempSync(join(tmpdir(), "rae-agent-e2e-")));
+const proj = join(tmp, "next-app");
+cpSync(join(repo, "packages/fixtures/next-app"), proj, { recursive: true, filter: (src) => !src.includes(".explorer") });
+const pkg = JSON.parse(readFileSync(join(proj, "package.json"), "utf8"));
+writeFileSync(join(proj, "package.json"), JSON.stringify({ ...pkg, packageManager: "bun@1", scripts: { ...pkg.scripts, "rae-check": "test -f rae-fixed.txt" } }, null, 2) + "\n");
+const git = (...args: string[]) => execFileSync("git", args, { cwd: proj, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } });
+writeFileSync(join(proj, ".gitignore"), ".explorer/\n");
+git("init", "-q");
+git("add", "-A");
+git("commit", "-qm", "init");
+const snapshots = join(proj, ".explorer", "snapshots");
+execFileSync("bun", [join(repo, "packages/scanner/src/cli.ts"), proj, "--no-merge", "--out", snapshots], { cwd: repo, stdio: "ignore" });
+
+const server: ChildProcess = spawn("bun", ["run", "dev", "--", "--port", String(port), "--strictPort"], {
+  cwd: repo,
+  env: { ...process.env, RAE_FAKE_AGENT: "1", RAE_SNAPSHOTS: snapshots },
+  detached: true,
+  stdio: ["ignore", "pipe", "pipe"],
+});
+let serverLog = "";
+server.stdout!.on("data", (d) => (serverLog += d));
+server.stderr!.on("data", (d) => (serverLog += d));
+const stopServer = () => {
+  if (keep) return console.log(`(KEEP=1: server pid ${server.pid} on ${url}, project ${proj})`);
+  try {
+    process.kill(-server.pid!, "SIGTERM");
+  } catch {
+    /* gone */
+  }
+  rmSync(tmp, { recursive: true, force: true });
+};
+process.on("exit", stopServer);
+for (let i = 0; i < 100; i++) {
+  try {
+    if ((await fetch(`${url}api/agent`)).ok) break;
+  } catch {
+    /* not yet */
+  }
+  await Bun.sleep(200);
+}
+
+// ── The browser ──────────────────────────────────────────────────────────────────────────────────
+const browser = await chromium.launch({ executablePath: process.env.PW_CHROMIUM_PATH });
+const page = await browser.newPage({ viewport: { width: 1600, height: 950 } });
+const errors: string[] = [];
+page.on("pageerror", (e) => errors.push(e.message));
+/** Errors a step expects (a 409 the UI answers): each allowed once. */
+const allowed: RegExp[] = [];
+page.on("console", (m) => {
+  if (m.type() !== "error") return;
+  const i = allowed.findIndex((r) => r.test(m.text()));
+  if (i >= 0) allowed.splice(i, 1);
+  else errors.push(m.text());
+});
+const bad: string[] = [];
+page.on("response", async (r) => {
+  if (r.status() < 400) return;
+  const body = await r.text().catch(() => "");
+  bad.push(`${r.status()} ${r.request().method()} ${r.url()} ${r.request().postData() ?? ""} → ${body.slice(0, 200)}`);
+});
+let failures = 0;
+const fail = (msg: string) => {
+  failures++;
+  console.error(`✖ ${msg}`);
+  process.exitCode = 1;
+};
+const ok = (msg: string) => console.log(`✓ ${msg}`);
+const check = (cond: boolean, msg: string) => (cond ? ok(msg) : fail(msg));
+const shot = async (name: string) => outDir && (mkdirSync(outDir, { recursive: true }), await page.screenshot({ path: join(outDir, `${name}.png`) }));
+
+await page.addInitScript(() => {
+  if (!localStorage.getItem("rae.scanMerge")) localStorage.setItem("rae.scanMerge", "false");
+});
+
+const store = <T,>(read: string) => page.evaluate((r) => new Function("s", `return ${r}`)((window as any).__rae.getState()), read) as Promise<T>;
+async function open() {
+  await page.goto(url);
+  await page.waitForFunction(() => (window as any).__rae?.getState().snapshot, null, { timeout: 20000 });
+  // the start's quiet refresh: let it finish so the snapshot isn't swapped mid-step
+  for (let t = 0, seen = false; t < 60; t++) {
+    const phase = await store<string | undefined>("s.scan?.phase");
+    if (phase) seen = true;
+    if ((seen && ["typed", "failed", "cancelled"].includes(phase!)) || (!seen && t >= 6)) break;
+    await page.waitForTimeout(500);
+  }
+}
+const panel = () => page.getByRole("complementary", { name: "Claude" });
+const log = () => panel().getByRole("log", { name: "Conversation with Claude" });
+const box = () => panel().getByRole("textbox", { name: "Message to Claude" });
+
+async function openPanel() {
+  if (await panel().isVisible().catch(() => false)) return;
+  await page.getByRole("button", { name: /^Claude \(/ }).click();
+  await box().waitFor({ timeout: 10000 });
+}
+/** Types a message with real keystrokes and sends it with Enter. */
+async function type(text: string) {
+  await box().click();
+  await page.keyboard.type(text, { delay: 2 });
+  await page.keyboard.press("Enter");
+}
+/** Waits until no turn (or loop) runs. */
+async function idle(timeout = 30000) {
+  await panel().getByRole("button", { name: "Send (Enter)" }).waitFor({ timeout });
+  await page.waitForTimeout(300);
+}
+async function send(text: string) {
+  await type(text);
+  await panel().getByRole("button", { name: /^Stop/ }).waitFor({ timeout: 5000 }).catch(() => {});
+  await idle();
+}
+/** Every `fake-options` the conversation shows, parsed. */
+async function allOptions(): Promise<Record<string, unknown>[]> {
+  const text = await log().innerText();
+  return [...text.matchAll(/fake-options (\{.*\})/g)].map((m) => JSON.parse(m[1]!));
+}
+const lastOptions = async () => (await allOptions()).at(-1) ?? {};
+const history = async () => (await (await fetch(`${url}api/agent/history?path=${encodeURIComponent(proj)}`)).json()) as { current?: { sessionId?: string } };
+async function newConversation() {
+  const b = panel().getByRole("button", { name: /^New conversation/ });
+  if (await b.isEnabled()) await b.click();
+}
+async function pickMode(m: "Ask" | "Plan" | "Edit") {
+  await panel().getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: m }).click();
+}
+async function moreOptions() {
+  const pop = page.getByRole("dialog", { name: "Model and loop" });
+  if (!(await pop.isVisible().catch(() => false))) await panel().getByRole("button", { name: "More options" }).click();
+  await pop.waitFor();
+  return pop;
+}
+async function closeMore() {
+  await page.keyboard.press("Escape");
+  await page.getByRole("dialog", { name: "Model and loop" }).waitFor({ state: "hidden" }).catch(() => {});
+}
+const pill = () => page.getByRole("group", { name: "Claude activity" });
+const setView = (v: string) => page.evaluate((m) => (window as any).__rae.getState().setViewMode(m), v);
+
+try {
+  await open();
+  // ── F0: the fake agent ──────────────────────────────────────────────────────────────────────────
+  const status = (await (await fetch(`${url}api/agent`)).json()) as { claude: string; fake?: boolean };
+  check(status.claude === "fake" && status.fake === true, "F0.1 GET /api/agent says the fake agent");
+  await openPanel();
+  await panel().getByText("Fake agent").waitFor({ timeout: 5000 }).catch(() => {});
+  check(await panel().getByText("Fake agent").isVisible(), "F0.1 the panel header shows the Fake agent badge");
+  await send("hello");
+  const hello = await log().innerText();
+  check(/fake-options \{/.test(hello) && /\bDone\b/.test(hello), "F0.2 hello → a fake-options line and Done");
+
+  // ── F6: mode and model ─────────────────────────────────────────────────────────────────────────
+  await pickMode("Ask");
+  await send("hi in ask");
+  {
+    const o = await lastOptions();
+    const tools = (o.disallowedTools as string[]) ?? [];
+    check(o.permissionMode === "default" && ["Edit", "Bash", "AskUserQuestion"].every((t) => tools.includes(t)), `F6.1 Ask → default, Edit/Bash/AskUserQuestion disallowed (${JSON.stringify(o)})`);
+  }
+  await pickMode("Edit");
+  await send("hi in edit");
+  {
+    const o = await lastOptions();
+    check(o.permissionMode === "acceptEdits" && ((o.disallowedTools as string[]) ?? []).includes("AskUserQuestion"), "F6.2 Edit → acceptEdits, AskUserQuestion still disallowed");
+  }
+  {
+    const pop = await moreOptions();
+    await pop.getByRole("combobox", { name: "Model" }).selectOption("opus");
+    await closeMore();
+    await send("with opus");
+    check((await lastOptions()).model === "opus", "F6.3 Model opus → \"model\":\"opus\"");
+  }
+  await newConversation();
+  await send("one");
+  await send("two");
+  await panel().getByText("$0.02").waitFor({ timeout: 3000 }).catch(() => {});
+  check(await panel().getByText("$0.02").isVisible(), "F6.4 two turns → the header shows $0.02");
+  await shot("f6-panel");
+
+  // ── F3: the agent picker ───────────────────────────────────────────────────────────────────────
+  {
+    const picker = panel().getByRole("combobox", { name: "Agent" });
+    const names = await picker.locator("option").allTextContents();
+    check(["Default", "explainer", "reviewer", "refactorer", "test-writer"].every((n) => names.includes(n)) && names.length === 5, `F3.1 the picker lists Default + 4 built-ins (${names.join(", ")})`);
+    await picker.selectOption("reviewer");
+    await send("review please");
+    check((await lastOptions()).agent === "reviewer", "F3.2 reviewer picked → \"agent\":\"reviewer\"");
+    const bubble = log().getByText("review please").locator("..");
+    check((await bubble.innerText()).includes("reviewer"), "F3 the user bubble shows the agent chip");
+    mkdirSync(join(proj, ".claude", "agents"), { recursive: true });
+    writeFileSync(join(proj, ".claude", "agents", "my-agent.md"), "---\nname: my-agent\ndescription: Mine\n---\nDo things.\n");
+    await picker.focus();
+    await page.waitForTimeout(600);
+    check((await picker.locator("option").allTextContents()).includes("my-agent"), "F3.3 a new .claude/agents file is listed on reopening the picker");
+    await picker.selectOption("");
+    const bad = (await fetch(`${url}api/agent`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: proj, prompt: "x", agent: "--x" }) })).status;
+    check(bad === 400, "F3.4 agent \"--x\" → 400");
+  }
+
+  // ── F4: the Library — agents ───────────────────────────────────────────────────────────────────
+  {
+    const lib = () => panel().getByRole("region", { name: "Agents and skills" });
+    await panel().getByRole("button", { name: "Agents & skills" }).click();
+    await lib().waitFor();
+    const agents = lib().getByRole("list", { name: "Agents" });
+    await agents.getByRole("listitem", { name: "reviewer" }).waitFor();
+    check((await agents.getByRole("listitem", { name: "reviewer" }).getByRole("button", { name: /^Delete/ }).count()) === 0, "F4.4 built-ins show no Delete");
+    const fill = async (label: string, text: string) => {
+      const f = lib().getByRole("textbox", { name: new RegExp(`^${label}`) });
+      await f.click();
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.type(text, { delay: 1 });
+    };
+    // a bad name: refused in the form
+    await lib().getByRole("button", { name: "New agent" }).click();
+    await fill("Name", "../x");
+    await lib().getByRole("button", { name: "Save" }).click();
+    check(await lib().getByText("Lowercase letters, digits and dashes, starting with a letter or digit.").first().isVisible(), "F4.5 name ../x rejected in the form");
+    const api = await fetch(`${url}api/agent/library/save`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: proj, kind: "agent", create: true, name: "../x", description: "", prompt: "" }) });
+    check(api.status === 400, "F4.5 …and by the API (400)");
+    await fill("Name", "doc-writer");
+    await fill("Description", "Writes the docs");
+    await fill("Prompt", "You write documentation.");
+    await lib().getByRole("button", { name: "Save" }).click();
+    await agents.getByRole("listitem", { name: "doc-writer" }).waitFor({ timeout: 5000 }).catch(() => {});
+    const file = join(proj, ".claude", "agents", "doc-writer.md");
+    const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+    check(text === "---\nname: doc-writer\ndescription: Writes the docs\n---\n\nYou write documentation.\n", `F4.1 doc-writer saved with its frontmatter and body (${JSON.stringify(text)})`);
+    check(await agents.getByRole("listitem", { name: "doc-writer" }).isVisible(), "F4.1 …listed");
+    await panel().getByRole("button", { name: "Back to the conversation" }).click();
+    check((await panel().getByRole("combobox", { name: "Agent" }).locator("option").allTextContents()).includes("doc-writer"), "F4.1 …and in the picker");
+    await panel().getByRole("button", { name: "Agents & skills" }).click();
+    // edit the description
+    await agents.getByRole("listitem", { name: "doc-writer" }).getByRole("button", { name: "Edit doc-writer" }).click();
+    check(!(await lib().getByRole("textbox", { name: /^Name/ }).isEditable()), "F4 the name is read-only when editing");
+    await fill("Description", "Writes better docs");
+    await lib().getByRole("button", { name: "Save" }).click();
+    await agents.waitFor();
+    await page.waitForTimeout(300);
+    check(readFileSync(file, "utf8").includes("description: Writes better docs\n"), "F4.2 editing the description updates the file");
+    // the same name again: already exists
+    const before = readFileSync(file, "utf8");
+    await lib().getByRole("button", { name: "New agent" }).click();
+    await fill("Name", "doc-writer");
+    await fill("Description", "Other");
+    allowed.push(/status of 409/);
+    await lib().getByRole("button", { name: "Save" }).click();
+    await lib().getByText("An agent named doc-writer already exists.").waitFor({ timeout: 5000 }).catch(() => {});
+    check(await lib().getByText("An agent named doc-writer already exists.").isVisible(), "F4.6 creating doc-writer again → already exists");
+    check(readFileSync(file, "utf8") === before, "F4.6 …the file unchanged");
+    await lib().getByRole("button", { name: "Cancel" }).click();
+    // delete
+    await agents.getByRole("listitem", { name: "doc-writer" }).getByRole("button", { name: "Delete doc-writer" }).click();
+    await agents.getByText("Delete doc-writer? This removes .claude/agents/doc-writer.md.").waitFor();
+    await agents.getByRole("button", { name: "Delete", exact: true }).click();
+    await agents.getByRole("listitem", { name: "doc-writer" }).waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
+    check(!existsSync(file), "F4.3 Delete → the file is gone");
+    await shot("f4-library");
+
+    // ── F5: skills ───────────────────────────────────────────────────────────────────────────────
+    await lib().getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name: "Skills" }).click();
+    const skills = lib().getByRole("list", { name: "Skills" });
+    for (const [name, desc] of [["greet", "Says hello"], ["other", "Something else"]]) {
+      await lib().getByRole("button", { name: "New skill" }).click();
+      await fill("Name", name!);
+      await fill("Description", desc!);
+      await fill("Instructions", `Do the ${name} thing.`);
+      await lib().getByRole("button", { name: "Save" }).click();
+      await skills.getByRole("listitem", { name: name! }).waitFor({ timeout: 5000 });
+    }
+    const skill = readFileSync(join(proj, ".claude", "skills", "greet", "SKILL.md"), "utf8");
+    check(skill.startsWith("---\nname: greet\ndescription: Says hello\n---\n"), "F5.1 greet → SKILL.md with name/description frontmatter; listed");
+    await panel().getByRole("button", { name: "Back to the conversation" }).click();
+    await send("skills all on");
+    check(!("skillOverrides" in (await lastOptions())), "F5.2 all on → no skillOverrides");
+    await panel().getByRole("button", { name: "Agents & skills" }).click();
+    await lib().getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name: "Skills" }).click();
+    await skills.getByRole("listitem", { name: "greet" }).getByLabel("Use skill greet").click({ force: true });
+    await panel().getByRole("button", { name: "Back to the conversation" }).click();
+    await send("greet off");
+    check(JSON.stringify((await lastOptions()).skillOverrides) === '{"greet":"off"}', "F5.3 greet off → \"skillOverrides\":{\"greet\":\"off\"}, nothing about other");
+    await open();
+    await openPanel();
+    await send("after reload");
+    check(JSON.stringify((await lastOptions()).skillOverrides) === '{"greet":"off"}', "F5.3 …and after a reload");
+    await panel().getByRole("button", { name: "Agents & skills" }).click();
+    await lib().getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name: "Skills" }).click();
+    await skills.getByRole("listitem", { name: "greet" }).getByLabel("Use skill greet").click({ force: true });
+    await skills.getByRole("button", { name: "Use greet" }).click();
+    await box().waitFor();
+    check((await box().inputValue()) === "/greet ", `F5.4 Use puts "/greet " in the textbox (${JSON.stringify(await box().inputValue())})`);
+    await page.keyboard.type("hi");
+    check((await box().inputValue()) === "/greet hi", `F5.4 …the caret after it: typing goes on from there (${JSON.stringify(await box().inputValue())})`);
+    await box().fill("");
+  }
+
+  // ── Fix round 2: entries named unlike their file, or with names a turn can't send ───────────────
+  {
+    const lib = () => panel().getByRole("region", { name: "Agents and skills" });
+    const agentsDir = join(proj, ".claude", "agents");
+    mkdirSync(agentsDir, { recursive: true });
+    const foo = join(agentsDir, "foo.md");
+    writeFileSync(foo, "---\nname: bar\ndescription: Renamed\n---\nX\n");
+    writeFileSync(join(agentsDir, "My Agent.md"), "---\ndescription: Spaced\n---\nX\n");
+    const mySkill = join(proj, ".claude", "skills", "MySkill");
+    mkdirSync(mySkill, { recursive: true });
+    writeFileSync(join(mySkill, "SKILL.md"), "---\ndescription: No name\n---\nX\n");
+    await panel().getByRole("button", { name: "Agents & skills" }).click();
+    await lib().waitFor();
+    const agents = lib().getByRole("list", { name: "Agents" });
+    await agents.getByRole("listitem", { name: "bar" }).waitFor({ timeout: 5000 });
+    await agents.getByRole("listitem", { name: "bar" }).getByRole("button", { name: "Edit bar" }).click();
+    const desc = lib().getByRole("textbox", { name: /^Description/ });
+    await desc.click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("Edited", { delay: 1 });
+    await lib().getByRole("button", { name: "Save" }).click();
+    await agents.waitFor();
+    await page.waitForTimeout(300);
+    check(readFileSync(foo, "utf8") === "---\nname: bar\ndescription: Edited\n---\nX\n" && !existsSync(join(agentsDir, "bar.md")), `R2 Edit of "bar" (in foo.md) writes foo.md (${JSON.stringify(readFileSync(foo, "utf8"))})`);
+    check(/unusable name/.test(await agents.getByRole("listitem", { name: "My Agent" }).innerText()), "R2 an agent whose name a turn can't send is flagged in the Library");
+    await agents.getByRole("listitem", { name: "bar" }).getByRole("button", { name: "Delete bar" }).click();
+    check(await agents.getByText("Delete bar? This removes .claude/agents/foo.md.").isVisible(), "R2 Delete names the file it removes (foo.md)");
+    await agents.getByRole("button", { name: "Delete", exact: true }).click();
+    await agents.getByRole("listitem", { name: "bar" }).waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
+    check(!existsSync(foo), "R2 Delete of \"bar\" removes foo.md");
+    await lib().getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name: "Skills" }).click();
+    const row = lib().getByRole("list", { name: "Skills" }).getByRole("listitem", { name: "MySkill" });
+    await row.waitFor({ timeout: 5000 });
+    check(/unusable name/.test(await row.innerText()) && (await row.getByRole("button", { name: "Use MySkill" }).isDisabled()), "R2 a skill whose name a turn can't send is flagged, Use disabled");
+    check(await row.getByLabel("Use skill MySkill").isDisabled(), "R2 …and it can't be switched off");
+    await panel().getByRole("button", { name: "Back to the conversation" }).click();
+    check(!(await panel().getByRole("combobox", { name: "Agent" }).locator("option").allTextContents()).includes("My Agent"), "R2 the picker doesn't offer \"My Agent\"");
+    // an old setting with a name the servers refuse: left out of the turn, which still runs
+    await page.evaluate((root) => localStorage.setItem("rae.agentSkillsOff", JSON.stringify({ [root]: ["greet", "MySkill"] })), proj);
+    await open();
+    await openPanel();
+    await send("invalid names");
+    check(JSON.stringify((await lastOptions()).skillOverrides) === '{"greet":"off"}', `R2 a turn with an unsendable name switched off still runs, without it (${JSON.stringify(await lastOptions())})`);
+    await page.evaluate(() => localStorage.removeItem("rae.agentSkillsOff"));
+    await open();
+    await openPanel();
+    rmSync(join(agentsDir, "My Agent.md"));
+    rmSync(mySkill, { recursive: true });
+  }
+
+  // ── F1: follow Claude (Diagram, Code, Render tree) ─────────────────────────────────────────────
+  const activeTab = () => page.locator('[role="tab"][aria-selected="true"] .rae-codev__tab-name').first().textContent().catch(() => null);
+  const until = async (fn: () => Promise<boolean>, ms: number) => {
+    for (const end = Date.now() + ms; Date.now() < end; await page.waitForTimeout(100)) if (await fn()) return true;
+    return false;
+  };
+  {
+    await newConversation();
+    await pickMode("Edit");
+    await setView("diagram");
+    await page.evaluate(() => (window as any).__rae.getState().addNodes(["components/TodoItem.tsx#TodoItem"], { fit: true }));
+    await page.waitForTimeout(800);
+    await type("[[write components/TodoItem.tsx]] [[sleep 2500]]");
+    let pillText = "";
+    const editing = await until(async () => {
+      pillText = (await pill().innerText().catch(() => "")) ?? "";
+      return (await page.locator('[data-ai="editing"]').count()) > 0 && /Claude is editing TodoItem\.tsx/.test(pillText);
+    }, 4000);
+    check(editing || (await page.locator('[data-ai="editing"]').count()) > 0, "F1.1 the diagram marks the node of the file Claude is editing (data-ai=editing)");
+    check(/Claude is editing TodoItem\.tsx/.test(pillText), `F1.2 the status pill says "Claude is editing TodoItem.tsx" (${JSON.stringify(pillText)})`);
+    await shot("f1-diagram");
+    await idle();
+    check((await page.locator('[data-ai="editing"]').count()) === 0, "F1.1 …and the mark goes when the turn ends");
+    check(await page.getByRole("region", { name: "Claude's changes" }).isVisible().catch(() => false), "F1.5 the DiffBar shows Claude's changes");
+    check((await panel().getByRole("list", { name: "Files Claude changed" }).getByRole("listitem").count()) === 1, "F1.5 the panel lists 1 changed file");
+
+    // Code: the follow opens the file after its dwell and shows the change marks
+    await setView("code");
+    await page.waitForTimeout(300);
+    await type("[[write components/Header.tsx]] [[sleep 3000]]");
+    const followed = await until(async () => (await activeTab()) === "Header.tsx", 3500);
+    check(followed, `F1.3 Code follows Claude to Header.tsx (${await activeTab()})`);
+    await idle();
+    const marks = await until(async () => (await page.locator('.cm-raeDiff[data-diff="added"]').count()) > 0, 3000);
+    check(marks, "F1.3 …with the added line marked");
+    await shot("f1-code");
+
+    // follow off: neither the Code tab nor the diagram viewport move
+    await pill().getByRole("button", { name: "Follow Claude" }).click();
+    check((await pill().getByRole("button", { name: "Follow Claude" }).getAttribute("aria-pressed")) === "false", "F1.4 Follow Claude can be turned off from the pill");
+    await page.waitForTimeout(3100); // the click's input pause
+    await send("[[write components/Stats.tsx]] [[sleep 2000]]");
+    await page.waitForTimeout(500);
+    check((await activeTab()) === "Header.tsx", `F1.4 follow off → Code stays on Header.tsx (${await activeTab()})`);
+    await setView("diagram");
+    await page.waitForTimeout(1500);
+    const before = await page.locator(".react-flow__viewport").getAttribute("style");
+    await send("[[write components/Chart.tsx]] [[sleep 1500]]");
+    await page.waitForTimeout(1500);
+    check((await page.locator(".react-flow__viewport").getAttribute("style")) === before, "F1.4 follow off → the diagram viewport doesn't move");
+    await pill().getByRole("button", { name: "Follow Claude" }).click();
+    await page.waitForTimeout(3100);
+
+    // Render tree: the fresh tint comes and goes
+    await setView("tree");
+    await page.waitForTimeout(500);
+    await type("[[write components/TodoList.tsx]] [[sleep 1500]]");
+    const tinted = await until(async () => (await page.locator('.rae-rtree [data-ai="fresh"]').count()) > 0, 4000);
+    check(tinted, "F1.6 the Render tree tints the changed component (data-ai=fresh)");
+    const tintedAt = Date.now();
+    await shot("f1-tree");
+    const gone = await until(async () => (await page.locator('.rae-rtree [data-ai="fresh"]').count()) === 0, 5000);
+    check(gone, "F1.6 …and the tint fades");
+    // D5: held 2.5 s, even though the turn's last refresh (nothing new in it) comes meanwhile
+    check(Date.now() - tintedAt >= 2000, `F1.6 …after being held about 2.5 s (${Date.now() - tintedAt} ms)`);
+    await idle();
+
+    // after a reload the open snapshot is the plain working tree (no session diff): the first turn still follows
+    await open();
+    await openPanel();
+    await setView("tree");
+    await page.waitForTimeout(500);
+    const openBefore = await store<string>("s.snapshotName");
+    await type("[[write components/AddTodoForm.tsx]] [[sleep 1500]]");
+    const tintedAfterReload = await until(async () => (await page.locator('.rae-rtree [data-ai="fresh"]').count()) > 0, 4000);
+    check(tintedAfterReload, `F1 after a reload the first turn follows too: the Render tree tints (open snapshot ${openBefore})`);
+    await idle();
+    check(await store<boolean>("!!s.snapshot.diff?.session"), "F1 …and Claude's changes are on screen after it");
+  }
+
+  // ── §3 calm budget: a burst only recolours (the camera fits once at the turn's end); D9 ─────────
+  {
+    await newConversation();
+    await setView("diagram");
+    await page.evaluate(async () => {
+      (window as any).__ag = (await import("/src/lib/agent.ts" as string)).useAgent;
+      const st = (window as any).__rae.getState();
+      st.addNodes(Object.values(st.snapshot.nodes as Record<string, { id: string; kind: string }>).filter((n) => n.kind === "module").map((n) => n.id), { fit: true });
+    });
+    await page.waitForTimeout(1500);
+    // the camera somewhere else, then the input pause and the glide throttle let pass
+    // grabbed where the empty pane shows (nothing drawn or docked over it), dragged up and left
+    const grab = await page.evaluate(() => {
+      const r = document.querySelector(".react-flow__pane")!.getBoundingClientRect();
+      for (let y = r.bottom - 40; y > r.top + 40; y -= 30)
+        for (let x = r.right - 40; x > r.left + 40; x -= 30) if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
+      return { x: r.right - 40, y: r.bottom - 40 };
+    });
+    await page.mouse.move(grab.x, grab.y);
+    await page.mouse.down();
+    await page.mouse.move(grab.x - 1400, grab.y - 900, { steps: 8 });
+    await page.mouse.up();
+    const panned = await page.locator(".react-flow__viewport").getAttribute("style");
+    await page.waitForTimeout(4300);
+    /** Records viewport moves, notices and the turn's start/end (ms since the start of recording). */
+    const record = () =>
+      page.evaluate(() => {
+        const w = window as any;
+        const vp = () => document.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform;
+        let last = vp();
+        let running = false;
+        let notice: string | undefined;
+        const t0 = Date.now();
+        w.__ev = [] as [number, string][];
+        w.__iv = setInterval(() => {
+          const push = (e: string) => w.__ev.push([Date.now() - t0, e]);
+          if (vp() !== last) {
+            push("vp");
+            last = vp();
+          }
+          const r = w.__ag.getState().running;
+          if (r !== running) {
+            push(r ? "start" : "end");
+            running = r;
+          }
+          const tick = w.__ag.getState().tick;
+          if (tick && tick.n !== w.__tickN) {
+            push(`tick files=${tick.files.length} burst=${tick.burst}`);
+            w.__tickN = tick.n;
+          }
+          const n = w.__rae.getState().notice;
+          if (n !== notice) {
+            if (n) push(`notice ${n}`);
+            notice = n;
+          }
+        }, 20);
+      });
+    const recorded = () => page.evaluate(() => (clearInterval((window as any).__iv), (window as any).__ev as [number, string][]));
+    await record();
+    const burst = ["AddTodoForm", "Chart", "Header", "Stats", "TodoItem", "TodoList"].map((f) => `[[write components/${f}.tsx]]`).join(" ");
+    await send(`${burst} [[write lib/format.ts]] [[sleep 3000]]`);
+    await page.waitForTimeout(1500);
+    let ev = await recorded();
+    const end = ev.find(([, e]) => e === "end")?.[0] ?? Infinity;
+    const moves = ev.filter(([, e]) => e === "vp").map(([t]) => t);
+    check(!moves.some((t) => t < end), `§3 a burst (7 files) doesn't move the camera during the turn (${JSON.stringify(ev.filter(([, e]) => !e.startsWith("notice")).slice(0, 6))})`);
+    check(moves.some((t) => t >= end), `§3 …the camera fits once at the turn's end (panned to ${panned}; ${JSON.stringify(ev)}; ${await store<string>("JSON.stringify({ focusId: s.focusId, fitIds: s.fitIds, visible: s.visible.length, view: s.viewMode })")})`);
+
+    // D9: the elements the diagram left out are said once, at the turn's end, whatever the counts per refresh
+    await page.evaluate(() => (window as any).__rae.setState({ confirmAbove: 2 }));
+    await record();
+    const batch = (ns: number[]) => ns.map((n) => `[[write components/Fresh${n}.tsx]]`).join(" ");
+    await send(`${batch([1, 2, 3])} [[sleep 2500]] ${batch([4, 5, 6, 7])} [[sleep 2500]]`);
+    await page.waitForTimeout(800);
+    ev = await recorded();
+    const turnEnd = ev.find(([, e]) => e === "end")?.[0] ?? Infinity;
+    const notices = ev.filter(([, e]) => e.startsWith("notice Claude added"));
+    check(notices.length === 1 && notices[0]![0] >= turnEnd, `D9 "Claude added N elements…" once per turn, at its end (${JSON.stringify(notices)})`);
+    await page.evaluate(() => (window as any).__rae.setState({ confirmAbove: 25 }));
+    await panel().getByRole("button", { name: /^Discard all/ }).click();
+    await panel().getByRole("button", { name: "Discard changes", exact: true }).click();
+    await until(async () => !existsSync(join(proj, "components", "Fresh1.tsx")), 5000);
+    await page.waitForTimeout(1500);
+  }
+
+  // ── F2: review Claude's changes ────────────────────────────────────────────────────────────────
+  {
+    await newConversation();
+    await setView("diagram");
+    const statsFile = join(proj, "components", "Stats.tsx");
+    const original = readFileSync(statsFile, "utf8");
+    const chartFile = join(proj, "components", "Chart.tsx");
+    const chartOriginal = readFileSync(chartFile, "utf8");
+    await send("[[write components/Header.tsx]] [[write components/Stats.tsx]] [[write components/Chart.tsx]]");
+    const list = panel().getByRole("list", { name: "Files Claude changed" });
+    await list.waitFor({ timeout: 5000 }).catch(() => {});
+    check((await list.getByRole("listitem").count()) === 3, "F2.1 three files listed");
+    check(/Claude changed 3 files/.test(await panel().innerText()), "F2.1 …under \"Claude changed 3 files\"");
+    await list.getByRole("button", { name: "components/Header.tsx" }).click();
+    check(await until(async () => (await activeTab()) === "Header.tsx", 3000), "F2.2 clicking a row opens it in Code");
+    await panel().getByRole("button", { name: "Discard changes to Stats.tsx" }).click();
+    check(await until(async () => readFileSync(statsFile, "utf8") === original, 4000), "F2.3 discarding Stats.tsx restores its bytes");
+    check(await until(async () => (await list.getByRole("listitem").count()) === 2, 4000), "F2.3 …and its row goes");
+    check(/Discarded Claude's changes: 1 file put back as it was at /.test(await log().innerText()), "F2.3 …the note says \"1 file put back as it was\"");
+    // the second right away: no "a project is opening" refusal (the discard reads the project itself)
+    await panel().getByRole("button", { name: "Discard changes to Chart.tsx" }).click();
+    check(await until(async () => readFileSync(chartFile, "utf8") === chartOriginal, 6000), "F2.3 a second discard right after the first restores Chart.tsx too");
+    check(await until(async () => (await list.getByRole("listitem").count()) === 1, 4000), "F2.3 …its row goes, with no alert");
+    check((await panel().getByRole("alert").count()) === 0, `F2.3 …no alert (${await panel().getByRole("alert").allInnerTexts().catch(() => [])})`);
+    // the file left is still Claude's change: the DiffBar, the session diff and the row's counts stay
+    check(await page.getByRole("region", { name: "Claude's changes" }).isVisible().catch(() => false), "F2.3 after a per-file discard the DiffBar still shows Claude's changes");
+    check(await store<boolean>('!!s.snapshot.diff?.session && s.snapshot.diff.files.some((f) => f.path === "components/Header.tsx")'), "F2.3 …the session diff still has Header.tsx");
+    check(/\+\d/.test(await list.getByRole("listitem").first().innerText()), `F2.3 …and its row keeps its +a −d (${await list.getByRole("listitem").first().innerText()})`);
+    const mark = panel().getByRole("button", { name: "Mark Header.tsx reviewed" });
+    await mark.click();
+    check((await mark.getAttribute("aria-pressed")) === "true", "F2.4 Mark reviewed is pressed");
+    check(await panel().getByRole("button", { name: /^Discard 0 unreviewed/ }).isDisabled(), "F2.4 …and nothing is left to discard");
+    await shot("f2-review");
+    await panel().getByRole("button", { name: "Keep all" }).click();
+    check(await until(async () => (await list.count()) === 0, 3000), "F2.5 Keep all clears the list");
+  }
+
+  // ── Fix round 2: a refused "Discard N unreviewed…" says why; the user's own edits while Claude's
+  //    changes are on screen reach the diagram, and the next conversation doesn't take them for Claude's
+  {
+    await newConversation();
+    await setView("diagram");
+    await send("[[write components/Stats.tsx]] [[write components/Chart.tsx]]");
+    const list = panel().getByRole("list", { name: "Files Claude changed" });
+    await list.waitFor({ timeout: 5000 }).catch(() => {});
+    await panel().getByRole("button", { name: "Mark Stats.tsx reviewed" }).click();
+    const refusal = "A project is opening: try again when it's open";
+    await page.route("**/api/agent/discard", (r) => r.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: refusal }) }));
+    allowed.push(/status of 409/);
+    await panel().getByRole("button", { name: /^Discard 1 unreviewed/ }).click();
+    await panel().getByRole("button", { name: "Discard changes", exact: true }).click();
+    const alerts = async () => (await panel().getByRole("alert").allInnerTexts()).join(" ");
+    check(await until(async () => (await alerts()).includes(`Couldn't discard: ${refusal}`), 3000), `R2 a refused "Discard 1 unreviewed…" says why (${await alerts()})`);
+    await page.unroute("**/api/agent/discard");
+
+    const header = join(proj, "components", "Header.tsx");
+    const headerBefore = readFileSync(header, "utf8");
+    writeFileSync(header, `${headerBefore}\nexport function UserFn() {\n  return null;\n}\n`);
+    const userFn = 'Object.values(s.snapshot.nodes).some((n) => n.name === "UserFn")';
+    check(await until(() => store<boolean>(userFn), 10000), "N1 the user's own edit reaches the diagram while Claude's changes are on screen");
+    check(await store<boolean>('!!s.snapshot.diff?.session && s.snapshot.diff.files.some((f) => f.path === "components/Chart.tsx")'), "N1 …and Claude's changes stay on it");
+    await newConversation();
+    await send("[[write components/Chart.tsx]]");
+    const nodes = await store<Record<string, string>>("s.snapshot.diff?.nodes ?? {}");
+    check(!!nodes["components/Chart.tsx"] && !Object.keys(nodes).some((k) => k.startsWith("components/Header.tsx")), `N1 a new conversation doesn't take the user's edit for Claude's (${JSON.stringify(nodes)})`);
+    await panel().getByRole("button", { name: "Keep all" }).click();
+    git("checkout", "-q", "--", "components");
+    await until(() => store<boolean>(`!(${userFn})`), 10000);
+  }
+
+  // ── F7/F8: plan mode and tasks ─────────────────────────────────────────────────────────────────
+  {
+    await newConversation();
+    await pickMode("Plan");
+    await send("[[todos]] [[plan]]");
+    const plan = log().getByRole("article", { name: "Plan" });
+    check(await plan.isVisible(), "F7.1 a Plan card shows");
+    check((await panel().getByRole("button", { name: /^Allow/ }).count()) === 0, "F7.1 …with no Allow/Deny");
+    check(/Plan ready/.test(await log().innerText()), "F7.1 the turn ends with \"Plan ready\"");
+    check(/Tasks 1\/2/.test(await panel().innerText()), "F8.1 the Tasks strip shows 1/2");
+    check((await panel().getByRole("list", { name: "Claude's tasks" }).getByRole("listitem").count()) === 2, "F8.1 …with two rows");
+    await page.waitForTimeout(800); // the history's save (a moment after the turn)
+    const sessionId = (await history()).current?.sessionId;
+    await open();
+    await openPanel();
+    check(await log().getByRole("article", { name: "Plan" }).isVisible(), "F7.4 the plan card is back after a reload");
+    check(/Tasks 1\/2/.test(await panel().innerText()), "F8.2 …and the Tasks strip");
+    await shot("f7-plan");
+    await log().getByRole("article", { name: "Plan" }).getByRole("button", { name: "Implement" }).click();
+    await panel().getByRole("button", { name: /^Stop/ }).waitFor({ timeout: 5000 }).catch(() => {});
+    await idle();
+    const o = await lastOptions();
+    check(o.permissionMode === "acceptEdits" && !!sessionId && o.resume === sessionId, `F7.2 Implement → acceptEdits, resuming the plan's session (${JSON.stringify(o)} vs ${sessionId})`);
+    check((await panel().getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Edit" }).getAttribute("aria-checked")) === "true" || (await panel().getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: "Edit" }).isChecked()), "F7.2 …and Mode shows Edit");
+    check((await log().getByRole("article", { name: "Plan" }).getByRole("button", { name: "Implement" }).count()) === 0, "F7.3 the older plan has no buttons");
+  }
+
+  // ── F9: loops ──────────────────────────────────────────────────────────────────────────────────
+  {
+    const divider = (name: RegExp) => log().getByRole("separator", { name });
+    await newConversation();
+    await pickMode("Edit");
+    let pop = await moreOptions();
+    await pop.getByText("Repeat until a check passes").click();
+    await pop.getByRole("combobox", { name: "Until" }).selectOption("script:rae-check");
+    await pop.getByRole("combobox", { name: "Max iterations" }).selectOption("3");
+    await closeMore();
+    check(await panel().getByRole("group", { name: "Loop armed" }).isVisible(), "F9 the loop chip shows when armed");
+    await type("fix it [[write rae-fixed.txt turn=2]]");
+    await divider(/^Passed after 2 iterations/).waitFor({ timeout: 30000 }).catch(() => {});
+    check(await divider(/rae-check failed \(exit/).first().isVisible().catch(() => false), "F9.1 the first check fails (a divider says so)");
+    check(await divider(/^Passed after 2 iterations/).isVisible().catch(() => false), "F9.1 …and the loop passes after 2 iterations");
+    await idle();
+
+    rmSync(join(proj, "rae-fixed.txt"), { force: true });
+    pop = await moreOptions();
+    if (!(await pop.getByRole("combobox", { name: "Until" }).isVisible().catch(() => false))) await pop.getByText("Repeat until a check passes").click();
+    await pop.getByRole("combobox", { name: "Until" }).selectOption("script:rae-check");
+    await pop.getByRole("combobox", { name: "Max iterations" }).selectOption("2");
+    await pop.getByRole("button", { name: "Save as scenario…" }).click();
+    await pop.getByRole("textbox", { name: "Scenario name" }).fill("tc");
+    await pop.getByRole("button", { name: "Save", exact: true }).click();
+    await closeMore();
+    await type("try");
+    await divider(/^Stopped at the maximum of 2 iterations/).waitFor({ timeout: 30000 }).catch(() => {});
+    check(await divider(/^Stopped at the maximum of 2 iterations/).isVisible().catch(() => false), "F9.2 max 2 → stopped at the maximum");
+    await idle();
+
+    // review loop
+    pop = await moreOptions();
+    if (!(await pop.getByRole("combobox", { name: "Until" }).isVisible().catch(() => false))) await pop.getByText("Repeat until a check passes").click();
+    await pop.getByRole("combobox", { name: "Until" }).selectOption("agent:reviewer");
+    await pop.getByRole("combobox", { name: "Max iterations" }).selectOption("3");
+    await closeMore();
+    await type("do it [[verdict changes turn=1]] [[verdict done turn=2]]");
+    await divider(/^Passed after 2 iterations/).nth(1).waitFor({ timeout: 30000 }).catch(() => {});
+    const opts = await allOptions();
+    check(opts.some((x) => x.agent === "reviewer"), "F9.3 the review step runs the reviewer agent");
+    check((await divider(/^Passed after 2 iterations/).count()) === 2, "F9.3 the reviewer approves on round 2");
+    await idle();
+
+    // stop a loop mid-turn
+    rmSync(join(proj, "rae-fixed.txt"), { force: true });
+    pop = await moreOptions();
+    if (!(await pop.getByRole("combobox", { name: "Until" }).isVisible().catch(() => false))) await pop.getByText("Repeat until a check passes").click();
+    await pop.getByRole("combobox", { name: "Until" }).selectOption("script:rae-check");
+    await closeMore();
+    await type("slow [[sleep 5000]]");
+    const stopBtn = panel().getByRole("button", { name: "Stop loop" });
+    await stopBtn.waitFor({ timeout: 5000 });
+    await stopBtn.click();
+    await divider(/^Loop stopped/).waitFor({ timeout: 10000 }).catch(() => {});
+    check(await divider(/^Loop stopped/).isVisible().catch(() => false), "F9.4 Stop loop → \"Loop stopped\"");
+    await idle();
+    await shot("f9-loops");
+
+    // the saved scenario survives a reload
+    await open();
+    await openPanel();
+    pop = await moreOptions();
+    if (!(await pop.getByRole("combobox", { name: "Scenario" }).isVisible().catch(() => false))) await pop.getByText("Repeat until a check passes").click();
+    const scen = await pop.getByRole("combobox", { name: "Scenario" }).locator("option").allTextContents();
+    check(scen.includes("tc"), `F9.5 the saved scenario "tc" is listed after a reload (${scen.join(", ")})`);
+    await closeMore();
+  }
+} catch (e) {
+  fail(`stopped: ${(e as Error).stack ?? e}`);
+  await shot("failure");
+}
+
+if (errors.length) fail(`console errors:\n${errors.join("\n")}\nfailed requests:\n${bad.join("\n")}`);
+await browser.close();
+if (failures) {
+  console.error(`✖ ${failures} failed`);
+  if (process.env.SHOW_LOG) console.error(serverLog.slice(-4000));
+} else console.log("✔ agent e2e passed");
+process.exit(process.exitCode ?? 0);

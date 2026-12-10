@@ -31,6 +31,7 @@ import {
 } from "../../lib/codeEditor.ts";
 import { editorHooks, FROM_DISK, keyOf, minimalChange, reformatCurrent, session, stateKey } from "../../lib/codeEditorSession.ts";
 import { useAgent } from "../../lib/agent.ts";
+import { useCodeFollow } from "../../lib/codeFollow.ts";
 import { keyHint } from "../../lib/keymap.ts";
 import { copyText, groups, importStatement, showInSubmenu } from "../menus/elementMenu.tsx";
 import { editorLanguage } from "../../lib/editorThemes.ts";
@@ -89,6 +90,7 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
   const diffOn = useCodeEditor((s) => !!s.diff[file]) && !isComparison(snapshot);
   const original = useOriginal(snapshot, file, loaded?.text);
   const marks = useDiffMarks(snapshot, file, loaded?.text);
+  const followScroll = useCodeFollow((s) => s.scrollTo === file);
   const editable = checkerAnswers(snapshot);
 
   // one view per editor group
@@ -169,14 +171,20 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
   }, [snapshot, loaded, skey, editable]);
 
-  // diff marks while comparing; else bars against HEAD (or the base branch) for a changed file, kept
+  // diff marks while comparing or with Claude's changes (against "before Claude"); else bars against HEAD (or the base branch) for a changed file, kept
   // in step as you type — not while the file is shown as a diff (that has its own)
   const diffShown = diffOn && original?.text !== undefined;
   useEffect(() => {
     const view = viewRef.current;
     if (view && shown()) view.dispatch({ effects: setDiffMarks.of(diffShown ? null : (marks ?? null)) });
+    // following Claude: its first change scrolled to (⅓ down)
+    if (view && shown() && !diffShown && marks?.size && useCodeFollow.getState().scrollTo === file) {
+      useCodeFollow.setState({ scrollTo: undefined });
+      const first = Math.min(...marks.keys());
+      if (first <= view.state.doc.lines) view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.line(first).from, { y: "start", yMargin: view.dom.clientHeight / 3 }) });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `shown` reads the session
-  }, [marks, loaded, skey, diffShown]);
+  }, [marks, loaded, skey, diffShown, followScroll]);
   const live = !diffShown && original?.text !== undefined ? original.text : null;
   useEffect(() => {
     const view = viewRef.current;
@@ -345,7 +353,6 @@ export function Editor({ snapshot, file, rev, side, focused }: { snapshot: Snaps
 }
 
 
-/** While comparing: each head line's change against the base (the file's version compared against). */
 /** Which original each file's editor state is diffed against (undefined: not a diff). */
 const merged = new WeakMap<object, string | undefined>();
 const focusedView = () => session.current?.view;
@@ -357,9 +364,11 @@ const focusedView = () => session.current?.view;
  */
 function useOriginal(snapshot: Snapshot, file: string, text: string | undefined): { key: string; text?: string; missing?: boolean } | undefined {
   const comparing = isComparison(snapshot);
+  // Claude's changes on screen: the bars are against "before Claude" (useDiffMarks), not HEAD
+  const session = !!snapshot.diff?.session;
   const sha = useGitStatus((s) => (s.dir === snapshot.rootDir ? s.status?.compared?.sha : undefined));
   const listed = useGitStatus((s) => (s.dir === snapshot.rootDir ? s.status?.files.find((f) => f.path === file) : undefined));
-  const ask = !comparing && !!sha && !!listed;
+  const ask = !comparing && !session && !!sha && !!listed;
   // asked again when the commit changes, or when git's counts for the file do (a pull, a revert)
   const key = `${snapshot.rootDir}|${sha}|${file}|${listed ? `${listed.status}${listed.additions}/${listed.deletions}` : ""}`;
   const [base, setBase] = useState<{ key: string; text?: string; missing?: boolean }>();
@@ -376,31 +385,36 @@ function useOriginal(snapshot: Snapshot, file: string, text: string | undefined)
   }, [ask, key]);
   // a file git doesn't list is as committed (or ignored): its text on disk is the original, so the
   // bars show what you type before it's saved
-  if (comparing || !sha) return undefined;
+  if (comparing || session || !sha) return undefined;
   if (!listed) return text === undefined ? undefined : { key, text };
   return base?.key === key ? base : undefined;
 }
 
-/** While comparing: marks against the comparison's base. */
+/**
+ * While comparing, or with Claude's changes on the working tree (against "before Claude"): each line's
+ * change against the base (the file's version compared against).
+ */
 function useDiffMarks(snapshot: Snapshot, file: string, text: string | undefined): Map<number, DiffMark> | undefined {
   const diff = snapshot.diff;
-  const comparing = isComparison(snapshot) && !!diff;
+  const comparing = !!diff && (isComparison(snapshot) || (!!diff.session && !!diff.compared));
   const baseSha = diff?.compared;
-  const [compared, setCompared] = useState<{ key: string; text?: string; missing?: boolean }>();
+  const [compared, setCompared] = useState<{ key: string; text?: string; missing?: boolean; failed?: boolean }>();
   const ckey = `${snapshot.rootDir}|${baseSha}|${file}`;
   useEffect(() => {
     if (!comparing || !baseSha) return;
     let live = true;
     fetchSource(snapshot.rootDir, baseSha, file)
       .then((r) => live && setCompared({ key: ckey, text: r.text, missing: r.missing }))
-      .catch(() => live && setCompared({ key: ckey, missing: true }));
+      // Claude's baseline commit may be gone (git gc): no marks, no error
+      .catch(() => live && setCompared(diff?.session ? { key: ckey, failed: true } : { key: ckey, missing: true }));
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `diff.session` is read once per key
   }, [comparing, baseSha, ckey, snapshot.rootDir, file]);
   return useMemo(() => {
     const base = compared;
-    if (!comparing || text === undefined || !base || base.key !== ckey) return undefined;
+    if (!comparing || text === undefined || !base || base.key !== ckey || base.failed) return undefined;
     const head = text.replace(/\r/g, "").split("\n");
     const marks = new Map<number, DiffMark>();
     // a file the base didn't have: all of it added

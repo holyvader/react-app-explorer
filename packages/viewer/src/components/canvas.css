@@ -785,3 +785,12 @@ html[data-palette="tinted"] .rae-card:where(:not([data-kind="type"], [data-kind=
   .react-flow__node.rae-appear > :is(.rae-card, .rae-frame),
   .react-flow__edge.rae-appear { animation: none; }
 }
+
+/* The file Claude is editing now (Follow Claude, data.ai): a static dashed outline on its file card
+   or frame, in its diff colour (--d) or the "changed" one. On the node, not the card: component
+   cards clip what's outside them. Not blue: blue is the selection. */
+.react-flow__node:has(> [data-ai="editing"]) {
+  outline: 2px dashed var(--d, var(--chakra-colors-diff-changed-solid));
+  outline-offset: 3px;
+  border-radius: 6px;
+}

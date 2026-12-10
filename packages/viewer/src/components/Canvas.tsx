@@ -46,6 +46,7 @@ import { NodeTooltip } from "./NodeTooltip.tsx";
 import { CardNode } from "./nodes/CardNode.tsx";
 import { FrameNode } from "./nodes/FrameNode.tsx";
 import { type ElementFlowNode, FRAME_HANDLE } from "./nodes/types.ts";
+import { useAgent } from "../lib/agent.ts";
 
 /*
  * The diagram: React Flow over the store's placed elements. The parts live in ./canvas/: the node
@@ -247,7 +248,8 @@ export function Canvas() {
   const collapse = useMemo(() => collapseFrames(placed, collapseLevelOf(lod, placed.length)), [placed, lod]);
   const appearingIds = useExplorer((s) => s.appearing);
   const appearing = useMemo(() => new Set(appearingIds), [appearingIds]);
-  const selectedNodes = useCanvasNodes({ snapshot, index, placed, filter, showDiff, collapse, selection, related, bigFile, review, appearing });
+  const editingFile = useAgent((s) => s.activeFile);
+  const selectedNodes = useCanvasNodes({ snapshot, index, placed, filter, showDiff, collapse, selection, related, bigFile, review, appearing, editingFile });
   const edges = useCanvasEdges({ graph, placed, showDiff, collapse, related, lod, appearing });
   // which flowing relations: recounted once the edges are drawn
   useEffect(() => {

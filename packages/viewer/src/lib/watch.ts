@@ -3,6 +3,7 @@ import { readNdjson, type ScanSettings } from "./api.ts";
 import { diffRequestOf, read } from "./projects.ts";
 import { isScanning } from "./scanJob.ts";
 import { useExplorer } from "../store.ts";
+import { refreshClaudeChanges, useAgent } from "./agent.ts";
 import { homeSnapshot, markHomeStale } from "./workspace.ts";
 
 /** What a viewer's watch stream says (servers' `/api/watch`, scanner/src/watch.ts). */
@@ -16,16 +17,26 @@ const RETRY_MS = 3000;
  * uncommitted changes — what it was read from (`settings`: how to read it again). A branch or a
  * comparison of commits is read from git: editing files doesn't change it.
  */
-function followed(s: Snapshot | undefined): { dir: string; settings: Pick<ScanSettings, "latest" | "diff">; key: string; away?: true } | undefined {
+export function followed(s: Snapshot | undefined): { dir: string; settings: Pick<ScanSettings, "latest" | "diff">; key: string; session?: true; away?: true } | undefined {
   // a read-only workspace (a comparison) open over the project: the project's files are still
   // followed, and a change is read once you're back (lib/workspace.ts)
   const home = homeSnapshot();
   if (home?.rootDir && !home.diff && !home.commit) return { dir: home.rootDir, settings: {}, key: `${home.rootDir}|worktree`, away: true };
   if (!s?.rootDir) return undefined;
+  // Claude's changes (a session diff) on the working tree: the user's own edits still come in, read
+  // with the diff kept (refreshClaudeChanges); while a turn runs, its own refreshes do (claudeWorking)
+  if (s.diff?.session) return { dir: s.rootDir, settings: {}, key: `${s.rootDir}|worktree`, session: true };
   if (s.diff) return s.diff.head.worktree ? { dir: s.rootDir, settings: { diff: diffRequestOf(s.diff) }, key: `${s.rootDir}|diff:${s.diff.base.ref}+wt` } : undefined;
   if (s.commit) return undefined;
   return { dir: s.rootDir, settings: {}, key: `${s.rootDir}|worktree` };
 }
+
+/**
+ * Claude is working on the project: its own refresh events read the open snapshot again as it edits
+ * (and the last one at the turn's end), so the watcher keeps out of it — its read would replace the
+ * snapshot under them, and the diagram, the trees and the preview would lose the turn's live follow.
+ */
+const claudeWorking = () => useAgent.getState().running;
 
 let current: { key: string; stop: AbortController } | undefined;
 let pending = false;
@@ -46,12 +57,12 @@ async function refresh() {
       while (isScanning(useExplorer.getState().scan)) await new Promise((ok) => setTimeout(ok, 500));
       pending = false;
       const target = followed(useExplorer.getState().snapshot);
-      if (!target || !useExplorer.getState().watchFiles) break;
+      if (!target || !useExplorer.getState().watchFiles || claudeWorking()) break;
       if (target.away) {
         markHomeStale();
         break;
       }
-      await read(target.dir, target.settings, true);
+      if (!target.session || (await refreshClaudeChanges()) === "plain") await read(target.dir, target.settings, true);
     }
   } finally {
     reading = false;
@@ -64,7 +75,7 @@ async function follow(key: string, dir: string, stop: AbortController) {
       const res = await fetch(`/api/watch?path=${encodeURIComponent(dir)}`, { signal: stop.signal });
       if (!res.ok || !res.body) throw new Error(`watch: ${res.status}`);
       await readNdjson<WatchEvent>(res.body, (e) => {
-        if (e.type === "changed" && current?.key === key) void refresh();
+        if (e.type === "changed" && current?.key === key && !claudeWorking()) void refresh();
       });
     } catch {
       if (stop.signal.aborted) return;

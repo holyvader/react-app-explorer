@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Options, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { agentRunning, answerPermission, createFollower, findClaude, parseAgentRequest, runAgent, stopAgent, summarize, type AgentEvent } from "../src/agent.ts";
+import { agentRunning, answerPermission, createFollower, findClaude, modeOptions, parseAgentRequest, PLAN_DENY, PLAN_FALLBACK, plansDirectoryFor, resolvePlanText, runAgent, stopAgent, summarize, toEvents, type AgentEvent } from "../src/agent.ts";
 
 // A stand-in for the SDK's query(): plays a scripted session against the options runAgent passes.
 type Script = (options: Options) => AsyncGenerator<SDKMessage>;
@@ -243,18 +243,21 @@ describe("following edits", () => {
     const snap = (ids: string[]) => ({ schemaVersion: 3, createdAt: "2026-01-01T00:00:00.000Z", rootDir: dir, stats: { files: 1, durationMs: 1, phases: {}, cacheHits: 0, types: false }, nodes: Object.fromEntries(ids.map((id) => [id, { id, kind: "component", name: id, filePath: id, hash: id }])), edges: [] });
     writeFileSync(join(out, "s.json"), JSON.stringify(snap(["a.tsx"])));
     const events: AgentEvent[] = [];
+    // the project's files: a read writes them into the snapshot
+    let disk = ["a.tsx"];
     const turn = (baseline?: string) =>
       runAgent({ path: dir, prompt: "go", snapshot: "s.json", ...(baseline ? { baseline } : {}) }, (e) => events.push(e), {
         watch: false,
         follow,
         snapshotsDir: out,
         refresh: async (file, types) => {
-          writeFileSync(join(out, file), JSON.stringify(snap(["a.tsx", "b.tsx"])));
-          return { file, ms: 1, typed: types, nodeCount: 2 };
+          writeFileSync(join(out, file), JSON.stringify(snap(disk)));
+          return { file, ms: 1, typed: types, nodeCount: disk.length };
         },
         query: fakeQuery(async function* (o) {
           yield init;
           const hook = o.hooks!.PostToolUse![0]!.hooks[0]!;
+          disk = [...disk.filter((f) => f !== "b.tsx"), "b.tsx"];
           await hook({ hook_event_name: "PostToolUse", tool_name: "Write", tool_input: { file_path: join(dir, "b.tsx") } } as never, "t", { signal: new AbortController().signal });
           await Bun.sleep(60);
           yield result;
@@ -270,6 +273,15 @@ describe("following edits", () => {
     events.length = 0;
     await turn(first.id);
     expect(events.find((e) => e.type === "baseline")).toMatchObject({ id: first.id });
+    // a new conversation after the user's own edit (u.tsx), made while the snapshot on disk was stale:
+    // its baseline is the project read again, so u.tsx isn't Claude's
+    writeFileSync(join(out, "s.json"), JSON.stringify(snap(["a.tsx"])));
+    disk = ["a.tsx", "u.tsx"];
+    events.length = 0;
+    await turn();
+    const next = events.find((e) => e.type === "baseline") as Extract<AgentEvent, { type: "baseline" }>;
+    expect(next.id).not.toBe(first.id);
+    expect((events.find((e) => e.type === "refresh") as Extract<AgentEvent, { type: "refresh" }>).diff?.nodes).toEqual({ "b.tsx": "added" });
   });
 
   test("no snapshot named (a branch was on screen): the project's newest working-tree snapshot is followed", async () => {
@@ -341,5 +353,89 @@ describe("following edits", () => {
     expect(events.filter((e) => e.type === "file").map((e) => (e as { path: string; tool: string }).path)).toEqual(["gen.ts"]);
     expect(events.find((e) => e.type === "file")).toMatchObject({ tool: "watch" });
     expect(calls.map((c) => c.types)).toEqual([false, true]);
+  });
+});
+
+describe("modes, agents, skills", () => {
+  test("mode → permission mode, with AskUserQuestion always disallowed", () => {
+    expect(modeOptions({ mode: "ask" }, dir)).toMatchObject({ permissionMode: "default", disallowedTools: ["AskUserQuestion", "Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"] });
+    expect(modeOptions({ mode: "plan" }, dir)).toMatchObject({ permissionMode: "plan", disallowedTools: ["AskUserQuestion"] });
+    expect(modeOptions({}, dir)).toMatchObject({ permissionMode: "acceptEdits", disallowedTools: ["AskUserQuestion"] });
+    expect(modeOptions({}, dir)).not.toHaveProperty("settings");
+  });
+  test("skillsOff → settings.skillOverrides; none off → no settings", () => {
+    expect(modeOptions({ skillsOff: ["greet"] }, dir).settings).toEqual({ skillOverrides: { greet: "off" } });
+    expect(modeOptions({ skillsOff: [] }, dir)).not.toHaveProperty("settings");
+  });
+  test("a built-in agent is defined for the SDK, unless a file agent has its name", () => {
+    const home = join(dir, "home-none");
+    const o = modeOptions({ agent: "reviewer" }, dir, home);
+    expect(o.agent).toBe("reviewer");
+    expect(o.agents?.reviewer?.prompt).toContain("VERDICT: DONE");
+    const proj = join(dir, "with-agent");
+    mkdirSync(join(proj, ".claude", "agents"), { recursive: true });
+    writeFileSync(join(proj, ".claude", "agents", "reviewer.md"), "---\nname: reviewer\ndescription: mine\n---\nReview.\n");
+    const mine = modeOptions({ agent: "reviewer" }, proj, home);
+    expect(mine.agent).toBe("reviewer");
+    expect(mine.agents).toBeUndefined();
+    // a file agent of another name: just `agent`
+    expect(modeOptions({ agent: "my-agent" }, proj, home)).not.toHaveProperty("agents");
+  });
+  test("request validation", () => {
+    expect(parseAgentRequest({ path: "/p", prompt: "hi", mode: "plan", agent: "reviewer", skillsOff: ["a", "b:c"] })).toEqual({ path: "/p", prompt: "hi", mode: "plan", agent: "reviewer", skillsOff: ["a", "b:c"] });
+    expect(parseAgentRequest({ path: "/p", prompt: "hi", agent: "--x" })).toEqual({ error: "agent must be an agent name" });
+    expect(parseAgentRequest({ path: "/p", prompt: "hi", mode: "yolo" })).toHaveProperty("error");
+    expect(parseAgentRequest({ path: "/p", prompt: "hi", skillsOff: ["../x"] })).toHaveProperty("error");
+    expect(parseAgentRequest({ path: "/p", prompt: "hi", skillsOff: Array.from({ length: 101 }, (_, i) => `s${i}`) })).toHaveProperty("error");
+    expect(parseAgentRequest({ path: "/p", prompt: "hi", skillsOff: [] })).toEqual({ path: "/p", prompt: "hi" });
+  });
+  test("TodoWrite becomes a todos event (no tool line)", () => {
+    const m = msg({ type: "assistant", message: { content: [{ type: "tool_use", id: "t", name: "TodoWrite", input: { todos: [{ content: "A", status: "in_progress" }, { content: "B", status: "weird" }, { nope: 1 }] } }] } });
+    expect(toEvents(dir, m)).toEqual([{ type: "todos", items: [{ text: "A", status: "in_progress" }, { text: "B", status: "pending" }] }]);
+  });
+});
+
+describe("plans", () => {
+  test("ExitPlanMode: a plan event, denied with interrupt, no permission question; an error after it still ends as a plan ready", async () => {
+    let decision: unknown;
+    const events = await run(async function* (o) {
+      yield init;
+      yield msg({ type: "assistant", message: { content: [{ type: "text", text: "Here is my plan" }, { type: "tool_use", id: "p1", name: "ExitPlanMode", input: {} }] } });
+      decision = await o.canUseTool!("ExitPlanMode", {}, { signal: new AbortController().signal, toolUseID: "p1" } as never);
+      yield msg({ type: "result", subtype: "error_during_execution", errors: ["interrupted"], is_error: true, num_turns: 1, total_cost_usd: 0.02, duration_ms: 1 });
+      throw new Error("Claude Code process exited with code 1");
+    });
+    expect(decision).toEqual({ behavior: "deny", message: PLAN_DENY, interrupt: true });
+    expect(events.some((e) => e.type === "permission" || e.type === "error" || e.type === "tool")).toBe(false);
+    expect(events.find((e) => e.type === "plan")).toMatchObject({ id: "p1" });
+    expect(events.find((e) => e.type === "result")).toMatchObject({ ok: true, text: "Plan ready", costUsd: 0.02 });
+  });
+
+  test("resolvePlanText: input, then a fresh plan file, then the last text, then the fallback", () => {
+    const plans = join(dir, "plans");
+    mkdirSync(plans, { recursive: true });
+    const start = Date.now();
+    expect(resolvePlanText({ plan: "# From input" }, { plansDir: plans, turnStart: start, lastText: "t" })).toBe("# From input");
+    writeFileSync(join(plans, "old.md"), "# Old plan");
+    utimesSync(join(plans, "old.md"), new Date(start - 60_000), new Date(start - 60_000));
+    expect(resolvePlanText({}, { plansDir: plans, turnStart: start, lastText: "last words" })).toBe("last words");
+    writeFileSync(join(plans, "new.md"), "# New plan");
+    utimesSync(join(plans, "new.md"), new Date(start + 1000), new Date(start + 1000));
+    expect(resolvePlanText({ plan: "" }, { plansDir: plans, turnStart: start, lastText: "last words" })).toBe("# New plan");
+    expect(resolvePlanText(undefined, { plansDir: join(dir, "none"), turnStart: start })).toBe(PLAN_FALLBACK);
+  });
+
+  test("plansDirectory: project settings (relative to the project), else the user's, else ~/.claude/plans", () => {
+    const home = join(dir, "home-plans");
+    const proj = join(dir, "proj-plans");
+    mkdirSync(join(proj, ".claude"), { recursive: true });
+    mkdirSync(join(home, ".claude"), { recursive: true });
+    expect(plansDirectoryFor(proj, home)).toBe(join(home, ".claude", "plans"));
+    writeFileSync(join(home, ".claude", "settings.json"), JSON.stringify({ plansDirectory: "/abs/plans" }));
+    expect(plansDirectoryFor(proj, home)).toBe("/abs/plans");
+    writeFileSync(join(proj, ".claude", "settings.json"), JSON.stringify({ plansDirectory: "docs/plans" }));
+    expect(plansDirectoryFor(proj, home)).toBe(join(proj, "docs", "plans"));
+    writeFileSync(join(proj, ".claude", "settings.local.json"), JSON.stringify({ plansDirectory: "local" }));
+    expect(plansDirectoryFor(proj, home)).toBe(join(proj, "local"));
   });
 });

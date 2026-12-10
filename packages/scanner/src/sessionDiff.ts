@@ -12,7 +12,8 @@ import { changedFiles, git, gitPath, repoOf } from "./git.ts";
  * started (its baseline) against the working tree now. The viewer shows it like any comparison (the
  * overlay, the Changes panel, What it affects, code diffs).
  *
- * The baseline is the snapshot open at the start (the graph), and, in a git repository, a commit of
+ * The baseline is the project read afresh at the start (the graph: the open snapshot read again, so
+ * the user's own edits since it was read aren't taken for Claude's), and, in a git repository, a commit of
  * the working tree as it was (untracked files too), written through a temporary index: the checkout,
  * its index and its branches are never touched, the commit is only an object no ref points to. Code
  * diffs read the "before" side from it.
@@ -73,7 +74,10 @@ export async function worktreeCommit(repoRoot: string, message: string): Promise
   }
 }
 
-/** Takes the baseline: the snapshot open now (`snapshotPath`) and, in a repository, the working tree as a commit. */
+/**
+ * Takes the baseline: the snapshot at `snapshotPath` (the caller reads the open one again first, so it
+ * is the working tree as it is now) and, in a repository, the working tree as a commit.
+ */
 export async function createBaseline(dir: string, snapshotPath: string, onWarn?: (m: string) => void): Promise<Baseline> {
   const at = new Date().toISOString();
   const base = JSON.parse(readFileSync(snapshotPath, "utf8")) as Snapshot;
@@ -175,8 +179,11 @@ async function rawChanges(root: string, a: string, b: string): Promise<RawChange
  * (the baseline commit against the working tree), never taken from the page. Nothing is written or
  * removed through a symlinked folder or outside the project: such a path is refused and listed in the
  * error. Needs a git baseline. Returns the paths put back (relative to the project).
+ *
+ * `only`: just these files (project-relative paths, either side of a rename). A path asked for is only
+ * ever compared with what changed, never joined into a path: unknown ones put nothing back.
  */
-export async function discardChanges(b: Baseline): Promise<string[]> {
+export async function discardChanges(b: Baseline, only?: readonly string[]): Promise<string[]> {
   if (!b.sha || !b.repoRoot) throw new Error("Discarding needs a git repository: this project isn't in one");
   const root = b.repoRoot;
   const projectReal = real(b.dir);
@@ -253,9 +260,11 @@ export async function discardChanges(b: Baseline): Promise<string[]> {
 
   const done: string[] = [];
   const short = (p: string) => p.slice(prefix.length);
+  const wanted = only ? new Set(only) : undefined;
   for (const f of await rawChanges(root, b.sha, now)) {
     const touched = [f.path, ...(f.from ? [f.from] : [])].filter(inside);
     if (!touched.length) continue;
+    if (wanted && !touched.some((p) => wanted.has(short(p)))) continue;
     // submodules are other repositories: never touched here
     if (f.baseMode === "160000" || f.headMode === "160000") {
       refused.push(...touched.map(short));
@@ -276,4 +285,54 @@ export async function discardChanges(b: Baseline): Promise<string[]> {
   }
   if (refused.length) throw new Error(`Put back ${done.length} ${done.length === 1 ? "file" : "files"}, but not these: a symbolic link, a folder or a submodule is in the way, or they're outside the project (${refused.join(", ")}). Check them by hand.`);
   return done;
+}
+
+/** A discard request's `files` (optional): project-relative paths, compared only. */
+export function parseDiscardFiles(files: unknown): string[] | undefined | { error: string } {
+  if (files === undefined) return undefined;
+  if (!Array.isArray(files) || files.length > 5000 || !files.every((f) => typeof f === "string" && f.length < 4096)) return { error: "files must be a list of paths" };
+  return files as string[];
+}
+
+/** A discard request's `snapshot` (optional): the open snapshot's file name, read again after a partial discard. */
+export function parseDiscardSnapshot(snapshot: unknown): string | undefined | { error: string } {
+  if (snapshot === undefined) return undefined;
+  if (typeof snapshot !== "string" || !/^[\w.-]+\.json$/.test(snapshot) || snapshot === "index.json") return { error: "snapshot must be a snapshot file name" };
+  return snapshot;
+}
+
+/**
+ * Discard, then (with `snapshot`, the viewer's open working-tree snapshot) that snapshot read again with
+ * Claude's remaining changes on it: after a per-file discard the other files stay Claude's changes, so
+ * the viewer keeps showing them (a `refresh` event's `file` and `diff`). A failed re-read only leaves
+ * `refresh` out: the files are put back all the same.
+ */
+export async function discardAndRefresh(
+  b: Baseline,
+  files: readonly string[] | undefined,
+  opts: { snapshotsDir: string; snapshot?: string; /** Reads the snapshot `file` of `rootDir` again (types too), into the snapshots folder; names the file written. */
+    refresh: (file: string, rootDir: string) => Promise<{ file: string }>; onWarn?: (m: string) => void },
+): Promise<{ restored: string[]; refresh?: { file: string; diff: SnapshotDiff } }> {
+  const restored = await discardChanges(b, files);
+  if (!opts.snapshot) return { restored };
+  try {
+    return { restored, refresh: await refreshWithDiff(b, { ...opts, snapshot: opts.snapshot }) };
+  } catch (e) {
+    opts.onWarn?.(`no diff after the discard: ${(e as Error).message}`);
+    return { restored };
+  }
+}
+
+/**
+ * The open snapshot (`snapshot`, the working tree with Claude's changes on screen) read again, with
+ * Claude's changes since the baseline on it: the user's own edits between turns reach the diagram
+ * while Claude's diff stays shown (the viewer's file watcher, `/api/agent/refresh`).
+ */
+export async function refreshWithDiff(
+  b: Baseline,
+  opts: { snapshotsDir: string; snapshot: string; refresh: (file: string, rootDir: string) => Promise<{ file: string }> },
+): Promise<{ file: string; diff: SnapshotDiff }> {
+  const r = await opts.refresh(opts.snapshot, b.dir);
+  const head = JSON.parse(readFileSync(join(opts.snapshotsDir, r.file), "utf8")) as Snapshot;
+  return { file: r.file, diff: await sessionDiff(b, head) };
 }

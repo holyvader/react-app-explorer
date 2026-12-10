@@ -48,6 +48,7 @@ import { useExplorer } from "./store.ts";
 import { ImpactModal } from "./components/ImpactModal.tsx";
 import { readSetting, writeSetting } from "./lib/settings.ts";
 import { useAgent } from "./lib/agent.ts";
+import "./lib/codeFollow.ts";
 import { onMenuKey } from "./lib/menuKey.ts";
 import { ElementMenuHost } from "./components/menus/ElementMenuHost.tsx";
 import { ErrorBoundary } from "./components/errors/ErrorBoundary.tsx";

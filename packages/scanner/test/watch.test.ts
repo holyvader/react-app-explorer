@@ -49,3 +49,72 @@ describe("file watcher", () => {
     expect(files).toEqual([]);
   });
 });
+
+describe("a replaced file is still watched (git checkout, Discard, an atomic save)", () => {
+  const replaceThenEdit = (root: string) => {
+    const { renameSync, appendFileSync } = require("node:fs") as typeof import("node:fs");
+    writeFileSync(join(root, "src", "R.tsx.tmp"), "export const R = 1;\n");
+    renameSync(join(root, "src", "R.tsx.tmp"), join(root, "src", "R.tsx"));
+    return () => appendFileSync(join(root, "src", "R.tsx"), "export const S = 2;\n");
+  };
+
+  test("one watcher per folder: replaced files and new folders are seen", async () => {
+    const { watchTree } = await import("../src/watch.ts");
+    writeFileSync(join(dir, "src", "R.tsx"), "export const R = 0;\n");
+    const seen: (string | null)[] = [];
+    const stop = watchTree(dir, (rel) => seen.push(rel), { perFolder: true });
+    try {
+      const edit = replaceThenEdit(dir);
+      await Bun.sleep(200);
+      seen.length = 0;
+      edit();
+      await Bun.sleep(300);
+      expect(seen).toContain("src/R.tsx");
+      mkdirSync(join(dir, "src", "deep"));
+      await Bun.sleep(200);
+      writeFileSync(join(dir, "src", "deep", "D.tsx"), "export const D = 1;\n");
+      await Bun.sleep(300);
+      expect(seen).toContain("src/deep/D.tsx");
+      // dependencies aren't watched
+      writeFileSync(join(dir, "node_modules", "x", "y.js"), "1;\n");
+      await Bun.sleep(300);
+      expect(seen.some((r) => r?.startsWith("node_modules/x/"))).toBe(false);
+    } finally {
+      stop();
+    }
+  });
+
+  test("under Node (the Vite dev server), the default watcher reports an edit after the file was replaced", () => {
+    const { execFileSync } = require("node:child_process") as typeof import("node:child_process");
+    const script = `
+      import { mkdirSync, mkdtempSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
+      import { tmpdir } from "node:os";
+      import { join } from "node:path";
+      const { watchProject } = await import(${JSON.stringify(join(import.meta.dir, "../src/watch.ts"))});
+      const root = mkdtempSync(join(tmpdir(), "rae-watch-node-"));
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "src", "R.tsx"), "export const R = 0;\\n");
+      const batches = [];
+      const stop = watchProject(root, (f) => batches.push(f), { quietMs: 100 });
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      await sleep(200);
+      writeFileSync(join(root, "src", "R.tmp"), "export const R = 1;\\n");
+      renameSync(join(root, "src", "R.tmp"), join(root, "src", "R.tsx"));
+      await sleep(400);
+      batches.length = 0;
+      appendFileSync(join(root, "src", "R.tsx"), "export const S = 2;\\n");
+      await sleep(400);
+      stop();
+      console.log(JSON.stringify(batches.flat()));
+    `;
+    let node: string | undefined;
+    try {
+      node = execFileSync("which", ["node"], { encoding: "utf8" }).trim();
+    } catch {
+      return; // no Node here: nothing to check
+    }
+    const out = execFileSync(node, ["--input-type=module", "-e", script], { encoding: "utf8", timeout: 20000 });
+    expect(JSON.parse(out.trim().split("\n").at(-1)!)).toContain("src/R.tsx");
+  });
+});
+

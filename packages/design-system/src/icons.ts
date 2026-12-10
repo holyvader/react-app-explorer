@@ -105,6 +105,10 @@ export {
   Pencil as IconEdit,
   Download as IconDownload,
   Monitor as IconSystem,
+  Repeat as IconRepeat,
+  ClipboardList as IconPlan,
+  Circle as IconPending,
+  CircleDot as IconInProgress,
 } from "lucide-react";
 export type { LucideIcon as Icon } from "lucide-react";
 export { IconRenderedBy, IconRenders, IconRenderTree } from "./customIcons.ts";

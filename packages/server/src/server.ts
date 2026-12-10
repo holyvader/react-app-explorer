@@ -23,10 +23,11 @@ import { refreshSnapshot } from "@rae/scanner/refresh";
 import { startPreview } from "@rae/scanner/preview";
 import { freePort, portListeners } from "@rae/scanner/ports";
 import { SCAN_VERSION } from "@rae/scanner/version";
-import { discardChanges, getBaseline } from "@rae/scanner/session-diff";
+import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot, refreshWithDiff } from "@rae/scanner/session-diff";
 import { projectChanges, revertFile, revertProject } from "@rae/scanner/revert";
 import { prepareBranchRun, removeBranchRun } from "@rae/scanner/branch-run";
 import { parseHistory, readHistory, writeHistory } from "@rae/scanner/agent-history";
+import { libraryRequest } from "@rae/scanner/agent-library";
 
 const { values } = parseArgs({
   options: {
@@ -592,22 +593,59 @@ async function api(req: Request, url: URL): Promise<Response> {
       return json({ error: (e as Error).message }, 413);
     }
   }
+  // The agents and skills Claude Code reads for a project (scanner/src/agentLibrary.ts): list, save, delete
+  if (path === "/api/agent/library" || path.startsWith("/api/agent/library/")) {
+    const body = req.method === "POST" ? await req.json().catch(() => undefined) : undefined;
+    const r = libraryRequest(path.slice("/api/agent/library".length), req.method, url.searchParams, req.headers.get("content-type") ?? "", body, { running: agentRunning() });
+    return json(r.body, r.status);
+  }
   // Discard: the files Claude changed in a conversation put back as they were (its baseline, in this server's memory)
   if (path === "/api/agent/discard") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
-    const body = (await req.json().catch(() => ({}))) as { path?: unknown; baseline?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown; baseline?: unknown; files?: unknown; snapshot?: unknown };
     if (typeof body.path !== "string" || typeof body.baseline !== "string") return json({ error: "path and baseline are required" }, 400);
+    const files = parseDiscardFiles(body.files);
+    if (files && "error" in files) return json(files, 400);
+    const snapshot = parseDiscardSnapshot(body.snapshot);
+    if (snapshot && typeof snapshot === "object") return json(snapshot, 400);
     if (agentRunning()) return json({ error: "Claude is still working: stop it first" }, 409);
     if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
     const baseline = getBaseline(body.baseline, resolve(body.path));
     if (!baseline) return json({ error: "That conversation's starting point is gone (the app restarted): nothing to discard against" }, 404);
+    // the re-read is a scan of its own: none starts meanwhile (as the Vite server refuses one)
+    const job: ScanJob = { abort: new AbortController() };
+    scanning = job;
     try {
-      const restored = await discardChanges(baseline);
-      log(`agent: discarded ${restored.length} file(s) in ${baseline.dir}`);
-      return json({ restored });
+      const r = await discardAndRefresh(baseline, files, { snapshotsDir, snapshot, refresh: (f, rootDir) => refreshSnapshot(snapshotsDir, f, { types: true, rootDir, onWarn: (m) => log(`warn: ${m}`) }), onWarn: (m) => log(`agent: ${m}`) });
+      log(`agent: discarded ${r.restored.length} file(s) in ${baseline.dir}`);
+      return json(r);
     } catch (e) {
       return json({ error: (e as Error).message }, 400);
+    } finally {
+      if (scanning === job) scanning = undefined;
+    }
+  }
+  // The user's own edits while Claude's changes are on screen: the open snapshot read again, with Claude's changes on it
+  if (path === "/api/agent/refresh") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown; baseline?: unknown; snapshot?: unknown };
+    if (typeof body.path !== "string" || typeof body.baseline !== "string") return json({ error: "path and baseline are required" }, 400);
+    const snapshot = parseDiscardSnapshot(body.snapshot);
+    if (!snapshot || typeof snapshot === "object") return json(snapshot ?? { error: "snapshot is required" }, 400);
+    if (agentRunning()) return json({ error: "Claude is working: its own refreshes follow the project" }, 409);
+    if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
+    const baseline = getBaseline(body.baseline, resolve(body.path));
+    if (!baseline) return json({ error: "That conversation's starting point is gone (the app restarted)" }, 404);
+    const job: ScanJob = { abort: new AbortController() };
+    scanning = job;
+    try {
+      return json(await refreshWithDiff(baseline, { snapshotsDir, snapshot, refresh: (f, rootDir) => refreshSnapshot(snapshotsDir, f, { types: true, rootDir, onWarn: (m) => log(`warn: ${m}`) }) }));
+    } catch (e) {
+      return json({ error: (e as Error).message }, 400);
+    } finally {
+      if (scanning === job) scanning = undefined;
     }
   }
   if (path === "/api/agent/permission" || path === "/api/agent/stop") {

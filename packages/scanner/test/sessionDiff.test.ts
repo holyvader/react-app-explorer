@@ -145,6 +145,47 @@ describe("discardChanges", () => {
   });
 });
 
+describe("discardAndRefresh", () => {
+  test("a per-file discard reads the open snapshot again with Claude's other changes on it", async () => {
+    const { basename } = await import("node:path");
+    const { discardAndRefresh, parseDiscardSnapshot } = await import("../src/sessionDiff.ts");
+    const { refreshSnapshot } = await import("../src/refresh.ts");
+    const { dir, out, file } = await project("partial", true);
+    const b = await createBaseline(dir, file);
+    put(dir, "src/Button.tsx", component("Button"));
+    put(dir, "src/Old.tsx", component("Old", "<b>changed</b>"));
+    const name = basename(file);
+    expect(parseDiscardSnapshot(name)).toBe(name);
+    expect(parseDiscardSnapshot("../x.json")).toEqual({ error: "snapshot must be a snapshot file name" });
+    const r = await discardAndRefresh(b, ["src/Old.tsx"], { snapshotsDir: out, snapshot: name, refresh: (f, rootDir) => refreshSnapshot(out, f, { rootDir }) });
+    expect(r.restored).toEqual(["src/Old.tsx"]);
+    expect(r.refresh?.file).toBe(name);
+    expect(r.refresh?.diff.session?.at).toBe(b.at);
+    expect(r.refresh?.diff.files.filter((f) => f.path.startsWith("src/")).map((f) => `${f.status} ${f.path}`)).toEqual(["added src/Button.tsx"]); // (the snapshots folder is in the project here)
+    // without a snapshot: only the discard
+    expect(await discardAndRefresh(b, ["src/Button.tsx"], { snapshotsDir: out, refresh: () => Promise.reject(new Error("not called")) })).toEqual({ restored: ["src/Button.tsx"] });
+  });
+});
+
+describe("refreshWithDiff", () => {
+  test("the open snapshot read again (the user's edit on it) with Claude's changes since the baseline", async () => {
+    const { basename } = await import("node:path");
+    const { readFileSync } = await import("node:fs");
+    const { refreshWithDiff } = await import("../src/sessionDiff.ts");
+    const { refreshSnapshot } = await import("../src/refresh.ts");
+    const { dir, out, file } = await project("rediff", true);
+    const b = await createBaseline(dir, file);
+    put(dir, "src/Button.tsx", component("Button")); // Claude's
+    put(dir, "src/Old.tsx", component("Old") + "export function Mine() {\n  return null;\n}\n"); // the user's, after the turn
+    const r = await refreshWithDiff(b, { snapshotsDir: out, snapshot: basename(file), refresh: (f, rootDir) => refreshSnapshot(out, f, { rootDir }) });
+    expect(r.file).toBe(basename(file));
+    const nodes = Object.values(JSON.parse(readFileSync(join(out, r.file), "utf8")).nodes as Record<string, { name: string }>).map((n) => n.name);
+    expect(nodes).toContain("Mine");
+    expect(r.diff.session?.at).toBe(b.at);
+    expect(r.diff.files.filter((f) => f.path.startsWith("src/")).map((f) => `${f.status} ${f.path}`).sort()).toEqual(["added src/Button.tsx", "modified src/Old.tsx"]);
+  });
+});
+
 describe("discardChanges: exact and contained", () => {
   test("whitespace-only edits are reverted too; symlinks stay symlinks", async () => {
     const { symlinkSync, readlinkSync, lstatSync, readFileSync } = await import("node:fs");
@@ -202,5 +243,43 @@ describe("discardChanges never deletes a folder", () => {
     const { discardChanges } = await import("../src/sessionDiff.ts");
     await expect(discardChanges(b)).rejects.toThrow("src/Old.tsx");
     expect(existsSync(join(dir, "src/Old.tsx/precious.log"))).toBe(true);
+  });
+});
+
+describe("discardChanges: only some files", () => {
+  test("restores only the files asked for; unknown or ../ paths restore nothing", async () => {
+    const { readFileSync, existsSync } = await import("node:fs");
+    const { dir, file } = await project("only", true);
+    const b = await createBaseline(dir, file);
+    const app = readFileSync(join(dir, "src/App.tsx"), "utf8");
+    const old = readFileSync(join(dir, "src/Old.tsx"), "utf8");
+    put(dir, "src/App.tsx", app + "// x\n");
+    put(dir, "src/Old.tsx", old + "// y\n");
+    put(dir, "src/New.tsx", component("New"));
+    const { discardChanges, parseDiscardFiles } = await import("../src/sessionDiff.ts");
+    expect(await discardChanges(b, ["../only/src/App.tsx", "nope.ts", "/etc/passwd"])).toEqual([]);
+    expect(readFileSync(join(dir, "src/App.tsx"), "utf8")).toBe(app + "// x\n");
+    expect(await discardChanges(b, ["src/App.tsx"])).toEqual(["src/App.tsx"]);
+    expect(readFileSync(join(dir, "src/App.tsx"), "utf8")).toBe(app);
+    expect(readFileSync(join(dir, "src/Old.tsx"), "utf8")).toBe(old + "// y\n");
+    expect(existsSync(join(dir, "src/New.tsx"))).toBe(true);
+    expect(await discardChanges(b, ["src/New.tsx"])).toEqual(["src/New.tsx"]);
+    expect(existsSync(join(dir, "src/New.tsx"))).toBe(false);
+    expect(parseDiscardFiles(undefined)).toBeUndefined();
+    expect(parseDiscardFiles("x")).toHaveProperty("error");
+    expect(parseDiscardFiles([1])).toHaveProperty("error");
+    expect(parseDiscardFiles(["a"])).toEqual(["a"]);
+  });
+
+  test("either side of a rename matches", async () => {
+    const { readFileSync, existsSync, renameSync } = await import("node:fs");
+    const { dir, file } = await project("only-rename", true);
+    const b = await createBaseline(dir, file);
+    const old = readFileSync(join(dir, "src/Old.tsx"), "utf8");
+    renameSync(join(dir, "src/Old.tsx"), join(dir, "src/Older.tsx"));
+    const { discardChanges } = await import("../src/sessionDiff.ts");
+    expect(await discardChanges(b, ["src/Older.tsx"])).toEqual(["src/Old.tsx"]);
+    expect(readFileSync(join(dir, "src/Old.tsx"), "utf8")).toBe(old);
+    expect(existsSync(join(dir, "src/Older.tsx"))).toBe(false);
   });
 });
