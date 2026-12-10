@@ -506,7 +506,10 @@ export function completionsAt(root: string, file: string, line: number, col: num
       const info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
       const entries = info?.entries ?? [];
       const dot = offset - word.length - 1;
-      const receiver = fileText(path).text[dot] === "." ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
+      // inside a string: the values its contextual type allows (`t("home.title")`, `size="sm"`)
+      const lit = nodeAt(sf, offset);
+      const inString = (lit.kind === SyntaxKind.StringLiteral || lit.kind === SyntaxKind.NoSubstitutionTemplateLiteral) && lit.getStart(sf) < offset;
+      const receiver = !inString && fileText(path).text[dot] === "." ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
       // a member list (after `.`) or nothing typed yet with no names to import: everything; else
       // names to import only once something is typed (thousands of them)
       const candidates: (CodeCompletion & { symbol?: TsSymbol })[] = [];
@@ -521,7 +524,7 @@ export function completionsAt(root: string, file: string, line: number, col: num
         // an imported name: the declaration it stands for (its file, its type, its kind)
         let symbol = e.symbol;
         if (symbol && symbol.flags & SymbolFlags.Alias) symbol = (await project.checker.getAliasedSymbol(symbol).catch(() => undefined)) ?? symbol;
-        const kind = (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
+        const kind = inString ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
         const decl = symbol?.declarations?.[0];
         let where: { source?: string; group: CompletionGroup };
         if (toImport) {

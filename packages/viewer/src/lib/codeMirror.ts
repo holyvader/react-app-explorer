@@ -56,6 +56,22 @@ export function offsetOf(doc: Text, line: number, col = 0): number {
   return Math.min(l.from + Math.max(0, col), l.to);
 }
 
+/**
+ * The caret inside a string literal (a JSX attribute's too): its text from the opening quote to the
+ * caret, what string completion matches. Not in a template with `${` before the caret.
+ */
+export function stringAt(state: EditorState, node: { name: string; from: number; to: number }, pos: number): { from: number; to: number; text: string } | undefined {
+  if (node.name !== "String" && node.name !== "TemplateString" && node.name !== "AttributeValue" && node.name !== "JSXAttributeValue") return undefined;
+  const quote = state.sliceDoc(node.from, node.from + 1);
+  if (!/["'`]/.test(quote) || pos <= node.from) return undefined;
+  // after the closing quote: not inside
+  const end = state.sliceDoc(node.to - 1, node.to);
+  if (node.to - node.from > 1 && end === quote && pos >= node.to) return undefined;
+  const text = state.sliceDoc(node.from + 1, pos);
+  if (text.includes("\n") || (quote === "`" && text.includes("${"))) return undefined;
+  return { from: node.from + 1, to: pos, text };
+}
+
 const IDENT = /[A-Za-z_$][\w$]*/g;
 /** Syntax nodes that are a name the checker may know (not keywords, strings or comments). */
 const NAME_NODE = /Name|Definition|Identifier|^Label$/;
@@ -358,14 +374,20 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
   let last: { from: number; word: string; more: boolean; items: CodeCompletion[]; owner?: string; incomplete?: boolean; line: number; col: number } | undefined;
   // ⌃Space again at the same word: globals and names to import match by humps too
   let moreAt: number | undefined;
+  // a string the checker had no values for: not asked again as you type in it (⌃Space still asks)
+  let noValuesIn: number | undefined;
   const complete = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
     if (!hooks.checker()) return null;
-    const word = ctx.matchBefore(/[\w$]*/);
-    if (!word) return null;
-    const before = ctx.state.sliceDoc(Math.max(0, word.from - 1), word.from);
-    if (!ctx.explicit && word.from === word.to && before !== ".") return null;
     const node = syntaxTree(ctx.state).resolveInner(ctx.pos, -1);
-    if (/String|Comment/.test(node.name) && !ctx.explicit) return null;
+    // inside quotes: the values the type allows, the whole text typed so far the word (`home.ti`)
+    const str = stringAt(ctx.state, node, ctx.pos);
+    if (!str && /Comment/.test(node.name) && !ctx.explicit) return null;
+    const word = str ?? ctx.matchBefore(/[\w$]*/);
+    if (!word) return null;
+    const before = str ? "" : ctx.state.sliceDoc(Math.max(0, word.from - 1), word.from);
+    if (str) {
+      if (!ctx.explicit && noValuesIn === str.from) return null;
+    } else if (!ctx.explicit && word.from === word.to && before !== ".") return null;
     const typed = word.text;
     const more = moreAt === word.from;
     const reuse = last && last.from === word.from && typed.startsWith(last.word) && !last.incomplete && (last.more || !more);
@@ -376,12 +398,15 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
       const r = await hooks.completions(file, line, col, typed, more, ctl.signal).catch(() => undefined);
       if (ctx.aborted || !r) return null;
       last = { from: word.from, word: typed, more, items: r.items, owner: r.owner, incomplete: r.incomplete, line, col };
+      if (str) noValuesIn = r.items.length || r.incomplete ? undefined : str.from;
     }
     const at = last!;
-    const options = toOptions(at.items, typed, more, before === ".", ctx.state.doc, at.owner).map((o) => ({
+    const options = toOptions(at.items, typed, more, before === "." ? "members" : str ? "values" : undefined, ctx.state.doc, at.owner).map((o) => ({
       ...o,
       // docs beside the list: the name as resolved at the caret; one to import has only its module
       info: async () => {
+        // a string value has no declaration of its own to show
+        if (o.value) return null;
         if (o.item.import) {
           const box = document.createElement("div");
           box.className = "rae-codev__hover";

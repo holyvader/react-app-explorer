@@ -157,6 +157,32 @@ describe("code navigation (tsgo)", () => {
     closeCodeNav();
   }, 60_000);
 
+  test("inside quotes: the strings the contextual type allows (typed message keys, unions, JSX attributes)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-strings-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, jsx: "preserve" }, include: ["*.ts", "*.tsx"] }));
+    writeFileSync(
+      join(dir, "a.tsx"),
+      [
+        "type Join<K, P> = K extends string ? (P extends string ? `${K}.${P}` : never) : never;",
+        "type Keys<T> = { [K in keyof T & string]: T[K] extends string ? K : Join<K, Keys<T[K]>> }[keyof T & string];",
+        "type Msgs = { home: { title: string; body: string }; reservationDetails: { future: { services: { seatManager: { title: string } } } } };",
+        'declare function t(k: Keys<Omit<Msgs, "x">>): string;',
+        't("");',
+        't("reservationDetails.fu");',
+        'function B(p: { size: "sm" | "md" }) { return null; }',
+        'export const x = <B size="" />;',
+        "",
+      ].join("\n"),
+    );
+    const at = async (line: number, col: number, word: string) => (await completionsAt(dir, "a.tsx", line, col, "s", word)).items;
+    const keys = await at(5, 3, "");
+    expect(keys.map((i) => i.label).sort()).toEqual(["home.body", "home.title", "reservationDetails.future.services.seatManager.title"]);
+    expect(keys.every((i) => i.kind === "string")).toBe(true);
+    expect((await at(6, 22, "reservationDetails.fu")).map((i) => i.label)).toEqual(["reservationDetails.future.services.seatManager.title"]);
+    expect((await at(8, 26, "")).map((i) => i.label).sort()).toEqual(["md", "sm"]);
+    closeCodeNav();
+  }, 60_000);
+
   test("the editor's hash is the server's", () => {
     expect(textHash("")).toBe("0-811c9dc5");
     expect(textHash("héllo")).toBe(textHash("héllo"));

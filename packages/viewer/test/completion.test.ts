@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { Text } from "@codemirror/state";
+import { EditorState, Text } from "@codemirror/state";
+import { javascript } from "@codemirror/lang-javascript";
+import { syntaxTree } from "@codemirror/language";
 import { matchName, rankCompletions } from "@rae/schema/match";
-import { importChange, shortSource } from "../src/lib/completion.ts";
+import { importChange, shortSource, toOptions } from "../src/lib/completion.ts";
+import { stringAt } from "../src/lib/codeMirror.ts";
 
 const apply = (src: string, name: string, mod: string, typeOnly = false) => {
   const doc = Text.of(src.split("\n"));
@@ -67,4 +70,43 @@ test("a long source keeps its end, in whole folders", () => {
   expect(shortSource("react")).toBe("react");
   expect(shortSource("#/features/design-docs/ui/model-tree/tree-store.ts")).toBe("…/ui/model-tree/tree-store.ts");
   expect(shortSource("#backend/app/information-sources/list-documents-in-change.ts")).toBe("…/list-documents-in-change.ts");
+});
+
+describe("string values (inside quotes)", () => {
+  test("a message key matches by prefix, by its parts' humps, by parts typed with their dots", () => {
+    const key = "reservationDetails.future.services.seatManager.title";
+    expect(matchName("reservationDetails.fu", key)?.tier).toBe(0);
+    expect(matchName("rdfs", key)?.tier).toBe(1);
+    expect(matchName("res.fut.ser", key)?.tier).toBe(1);
+    expect(matchName("seatManager.t", key)?.tier).toBe(2);
+    expect(matchName("aria-l", "aria-label")?.tier).toBe(0);
+    expect(matchName("al", "aria-label")?.tier).toBe(1);
+    // a very long key: a prefix or the text inside only
+    const long = `${"a".repeat(130)}.tail`;
+    expect(matchName("a".repeat(10), long)?.tier).toBe(0);
+    expect(matchName("tail", long)?.tier).toBe(3);
+  });
+
+  test("the caret in a string, a JSX attribute or a template: the text from the quote; never past ${ or the closing quote", () => {
+    const at = (src: string) => {
+      const pos = src.indexOf("|");
+      const doc = src.replace("|", "");
+      const state = EditorState.create({ doc, extensions: [javascript({ jsx: true, typescript: true })] });
+      const node = syntaxTree(state).resolveInner(pos, -1);
+      return stringAt(state, node, pos)?.text;
+    };
+    expect(at('t("home.ti|tle");')).toBe("home.ti");
+    expect(at('t("|");')).toBe("");
+    expect(at("t('a.|');")).toBe("a.");
+    expect(at("const x = <B size=\"s|\" />;")).toBe("s");
+    expect(at("t(`ho|`);")).toBe("ho");
+    expect(at("t(`${a}.b|`);")).toBeUndefined();
+    expect(at('t("x")|;')).toBeUndefined();
+    expect(at("t(a|);")).toBeUndefined();
+  });
+
+  test("values are one section, picked whole (⇥ up to the closing quote)", () => {
+    const rows = toOptions([{ label: "home.title", kind: "string", group: "project", scope: true }], "home", false, "values");
+    expect(rows.map((r) => [r.label, r.section && (r.section as { name: string }).name, r.value])).toEqual([["home.title", "Values", true]]);
+  });
 });

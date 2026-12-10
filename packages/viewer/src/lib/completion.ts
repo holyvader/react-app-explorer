@@ -12,7 +12,7 @@ import type { EditorView } from "@codemirror/view";
 import { rankCompletions, SECTIONS, sectionOf } from "@rae/schema/match";
 import type { CodeCompletion } from "./api.ts";
 
-export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string };
+export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string; /** A string value (inside quotes). */ value?: boolean };
 
 /**
  * How much a name is used, for the list's order: each pick counts (kept, per the object's type
@@ -58,35 +58,43 @@ export function usesOf(doc: Text | undefined, owner: string | undefined, label: 
 
 const SECTION_OBJECTS: CompletionSection[] = SECTIONS.map((name, rank) => ({ name, rank }));
 const MEMBERS: CompletionSection = { name: "Members", rank: 0 };
+const VALUES: CompletionSection = { name: "Values", rank: 0 };
 
 /** The letter on a row's square. */
-const LETTERS: Record<string, string> = { function: "f", method: "m", class: "c", interface: "I", type: "T", variable: "v", constant: "v", property: "p", enum: "E", namespace: "n", keyword: "k" };
+const LETTERS: Record<string, string> = { string: "s", function: "f", method: "m", class: "c", interface: "I", type: "T", variable: "v", constant: "v", property: "p", enum: "E", namespace: "n", keyword: "k" };
 
 /** How the next pick is applied: ⇥ replaces the rest of the word too (set by the key, read by `apply`). */
 export const picking = { replaceWord: false };
 
-/** The rows for what was typed, best first; after a `.` (`members`) one section, the members. */
-export function toOptions(items: readonly CodeCompletion[], word: string, more: boolean, members = false, doc?: Text, owner?: string): RaeCompletion[] {
+/**
+ * The rows for what was typed, best first. One section after a `.` (`members`: the members) and
+ * inside quotes (`values`: the strings the type allows, `home.title`, `"sm"`).
+ */
+export function toOptions(items: readonly CodeCompletion[], word: string, more: boolean, mode?: "members" | "values", doc?: Text, owner?: string): RaeCompletion[] {
+  const members = mode === "members";
+  const values = mode === "values";
   const at = members ? owner : undefined;
-  const rows = items.map((i) => ({ ...i, ...(members ? { group: "project" as const, scope: true } : {}), uses: usesOf(doc, at, i.label, members) }));
+  const rows = items.map((i) => ({ ...i, ...(members || values ? { group: "project" as const, scope: true } : {}), uses: values ? 0 : usesOf(doc, at, i.label, members) }));
   return rankCompletions(rows, word, more).map(({ item, match }) => ({
     label: item.label,
     type: item.kind,
-    section: members ? MEMBERS : SECTION_OBJECTS[sectionOf(item)],
+    section: members ? MEMBERS : values ? VALUES : SECTION_OBJECTS[sectionOf(item)],
     item,
     ranges: match.ranges,
     owner: at,
+    ...(values ? { value: true } : {}),
     apply: applyCompletion,
   }));
 }
 
 function applyCompletion(view: EditorView, completion: Completion, from: number, to: number) {
-  const { item, owner } = completion as RaeCompletion;
-  notePick(owner, item.label);
+  const { item, owner, value } = completion as RaeCompletion;
+  if (!value) notePick(owner, item.label);
   let end = to;
   if (picking.replaceWord) {
     const line = view.state.doc.lineAt(to);
-    end = to + (/^[\w$]*/.exec(line.text.slice(to - line.from))?.[0].length ?? 0);
+    // a value: the rest of the string up to its closing quote; else the rest of the name
+    end = to + ((value ? /^[^"'`\n]*/ : /^[\w$]*/).exec(line.text.slice(to - line.from))?.[0].length ?? 0);
   }
   view.dispatch({ ...insertCompletionText(view.state, item.insert ?? item.label, from, end), annotations: pickedCompletion.of(completion), userEvent: "input.complete" });
   // not imported yet: the import too (the same undo step: history joins quick changes)
