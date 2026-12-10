@@ -485,11 +485,37 @@ export function nodePos(n: GraphNode): CodePos | undefined {
   return { file: n.filePath, line: n.kind === "module" ? 1 : (n.loc?.line ?? 1), col: n.kind === "module" || !n.loc ? undefined : n.loc.col - 1 };
 }
 
-/** Opens an element (a tree row, a link in the details) in the Code view. */
-export function openNodeInCode(id: NodeId) {
+/** Opens an element (a tree row, a link in the details) in the Code view; `line` for a place inside it. */
+export function openNodeInCode(id: NodeId, line?: number) {
   const n = useExplorer.getState().snapshot?.nodes[id];
   const pos = n && nodePos(n);
-  if (pos) openCode(pos);
+  if (pos) openCode(line ? { file: pos.file, line } : pos);
+}
+
+/** Code sits beside another view (store `beside`): what's picked elsewhere opens there too. */
+export const codeBeside = () => {
+  const st = useExplorer.getState();
+  return st.beside === "code" && st.viewMode !== "code";
+};
+
+/**
+ * An element picked in the view beside Code (the inspector, a call tree or render tree row, a node,
+ * a tree row, Show in ▸ Code): its file opens in the Code beside (a tab of its own when it isn't
+ * open), at the element, so both views show the same file. `quiet`: a pick the app made (not a click)
+ * leaves the caret where it is when it's in the element already.
+ */
+export function openInCodeBeside(id: NodeId, opts: { line?: number; quiet?: boolean } = {}) {
+  if (!codeBeside()) return false;
+  const n = useExplorer.getState().snapshot?.nodes[id];
+  const pos = n && nodePos(n);
+  if (!pos) return false;
+  if (opts.quiet && !opts.line) {
+    const at = here();
+    const end = n.kind === "module" ? Infinity : (n.endLine ?? pos.line);
+    if (at && at.file === pos.file && at.line >= pos.line && at.line <= end) return true;
+  }
+  openNodeInCode(id, opts.line);
+  return true;
 }
 
 const fileNodeOf = (s: Snapshot, file: string) => Object.values(s.nodes).find((n) => n.kind === "module" && n.filePath === file);
@@ -760,5 +786,18 @@ function carryFileAcrossViews(s: ReturnType<typeof useExplorer.getState>, prev: 
 useExplorer.subscribe((s, prev) => {
   if (s.snapshot?.rootDir !== prev.snapshot?.rootDir) loadProject(s.snapshot?.rootDir);
   carryFileAcrossViews(s, prev);
+  followIntoCodeBeside(s, prev);
 });
+
+/**
+ * With Code beside: the element shown changing (picked in any view) opens its file there; "Show code"
+ * (the code dialog) opens in it instead of over the view.
+ */
+function followIntoCodeBeside(s: ReturnType<typeof useExplorer.getState>, prev: ReturnType<typeof useExplorer.getState>) {
+  if (!s.snapshot || s.beside !== "code" || s.viewMode === "code" || s.viewMode !== prev.viewMode) return;
+  const shown = s.inspectedId ?? s.selectedId;
+  if (shown && shown !== (prev.inspectedId ?? prev.selectedId)) openInCodeBeside(shown, { quiet: true });
+  const entry = s.codeView && s.codeView !== prev.codeView ? s.codeView.stack[s.codeView.at] : undefined;
+  if (entry && !entry.diff && openInCodeBeside(entry.id, { line: entry.line })) s.showCode(undefined);
+}
 loadProject(useExplorer.getState().snapshot?.rootDir);
