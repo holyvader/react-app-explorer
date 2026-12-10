@@ -6,6 +6,7 @@ import {
   Flex,
   KindTile,
   Panel,
+  PanelBar,
   PanelHeader,
   Stack,
   TagChip,
@@ -19,6 +20,7 @@ import { KIND_META } from "../lib/kinds.tsx";
 import { NodeActionBar } from "./details/NodeActionBar.tsx";
 import { DetailsStrip } from "./DetailsStrip.tsx";
 import { useExplorer, SIDEBAR_WIDTH } from "../store.ts";
+import { SidebarTabs } from "./SidebarTabs.tsx";
 import { openLinked } from "./views/follow.ts";
 import { Section } from "./Section.tsx";
 import { openElementMenu } from "./menus/elementMenuHost.ts";
@@ -64,6 +66,7 @@ export function FolderDetails({ id, onDiagram = true }: { id: string; onDiagram?
         ),
       }}
     >
+      <PanelBar label={<SidebarTabs />} sticky />
       <PanelHeader>
         <Flex gap="3" align="start">
           <KindTile kind="module" size={20} color="fg.subtle">

@@ -4,6 +4,7 @@ import { KIND_META } from "../../lib/kinds.tsx";
 import { displayName } from "../../lib/displayName.ts";
 import { SIDEBAR_WIDTH, useExplorer } from "../../store.ts";
 import { DetailsStrip } from "../DetailsStrip.tsx";
+import { SidebarTabs } from "../SidebarTabs.tsx";
 
 /**
  * The details panel with no one element to show: nothing selected, or several on the diagram. It
@@ -22,7 +23,7 @@ export function EmptyDetails({ ids }: { ids: string[] }) {
       resize={{ width: sidebarWidth, onWidthChange: setSidebarWidth, defaultWidth: SIDEBAR_WIDTH }}
       collapse={{ collapsed: !detailsOpen, strip: <DetailsStrip name={nodes.length ? `${nodes.length} selected` : "Details"} tile={null} /> }}
     >
-      <PanelBar label="Details" sticky>
+      <PanelBar label={<SidebarTabs />} sticky>
         <ActionIconButton label="Minimize the details" icon={<IconDetailsClose />} size="2xs" color="fg.subtle" onClick={() => setDetailsOpen(false)} />
       </PanelBar>
       {nodes.length ? (

@@ -1,0 +1,17 @@
+/* SidebarTabs: Details · Claude, in the secondary sidebar's bar (PanelBar's label style). */
+.rae-sidetabs { display: inline-flex; align-items: center; gap: 14px; }
+.rae-sidetabs__tab {
+  all: unset;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--chakra-colors-fg-subtle);
+  transition: color var(--rae-dur-hover) var(--rae-ease);
+}
+.rae-sidetabs__tab:hover { color: var(--chakra-colors-fg); }
+.rae-sidetabs__tab[aria-selected="true"] { color: var(--chakra-colors-fg); }
+.rae-sidetabs__tab[aria-selected="true"]::after { content: ""; position: absolute; left: 0; right: 0; bottom: -9px; height: 1px; background: var(--chakra-colors-selection-solid); }
+.rae-sidetabs__tab:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); outline-offset: 2px; border-radius: 2px; }
+.rae-sidetabs__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--chakra-colors-diff-added-solid); }

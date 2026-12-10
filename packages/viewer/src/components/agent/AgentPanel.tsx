@@ -5,8 +5,8 @@ import { type AgentRef, elementForPath, SELECTION_MAX, selectionKey, selectionRe
 import { type AgentItem, fromRecord, useAgent } from "../../lib/agent.ts";
 import { isComparison } from "../../lib/diff.ts";
 import { reveal } from "../../lib/reveal.ts";
-import { readSetting, writeSetting } from "../../lib/settings.ts";
-import { useExplorer } from "../../store.ts";
+import { SIDEBAR_WIDTH, useExplorer } from "../../store.ts";
+import { SidebarTabs } from "../SidebarTabs.tsx";
 import { type LinkOf, Markdown } from "./Markdown.tsx";
 import { Mention } from "./Mention.tsx";
 
@@ -24,25 +24,18 @@ function PathText({ path, linkOf }: { path: string; linkOf?: LinkOf }) {
 
 /*
  * The Claude panel: Claude Code working on the open project (lib/agent.ts, the servers' /api/agent).
- * Docked on the right like Settings, so the diagram stays in view and follows the edits as they land.
+ * The secondary sidebar's Claude tab (beside Details, ⌃⌘I), so the view stays in view and follows the edits as they land.
  * A conversation: your messages, Claude's replies (streamed), its tool calls, the questions it asks
  * before running anything but an edit in the project, and how each turn ended.
  */
 
-export const AGENT_WIDTH = 400;
-const WIDTH_KEY = "rae.agentWidth";
-
+/** Rendered in the secondary sidebar's place while Claude's tab is picked (App.tsx), at its width. */
 export function AgentPanel() {
-  const open = useAgent((s) => s.open);
-  const [width, setWidth] = useState(() => readSetting(WIDTH_KEY, AGENT_WIDTH));
-  const resize = (w: number) => {
-    setWidth(w);
-    writeSetting(WIDTH_KEY, w);
-  };
+  const width = useExplorer((s) => s.sidebarWidth);
+  const setWidth = useExplorer((s) => s.setSidebarWidth);
   return (
     <Panel
-      resize={{ width, onWidthChange: resize, defaultWidth: AGENT_WIDTH, min: 320, max: 720 }}
-      collapse={{ collapsed: !open, strip: null, width: 0 }}
+      resize={{ width, onWidthChange: setWidth, defaultWidth: SIDEBAR_WIDTH }}
       as="aside"
       aria-label="Claude"
       fontSize={textPx(12.5)}
@@ -56,7 +49,7 @@ export function AgentPanel() {
         }
       }}
     >
-      {open && <AgentBody />}
+      <AgentBody />
     </Panel>
   );
 }
@@ -97,7 +90,7 @@ function AgentBody() {
 
   return (
     <>
-      <PanelBar label={historyOpen ? "Claude · History" : "Claude"}>
+      <PanelBar label={<SidebarTabs />}>
         <ActionIconButton
           label={historyOpen ? "Back to the conversation" : `History${pastCount ? ` (${pastCount})` : ""}`}
           icon={historyOpen ? <IconBack /> : <IconHistory />}
