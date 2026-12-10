@@ -1,4 +1,4 @@
-import { ActionIconButton, ContextMenu, type MenuEntry } from "@rae/design-system";
+import { ContextMenu, type MenuEntry } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconFocus } from "@rae/design-system/icons";
 import type { GraphNode, Snapshot } from "@rae/schema";
 import { type MouseEvent, type ReactNode, useEffect, useMemo, useState } from "react";
@@ -16,7 +16,24 @@ import { TypeText } from "../TypeText.tsx";
 import { pinEntry, viewMenuEntries } from "./viewMenu.tsx";
 import { ElementMenuTitle } from "../menus/ElementMenuTitle.tsx";
 import "./views.css";
-import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
+import { StatusKeys, StatusSlot, StatusText, ToolIcon } from "../StatusBar.tsx";
+
+/** Plain kinds are marked by the kind's icon, as everywhere else; the rest (method, query, HTTP…) keep a word. */
+const PLAIN = new Set(["COMP", "FN", "HOOK", "ACTION", "MODULE"]);
+
+function KindIcon({ n }: { n: GraphNode }) {
+  const Icon = KIND_META[n.kind].icon;
+  return <Icon size={14} className="rae-calls__icon" data-kind={n.kind} aria-label={KIND_META[n.kind].label} />;
+}
+
+function Mark({ n, badge }: { n: GraphNode | undefined; badge: { text: string; tone: string } }) {
+  if (n && PLAIN.has(badge.text)) return <KindIcon n={n} />;
+  return (
+    <span className="rae-calls__badge" data-tone={badge.tone}>
+      {badge.text}
+    </span>
+  );
+}
 
 /** What a click does in the call tree (the status bar's keys). */
 const CALL_KEYS = [
@@ -274,17 +291,25 @@ export function CallTreeView() {
 
   return (
     <div className="rae-view rae-calls" aria-label="Call tree">
-      {tabs}
-      <div className="rae-view__bar">
-        <div className="rae-rtree__tools">
-          <span className="rae-calls__title">
-            {nameEl(rootNode.id)}
-            <span className="rae-calls__what">{isFile ? `· ${tree?.rows.filter((r) => r.kind === "el" && r.id !== rootNode.id).length ?? 0} of ${tree?.decls ?? 0} declarations call something` : "calls"}</span>
-          </span>
-          <span className="rae-rtree__tools-gap" />
-          <ActionIconButton label="Expand all" icon={<IconExpandAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set(all.filter(branchable).map((f) => f.key)))} />
-          <ActionIconButton label="Collapse all" icon={<IconCollapseAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set())} />
-        </div>
+      <StartTabs
+        snapshot={snapshot}
+        pins={pins}
+        active={activeTab}
+        allLabel="Selection"
+        tools={
+          <>
+            <ToolIcon label="Expand all" icon={<IconExpandAll />} onClick={() => setKeys(new Set(all.filter(branchable).map((f) => f.key)))} />
+            <ToolIcon label="Collapse all" icon={<IconCollapseAll />} onClick={() => setKeys(new Set())} />
+          </>
+        }
+      />
+      {/* the breadcrumb row: what the tree starts from */}
+      <div className="rae-crumbs">
+        <span className="rae-calls__title">
+          <KindIcon n={rootNode} />
+          {nameEl(rootNode.id)}
+          <span className="rae-calls__what">{isFile ? `· ${tree?.rows.filter((r) => r.kind === "el" && r.id !== rootNode.id).length ?? 0} of ${tree?.decls ?? 0} declarations call something` : "calls"}</span>
+        </span>
       </div>
 
       <div className="rae-view__scroll">
@@ -401,9 +426,7 @@ export function CallTreeView() {
               >
                 {guides(f.depth)}
                 {chev}
-                <span className="rae-calls__badge" data-tone={badge.tone}>
-                  {badge.text}
-                </span>
+                <Mark n={n} badge={badge} />
                 {nameEl(row.id, row.member)}
                 {n && <CallSignature owner={n} member={row.member} onType={openType} />}
                 {query?.key && <span className="rae-calls__dim">{keyText(query.key)}</span>}
@@ -423,9 +446,7 @@ export function CallTreeView() {
           {callers.map((c) => (
             <div key={c} className="rae-calls__caller" onContextMenu={(e) => rowMenu(e, c)}>
               <button type="button" className="rae-calls__caller-open" onClick={() => setRoot(c)} title="Start the call tree here">
-                <span className="rae-calls__badge" data-tone={badgeOf(snapshot.nodes[c]).tone}>
-                  {badgeOf(snapshot.nodes[c]).text}
-                </span>
+                <Mark n={snapshot.nodes[c]} badge={badgeOf(snapshot.nodes[c])} />
                 {nameEl(c)}
                 <span className="rae-calls__dim">{snapshot.nodes[c]?.filePath.split("/").pop()}</span>
               </button>

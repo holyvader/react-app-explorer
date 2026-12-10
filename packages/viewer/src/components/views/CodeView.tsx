@@ -4,7 +4,7 @@ import { keyHint } from "../../lib/keymap.ts";
 import { canRevealFiles, REVEAL_LABEL, revealFile } from "../../lib/revealFile.ts";
 import { copySubmenu, copyText, groups as menuGroups, showInSubmenu } from "../menus/elementMenu.tsx";
 import type { Snapshot } from "@rae/schema";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
   applyRename,
@@ -17,6 +17,7 @@ import {
   closeTab,
   closeTabsToTheRight,
   closeSavedTabs,
+  elementAtLine,
   togglePinTab,
   type CodeResults,
   codeBack,
@@ -36,6 +37,7 @@ import {
   useCodeEditor,
 } from "../../lib/codeEditor.ts";
 import { changeOf, sourceOf } from "../../lib/diff.ts";
+import { KIND_META } from "../../lib/kinds.tsx";
 import { useExplorer } from "../../store.ts";
 import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
 import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
@@ -46,6 +48,7 @@ import { Editor } from "./CodeEditor.tsx";
 import { ReadOnlyBadge, type ReadOnlyWhy } from "./ReadOnlyBadge.tsx";
 import "../syntax.css";
 import "./codeView.css";
+import { ViewStrip } from "./ViewStrip.tsx";
 
 const LETTER = { added: "A", changed: "M", removed: "D" } as const;
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -128,12 +131,15 @@ export function CodeView() {
           {results && <ResultsPanel results={results} />}
         </>
       ) : (
+        <>
+        <ViewStrip label="Open files" />
         <div className="rae-view--empty rae-codev__empty">
           <p>Open a file from the Project tree (or {MOD}P): it opens here in a tab.</p>
           <p className="rae-codev__hint">
             {MOD}click a name (or F12) to go to its declaration · ⇧F12 or {ALT}F7 to find its usages · {MOD}[ / {MOD}] to go back and forward
           </p>
         </div>
+        </>
       )}
     </div>
   );
@@ -179,8 +185,23 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
   const exact = checkerAnswers(snapshot);
   return (
     <section className="rae-codev__group-pane" data-focused={(split && focused) || undefined} aria-label={split ? `${side === "left" ? "Left" : "Right"} editor group` : undefined} onMouseDownCapture={here} onFocusCapture={here}>
-      <div className="rae-rtree__tabs">
-        <div className="rae-rtree__tablist" role="tablist" aria-label="Open files">
+      <ViewStrip
+        label="Open files"
+        views={side === "left"}
+        tools={
+          <>
+            {busy && focused && <Spinner size="xs" />}
+            {(!split || side === "right") && (
+              <>
+                <ActionIconButton label={`Back (${MOD}[)`} icon={<IconBack />} size="2xs" disabled={!canBack} onClick={codeBack} />
+                <ActionIconButton label={`Forward (${MOD}])`} icon={<IconForward />} size="2xs" disabled={!canForward} onClick={codeForward} />
+              </>
+            )}
+            {!split && <ActionIconButton label={`Split editor (${MOD}\\)`} icon={<IconSplit />} size="2xs" disabled={!active} onClick={() => splitEditor()} />}
+            {split && <ActionIconButton label="Close this group" icon={<IconClose />} size="2xs" onClick={() => (here(), closeGroup())} />}
+          </>
+        }
+      >
           {tabs.map((file) => {
             const id = fileIds.get(file);
             const change = id ? changeOf(snapshot, id) : undefined;
@@ -214,24 +235,12 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
               </div>
             );
           })}
-        </div>
-        <div className="rae-rtree__tools">
-          {busy && focused && <Spinner size="xs" />}
-          {(!split || side === "right") && (
-            <>
-              <ActionIconButton label={`Back (${MOD}[)`} icon={<IconBack />} size="2xs" disabled={!canBack} onClick={codeBack} />
-              <ActionIconButton label={`Forward (${MOD}])`} icon={<IconForward />} size="2xs" disabled={!canForward} onClick={codeForward} />
-            </>
-          )}
-          {!split && <ActionIconButton label={`Split editor (${MOD}\\)`} icon={<IconSplit />} size="2xs" disabled={!active} onClick={() => splitEditor()} />}
-          {split && <ActionIconButton label="Close this group" icon={<IconClose />} size="2xs" onClick={() => (here(), closeGroup())} />}
-        </div>
-      </div>
+      </ViewStrip>
       {active && (
         <>
-          <div className="rae-codev__path">
-            <span className="rae-codev__crumbs" data-menu="" tabIndex={-1} onContextMenu={(e) => (e.preventDefault(), setPathMenu({ x: e.clientX, y: e.clientY }))}>
-              {active}
+          <div className="rae-codev__path rae-crumbs">
+            <span className="rae-codev__crumbs" data-menu="" tabIndex={-1} title={active} onContextMenu={(e) => (e.preventDefault(), setPathMenu({ x: e.clientX, y: e.clientY }))}>
+              <PathCrumbs snapshot={snapshot} file={active} />
             </span>
             <ContextMenu at={pathMenu ?? null} onClose={() => setPathMenu(undefined)} title={active} entries={pathMenu ? pathMenuEntries(snapshot, active) : []} />
             <span className="rae-codev__source">{source.label}</span>
@@ -632,5 +641,40 @@ function ResultsPanel({ results }: { results: CodeResults }) {
       </div>
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu ? menuEntries(menu) : []} />
     </section>
+  );
+}
+
+/**
+ * The file shown as VS Code's breadcrumbs: its folders, the file, then the declaration around the
+ * caret (a click goes to it).
+ */
+function PathCrumbs({ snapshot, file }: { snapshot: Snapshot; file: string }) {
+  const line = useCodeEditor((s) => s.caret[file]?.line);
+  const parts = file.split("/");
+  const id = line ? elementAtLine(snapshot, file, line) : undefined;
+  const found = id ? snapshot.nodes[id] : undefined;
+  // The file itself (a module at line 1) is already the last folder segment.
+  const el = found && found.kind !== "module" ? found : undefined;
+  const Icon = el ? KIND_META[el.kind].icon : undefined;
+  return (
+    <>
+      {parts.map((p, i) => (
+        <Fragment key={i}>
+          {i > 0 && <span className="rae-crumbs__sep">›</span>}
+          <span className="rae-crumbs__seg" data-last={(i === parts.length - 1 && !el) || undefined}>
+            {p}
+          </span>
+        </Fragment>
+      ))}
+      {el && el.loc && Icon && (
+        <>
+          <span className="rae-crumbs__sep">›</span>
+          <button type="button" className="rae-crumbs__seg" data-last="" title="Go to its declaration" onClick={() => openCode({ file, line: el.loc!.line, col: el.loc!.col - 1 })}>
+            <Icon size={12} aria-hidden />
+            {el.name}
+          </button>
+        </>
+      )}
+    </>
   );
 }

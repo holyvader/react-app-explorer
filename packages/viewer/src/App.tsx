@@ -1,3 +1,4 @@
+import { DiagramHeader } from "./components/canvas/DiagramHeader.tsx";
 import { QuickOpen } from "./components/views/QuickOpen.tsx";
 import { CANVAS_ADD } from "./lib/features.ts";
 import { Box, BrandMark, Button, EmptyState, Flex, Spinner, Text } from "@rae/design-system";
@@ -208,7 +209,10 @@ export function App() {
           <ErrorBoundary area="Project tree" kind="panel" resetKeys={[snapshot]} recovery={RECOVERY.files}>
             <FileTree />
           </ErrorBoundary>
-          <Box flex="1" position="relative" minW="0" bg="canvas.bg" overflow="hidden">
+          <Flex flex="1" direction="column" minW="0">
+          {/* the diagram's editor tab strip and breadcrumb (the other views draw their own, over the canvas) */}
+          {snapshot && !loading && viewMode === "diagram" && <DiagramHeader />}
+          <Box flex="1" position="relative" minW="0" minH="0" bg="canvas.bg" overflow="hidden">
             <ScanProgress />
             <Notice />
             {loading ? (
@@ -292,6 +296,7 @@ export function App() {
               </>
             )}
           </Box>
+          </Flex>
           <ErrorBoundary area="Claude panel" kind="panel" recovery={RECOVERY.agent}>
             <AgentPanel />
           </ErrorBoundary>

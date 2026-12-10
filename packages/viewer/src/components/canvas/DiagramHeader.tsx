@@ -1,0 +1,59 @@
+import { Fragment } from "react";
+import { displayName } from "../../lib/displayName.ts";
+import { KIND_META } from "../../lib/kinds.tsx";
+import { useExplorer } from "../../store.ts";
+import { ToolsBox } from "../StatusBar.tsx";
+import { ViewTabs } from "../ViewTabs.tsx";
+import { showDetails } from "../views/showDetails.ts";
+
+/**
+ * The diagram's editor tab strip and breadcrumb (App.tsx, over the canvas while it's the view): the
+ * views, the Diagram tab, the diagram's tools on the right (zoom, fit, re-layout, minimap,
+ * relations: portalled in by `CanvasStatusBar` through `ToolsSlot`); under it where the element
+ * shown sits (project › folders › file › element), or how many are selected.
+ */
+export function DiagramHeader() {
+  return (
+    <>
+      <div className="rae-rtree__tabs">
+        <ViewTabs strip />
+        <span className="rae-rtree__tools-gap" />
+        <ToolsBox />
+      </div>
+      <DiagramCrumbs />
+    </>
+  );
+}
+
+function DiagramCrumbs() {
+  const root = useExplorer((s) => s.snapshot?.rootDir.split("/").pop());
+  const id = useExplorer((s) => s.inspectedId ?? s.selectedId);
+  const node = useExplorer((s) => (id ? s.snapshot?.nodes[id] : undefined));
+  const many = useExplorer((s) => (!s.inspectedId && s.selection.length > 1 ? s.selection.length : 0));
+  const parts = node?.filePath ? node.filePath.split("/") : [];
+  const Icon = node ? KIND_META[node.kind].icon : undefined;
+  return (
+    <nav className="rae-crumbs" aria-label="Where the element shown is">
+      <span className="rae-crumbs__seg">{root}</span>
+      {parts.map((p, i) => (
+        <Fragment key={i}>
+          <span className="rae-crumbs__sep">›</span>
+          <span className="rae-crumbs__seg" data-last={(node?.kind === "module" && i === parts.length - 1) || undefined}>
+            {p}
+          </span>
+        </Fragment>
+      ))}
+      {node && node.kind !== "module" && Icon && (
+        <>
+          <span className="rae-crumbs__sep">›</span>
+          <button type="button" className="rae-crumbs__seg" data-last="" onClick={() => showDetails(node.id)} title="Show its details">
+            <Icon size={12} aria-hidden />
+            {displayName(node)}
+          </button>
+        </>
+      )}
+      <span className="rae-crumbs__gap" />
+      {many ? <span className="rae-crumbs__note">{many} selected</span> : !node && <span className="rae-crumbs__note">Nothing selected</span>}
+    </nav>
+  );
+}
