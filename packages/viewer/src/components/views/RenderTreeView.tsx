@@ -1,4 +1,4 @@
-import { ActionIconButton, ContextMenu, type MenuEntry, Switch } from "@rae/design-system";
+import { ContextMenu, type MenuEntry, Switch } from "@rae/design-system";
 import { IconBack, IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconExternal, IconFile, IconForward, IconRenderTree, IconWarning } from "@rae/design-system/icons";
 import type { ChangeKind, GraphNode } from "@rae/schema";
 import { type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -16,8 +16,9 @@ import { pinEntry, usesMenuEntries, viewMenuEntries } from "./viewMenu.tsx";
 import { ElementMenuTitle } from "../menus/ElementMenuTitle.tsx";
 import { pinsOf } from "../../lib/treeTabs.ts";
 import { StartTabs } from "./StartTabs.tsx";
+import { ViewStrip } from "./ViewStrip.tsx";
 import "./views.css";
-import { StatusIcon, StatusKeys, StatusSlot } from "../StatusBar.tsx";
+import { StatusIcon, StatusKeys, StatusSlot, ToolIcon } from "../StatusBar.tsx";
 
 /** What a click or key does in the render tree (the status bar's keys). */
 const TREE_KEYS = [
@@ -322,8 +323,11 @@ export function RenderTreeView() {
   if (!snapshot) return null;
   if (!forest?.entries.length)
     return (
-      <div className="rae-view rae-view--empty">
-        <p>Nothing renders anything here: no routes with a page, and no component renders another.</p>
+      <div className="rae-view">
+        <ViewStrip label="Render tree" />
+        <div className="rae-view--empty">
+          <p>Nothing renders anything here: no routes with a page, and no component renders another.</p>
+        </div>
       </div>
     );
 
@@ -393,18 +397,8 @@ export function RenderTreeView() {
             </Switch>
           )}
           {/* everything open is a lot across every entry point: only within a tab */}
-          <ActionIconButton
-            label={pinned ? "Expand all" : "Expand all: open a start in a tab first"}
-            icon={<IconExpandAll />}
-            size="xs"
-            w="28px"
-            h="28px"
-            minW="28px"
-            color="kind.module.fg"
-            disabled={!pinned}
-            onClick={() => (setKeys(new Set(branches)), setFolded(NONE))}
-          />
-          <ActionIconButton label="Collapse all" icon={<IconCollapseAll />} size="xs" w="28px" h="28px" minW="28px" color="kind.module.fg" onClick={() => setKeys(new Set(pinned ? ["p"] : []))} />
+          <ToolIcon label={pinned ? "Expand all" : "Expand all: open a start in a tab first"} icon={<IconExpandAll />} disabled={!pinned} onClick={() => (setKeys(new Set(branches)), setFolded(NONE))} />
+          <ToolIcon label="Collapse all" icon={<IconCollapseAll />} onClick={() => setKeys(new Set(pinned ? ["p"] : []))} />
           </>
         }
       />

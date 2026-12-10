@@ -10,6 +10,7 @@ import { useScripts } from "../../lib/scripts.ts";
 import { readSetting, usePersistentState, writeSetting } from "../../lib/settings.ts";
 import { useExplorer } from "../../store.ts";
 import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
+import { ViewStrip, ViewTab } from "./ViewStrip.tsx";
 
 /** How to pick a component on the page (the status bar's keys). */
 const PREVIEW_KEYS = [
@@ -266,6 +267,9 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           <StatusKeys title="Live preview keys" shortcuts={PREVIEW_KEYS} note="Every other click is the app's own: links work." />
         </StatusSlot>
       )}
+      <ViewStrip label="Live preview">
+        {proxyUrl && <ViewTab icon={<IconViewPreview size={13} aria-hidden />}>{path || "/"}</ViewTab>}
+      </ViewStrip>
       <div className="rae-preview__bar">
         <input
           className="rae-preview__target"

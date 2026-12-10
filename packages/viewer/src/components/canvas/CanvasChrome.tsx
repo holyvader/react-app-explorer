@@ -6,7 +6,7 @@ import { useState } from "react";
 import { EDGE_GROUPS, type EdgeGroup } from "../../graph/relations.ts";
 import { goBack, goForward, useSelectionHistory } from "../../lib/selectionHistory.ts";
 import { useExplorer } from "../../store.ts";
-import { STATUS_CONTROL, StatusIcon, StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
+import { StatusIcon, StatusKeys, StatusSlot, StatusText, ToolIcon, ToolsSlot } from "../StatusBar.tsx";
 
 /* The diagram's own controls, in the window's status bar (StatusBar.tsx) while it's the view: what's drawn, undo / redo, Back / Forward, zoom, minimap, keys, relation filters. */
 
@@ -44,7 +44,7 @@ function ZoomPercent() {
       align="center"
       justify="center"
       minW="42px"
-      h={STATUS_CONTROL}
+      h="24px"
       rounded="l2"
       fontFamily="mono"
       fontSize={textPx(11.5)}
@@ -61,8 +61,9 @@ function ZoomPercent() {
 }
 
 /**
- * The diagram's part of the status bar (rendered only while the diagram is the view). Only the
- * minimap floats over the diagram.
+ * The diagram's tools, in its editor tab strip (App.tsx `DiagramHeader`, through `ToolsSlot`), and
+ * its part of the status bar: what's drawn, Back / Forward, its keys (rendered only while the
+ * diagram is the view). Only the minimap floats over the diagram.
  */
 export function CanvasStatusBar({ shortcuts, minimap, onMinimap, fitPadding }: StatusBarProps) {
   const { canBack, canForward } = useSelectionHistory();
@@ -83,35 +84,36 @@ export function CanvasStatusBar({ shortcuts, minimap, onMinimap, fitPadding }: S
           {drawn} of {total} elements drawn
         </StatusText>
       </StatusSlot>
-      <StatusSlot side="right">
-        <StatusIcon label="Undo a diagram change (⌘Z)" icon={<IconUndo />} onClick={undo} disabled={!canUndo} />
-        <StatusIcon label="Redo (⇧⌘Z)" icon={<IconRedo />} onClick={redo} disabled={!canRedo} />
+      <ToolsSlot>
+        <ToolIcon label="Undo a diagram change (⌘Z)" icon={<IconUndo />} onClick={undo} disabled={!canUndo} />
+        <ToolIcon label="Redo (⇧⌘Z)" icon={<IconRedo />} onClick={redo} disabled={!canRedo} />
         <Divider />
+        <ToolIcon label="Zoom out" icon={<IconMinus />} onClick={() => void flow.zoomOut({ duration: glide() })} />
+        <ZoomPercent />
+        <ToolIcon label="Zoom in" icon={<IconPlus />} onClick={() => void flow.zoomIn({ duration: glide() })} />
+        <ToolIcon label="Fit everything" icon={<IconFit />} onClick={() => void flow.fitView({ padding: fitPadding, maxZoom: 1, duration: glide() })} />
+        {/* the diagram's own: laying it out anew */}
+        <ToolIcon label="Re-layout everything" icon={<IconLayout />} onClick={() => useExplorer.getState().relayout()} disabled={!drawn} />
+        <ToolIcon label={minimap ? "Hide the minimap" : "Show the minimap"} icon={<IconMinimap />} onClick={() => onMinimap(!minimap)} pressed={minimap} />
+        <Divider />
+        <RelationFilters />
+      </ToolsSlot>
+      <StatusSlot side="right">
         <StatusIcon label="Back: the previously selected element (⌘ [)" icon={<IconBack />} onClick={goBack} disabled={!canBack} />
         <StatusIcon label="Forward: the next selected element (⌘ ])" icon={<IconForward />} onClick={goForward} disabled={!canForward} />
-        <Divider />
-        <StatusIcon label="Zoom out" icon={<IconMinus />} onClick={() => void flow.zoomOut({ duration: glide() })} />
-        <ZoomPercent />
-        <StatusIcon label="Zoom in" icon={<IconPlus />} onClick={() => void flow.zoomIn({ duration: glide() })} />
-        <StatusIcon label="Fit everything" icon={<IconFit />} onClick={() => void flow.fitView({ padding: fitPadding, maxZoom: 1, duration: glide() })} />
-        {/* the diagram's own: laying it out anew (moved here from the toolbar, where it applied to no other view) */}
-        <StatusIcon label="Re-layout everything" icon={<IconLayout />} onClick={() => useExplorer.getState().relayout()} disabled={!drawn} />
-        <StatusIcon label={minimap ? "Hide the minimap" : "Show the minimap"} icon={<IconMinimap />} onClick={() => onMinimap(!minimap)} pressed={minimap} />
         <StatusKeys
           title="Diagram keys"
           shortcuts={shortcuts}
           note={CANVAS_ADD ? "Right-click empty space to add · Space to search." : "To add: drag files, folders or elements from the Project tree (a file or folder comes with everything inside)."}
         />
-        <Divider />
-        <RelationFilters />
       </StatusSlot>
     </>
   );
 }
 
 /**
- * Which relations the diagram draws, at the status bar's right end: one compact button (the swatches of
- * the shown ones, "5 of 8") that opens the list of toggles above it.
+ * Which relations the diagram draws, at its tab strip's right end: one compact button (the swatches of
+ * the shown ones, "5 of 8") that opens the list of toggles under it.
  */
 export function RelationFilters() {
   const enabled = useExplorer((s) => s.enabled);
@@ -122,14 +124,14 @@ export function RelationFilters() {
       open={open}
       onOpenChange={setOpen}
       label="Relations"
-      placement="top-end"
+      placement="bottom-end"
       width="190px"
       trigger={
         <Flex
           as="button"
           align="center"
           gap="2"
-          h={STATUS_CONTROL}
+          h="24px"
           px="2"
           rounded="l2"
           flexShrink={0}
@@ -142,18 +144,15 @@ export function RelationFilters() {
           aria-label={`Relations: ${shown.length} of ${EDGE_GROUPS.length} shown`}
         >
           <IconFilter size={14} />
-          <Text as="span" color="fg">
-            Relations
-          </Text>
-          <Flex as="span" gap="3px" align="center">
+          <Flex as="span" gap="3px" align="center" className="rae-narrow-hide">
             {shown.map(({ group }) => (
               <Dot key={group} {...GROUP_LOOK[group]} />
             ))}
           </Flex>
-          <Text as="span" fontFamily="mono" fontSize={textPx(11)} color="fg.subtle">
+          <Text as="span" fontFamily="mono" fontSize={textPx(11)} color="fg.subtle" className="rae-narrow-hide">
             {shown.length === EDGE_GROUPS.length ? "all" : `${shown.length} of ${EDGE_GROUPS.length}`}
           </Text>
-          <IconChevronDown size={13} style={{ transform: "rotate(180deg)" }} />
+          <IconChevronDown size={13} />
         </Flex>
       }
     >
