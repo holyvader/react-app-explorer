@@ -12,7 +12,7 @@ import { reveal } from "../../lib/reveal.ts";
 import { SIDEBAR_WIDTH, useExplorer } from "../../store.ts";
 import { SidebarTabs } from "../SidebarTabs.tsx";
 import { ChangesReview } from "./ChangesReview.tsx";
-import { AgentPicker, Announcer, LoopDivider, MoreOptions } from "./ComposerControls.tsx";
+import { AgentPicker, Announcer, LoopDivider, LoopOptions, MoreOptions } from "./ComposerControls.tsx";
 import { Library } from "./Library.tsx";
 import { type LinkOf, Markdown } from "./Markdown.tsx";
 import { Mention } from "./Mention.tsx";
@@ -685,6 +685,7 @@ function Composer() {
           <SegmentedControl label="Mode" value={mode} onValueChange={(v) => setMode(v as AgentMode)} options={MODES.map((m) => ({ value: m, label: MODE_LABEL[m], disabled: busy }))} />
         </Box>
         <AgentPicker disabled={busy} />
+        <LoopOptions disabled={busy} />
         <MoreOptions disabled={busy} />
       </Flex>
     </Box>

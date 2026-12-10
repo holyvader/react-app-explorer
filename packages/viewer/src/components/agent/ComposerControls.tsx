@@ -8,8 +8,8 @@ import { useScripts } from "../../lib/scripts.ts";
 import { useExplorer } from "../../store.ts";
 
 /*
- * The composer's row under the message box: Mode (in AgentPanel), the Agent picker and "…" (Model and
- * Loop); the loop's dividers in the conversation; the hidden live region that says how things ended.
+ * The composer's row under the message box: Mode (in AgentPanel), the Agent picker, "Repeat until…" (Loop)
+ * and "…" (Model); the loop's dividers in the conversation; the hidden live region that says how things ended.
  */
 
 const MODEL_OPTIONS: SelectOption[] = [{ value: "", label: "Default" }, ...MODEL_CHOICES.map((m) => ({ value: m, label: m[0]!.toUpperCase() + m.slice(1) }))];
@@ -55,10 +55,9 @@ export function AgentPicker({ disabled }: { disabled: boolean }) {
   );
 }
 
-/** Model and loop ("…" at the composer row's end). */
-export function MoreOptions({ disabled }: { disabled: boolean }) {
+/** "Repeat until…" (the loop icon before "…"): arms a loop for the next Send. Tinted while armed. */
+export function LoopOptions({ disabled }: { disabled: boolean }) {
   const [open, setOpen] = useState(false);
-  const model = useAgent((s) => s.modelChoice);
   const armed = useLoop((s) => s.armed);
   const root = useExplorer((s) => s.snapshot?.rootDir);
   const scripts = useScripts((s) => s.info?.scripts);
@@ -83,22 +82,16 @@ export function MoreOptions({ disabled }: { disabled: boolean }) {
     <Popover
       open={open}
       onOpenChange={setOpen}
-      label="Model and loop"
+      label="Loop"
       placement="top-end"
       width="300px"
       trigger={
         <Box display="inline-flex" ml="auto">
-          <ActionIconButton label="More options" icon={<IconMore />} size="xs" color="fg.subtle" aria-pressed={open} disabled={disabled} />
+          <ActionIconButton label={loop ? `Repeat until… (on: ${untilValue.replace(/^\w+:/, "")}, max ${loop.max})` : "Repeat until…"} icon={<IconRepeat />} size="xs" color={loop ? "fg" : "fg.subtle"} bg={loop ? "bg.muted" : undefined} aria-pressed={!!loop} disabled={disabled} />
         </Box>
       }
     >
       <Flex direction="column" gap="3" p="3" fontSize={textPx(12)}>
-        <Box>
-          <Text mb="1" color="fg.muted" fontWeight="medium">
-            Model
-          </Text>
-          <Select size="xs" label="Model" value={model} onValueChange={(v) => useAgent.getState().setModelChoice(v)} options={MODEL_OPTIONS} />
-        </Box>
         <SwitchField
           label="Repeat until a check passes"
           ariaLabel="Loop"
@@ -171,6 +164,35 @@ export function MoreOptions({ disabled }: { disabled: boolean }) {
             )}
           </>
         )}
+      </Flex>
+    </Popover>
+  );
+}
+
+/** Model ("…" at the composer row's end). */
+export function MoreOptions({ disabled }: { disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const model = useAgent((s) => s.modelChoice);
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      label="Model"
+      placement="top-end"
+      width="240px"
+      trigger={
+        <Box display="inline-flex">
+          <ActionIconButton label="More options" icon={<IconMore />} size="xs" color="fg.subtle" aria-pressed={open} disabled={disabled} />
+        </Box>
+      }
+    >
+      <Flex direction="column" gap="3" p="3" fontSize={textPx(12)}>
+        <Box>
+          <Text mb="1" color="fg.muted" fontWeight="medium">
+            Model
+          </Text>
+          <Select size="xs" label="Model" value={model} onValueChange={(v) => useAgent.getState().setModelChoice(v)} options={MODEL_OPTIONS} />
+        </Box>
       </Flex>
     </Popover>
   );
