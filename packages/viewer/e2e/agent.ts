@@ -146,14 +146,22 @@ async function pickMode(m: "Ask" | "Plan" | "Edit") {
   await panel().getByRole("radiogroup", { name: "Mode" }).getByRole("radio", { name: m }).click();
 }
 async function moreOptions() {
-  const pop = page.getByRole("dialog", { name: "Model and loop" });
+  const pop = page.getByRole("dialog", { name: "Model" });
   if (!(await pop.isVisible().catch(() => false))) await panel().getByRole("button", { name: "More options" }).click();
   await pop.waitFor();
   return pop;
 }
 async function closeMore() {
   await page.keyboard.press("Escape");
-  await page.getByRole("dialog", { name: "Model and loop" }).waitFor({ state: "hidden" }).catch(() => {});
+  await page.getByRole("dialog", { name: "Model" }).waitFor({ state: "hidden" }).catch(() => {});
+  await page.getByRole("dialog", { name: "Loop" }).waitFor({ state: "hidden" }).catch(() => {});
+}
+/** "Repeat until…": the loop's own button before "…". */
+async function loopOptions() {
+  const pop = page.getByRole("dialog", { name: "Loop" });
+  if (!(await pop.isVisible().catch(() => false))) await panel().getByRole("button", { name: /^Repeat until…/ }).click();
+  await pop.waitFor();
+  return pop;
 }
 const pill = () => page.getByRole("group", { name: "Claude activity" });
 const setView = (v: string) => page.evaluate((m) => (window as any).__rae.getState().setViewMode(m), v);
@@ -632,12 +640,13 @@ try {
     const divider = (name: RegExp) => log().getByRole("separator", { name });
     await newConversation();
     await pickMode("Edit");
-    let pop = await moreOptions();
+    let pop = await loopOptions();
     await pop.getByText("Repeat until a check passes").click();
     await pop.getByRole("combobox", { name: "Until" }).selectOption("script:rae-check");
     await pop.getByRole("combobox", { name: "Max iterations" }).selectOption("3");
     await closeMore();
     check(await panel().getByRole("group", { name: "Loop armed" }).isVisible(), "F9 the loop chip shows when armed");
+    check((await panel().getByRole("button", { name: /^Repeat until…/ }).getAttribute("aria-pressed")) === "true", "F9 the loop button (beside …) shows it's on");
     await type("fix it [[write rae-fixed.txt turn=2]]");
     await divider(/^Passed after 2 iterations/).waitFor({ timeout: 30000 }).catch(() => {});
     check(await divider(/rae-check failed \(exit/).first().isVisible().catch(() => false), "F9.1 the first check fails (a divider says so)");
@@ -645,7 +654,7 @@ try {
     await idle();
 
     rmSync(join(proj, "rae-fixed.txt"), { force: true });
-    pop = await moreOptions();
+    pop = await loopOptions();
     if (!(await pop.getByRole("combobox", { name: "Until" }).isVisible().catch(() => false))) await pop.getByText("Repeat until a check passes").click();
     await pop.getByRole("combobox", { name: "Until" }).selectOption("script:rae-check");
     await pop.getByRole("combobox", { name: "Max iterations" }).selectOption("2");
@@ -659,7 +668,7 @@ try {
     await idle();
 
     // review loop
-    pop = await moreOptions();
+    pop = await loopOptions();
     if (!(await pop.getByRole("combobox", { name: "Until" }).isVisible().catch(() => false))) await pop.getByText("Repeat until a check passes").click();
     await pop.getByRole("combobox", { name: "Until" }).selectOption("agent:reviewer");
     await pop.getByRole("combobox", { name: "Max iterations" }).selectOption("3");
@@ -673,7 +682,7 @@ try {
 
     // stop a loop mid-turn
     rmSync(join(proj, "rae-fixed.txt"), { force: true });
-    pop = await moreOptions();
+    pop = await loopOptions();
     if (!(await pop.getByRole("combobox", { name: "Until" }).isVisible().catch(() => false))) await pop.getByText("Repeat until a check passes").click();
     await pop.getByRole("combobox", { name: "Until" }).selectOption("script:rae-check");
     await closeMore();
@@ -689,7 +698,7 @@ try {
     // the saved scenario survives a reload
     await open();
     await openPanel();
-    pop = await moreOptions();
+    pop = await loopOptions();
     if (!(await pop.getByRole("combobox", { name: "Scenario" }).isVisible().catch(() => false))) await pop.getByText("Repeat until a check passes").click();
     const scen = await pop.getByRole("combobox", { name: "Scenario" }).locator("option").allTextContents();
     check(scen.includes("tc"), `F9.5 the saved scenario "tc" is listed after a reload (${scen.join(", ")})`);
