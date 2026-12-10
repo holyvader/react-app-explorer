@@ -91,4 +91,18 @@ describe("preview proxy targets", () => {
     }
     expect(status).toBe(200);
   });
+
+  test("the frame resolver only answers the preview's own pages", async () => {
+    const s = createServer();
+    servers.push(s);
+    const port = await app(s, "127.0.0.1", () => `http://127.0.0.1:${port}`);
+    const r = await startPreview(`http://127.0.0.1:${port}`, dir, VIEWER);
+    if ("error" in r) throw new Error(r.error);
+    const ask = (site?: string) =>
+      fetch(`${r.url}/__rae_preview/resolve`, { method: "POST", headers: { "content-type": "application/json", ...(site ? { "sec-fetch-site": site } : {}) }, body: JSON.stringify({ frames: [] }) }).then((res) => res.status);
+    expect(await ask("same-origin")).toBe(200);
+    expect(await ask()).toBe(200);
+    expect(await ask("cross-site")).toBe(403);
+    expect(await ask("same-site")).toBe(403);
+  });
 });

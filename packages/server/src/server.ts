@@ -106,6 +106,10 @@ function isTrusted(req: Request): boolean {
   const host = req.headers.get("host") ?? "";
   const hostname = host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0]!;
   if (!LOCAL_HOSTS.has(hostname)) return false;
+  // a browser says where a request comes from: another site's page (an <img>, a no-cors GET, which
+  // carries no Origin) is refused; the app's own page (same-origin) and the user (none) are not
+  const site = req.headers.get("sec-fetch-site");
+  if (site && site !== "same-origin" && site !== "none") return false;
   const origin = req.headers.get("origin");
   if (!origin) return true;
   try {
