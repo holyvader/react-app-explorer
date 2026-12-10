@@ -431,10 +431,20 @@ function resolve(s: Omit<ThemeState, "active">): AppTheme {
 
 const STYLE_ID = "rae-app-theme";
 
+/** What index.html's inline script paints before the app loads (no flash of the wrong ground). */
+const BOOT_KEY = "rae.themeBoot";
+
 function apply(theme: AppTheme) {
   const root = document.documentElement;
+  try {
+    const boot = JSON.stringify({ mode: theme.mode, bg: theme.colors.sidebar });
+    if (localStorage.getItem(BOOT_KEY) !== boot) localStorage.setItem(BOOT_KEY, boot);
+  } catch {
+    // no storage: the next load starts dark
+  }
   root.classList.toggle("dark", theme.mode === "dark");
   root.classList.toggle("light", theme.mode === "light");
+  if (root.style) root.style.backgroundColor = theme.colors.sidebar;
   let style = document.getElementById(STYLE_ID);
   if (!style) {
     style = document.createElement("style");
@@ -550,11 +560,47 @@ export function previewCustomTheme(theme: AppTheme) {
   frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(run) : (run(), 0);
 }
 
+let unsaved: AppTheme | undefined;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+let flushHooked = false;
+
+/**
+ * A custom theme being edited: shown at once (`previewCustomTheme`), stored once the edits pause
+ * (400 ms), and before the page goes away or hides, so a reload never loses the last pick.
+ */
+export function editCustomTheme(theme: AppTheme) {
+  unsaved = theme;
+  previewCustomTheme(theme);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushThemeEdits, 400);
+  if (!flushHooked && typeof addEventListener === "function") {
+    flushHooked = true;
+    addEventListener("pagehide", flushThemeEdits);
+    addEventListener("beforeunload", flushThemeEdits);
+    if (typeof document !== "undefined" && "addEventListener" in document)
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") flushThemeEdits();
+      });
+  }
+}
+
+/** Stores an edit still waiting (no-op when none is, or its theme was deleted). */
+export function flushThemeEdits() {
+  clearTimeout(saveTimer);
+  const t = unsaved;
+  unsaved = undefined;
+  if (t && current().custom.some((c) => c.id === t.id)) saveCustomTheme(t);
+}
+
 /** Removes a custom theme; if it was in use, its mode's default takes over. */
 export function deleteCustomTheme(id: string) {
   const s = current();
   const gone = s.custom.find((c) => c.id === id);
   if (!gone) return;
+  if (unsaved?.id === id) {
+    clearTimeout(saveTimer);
+    unsaved = undefined;
+  }
   const custom = s.custom.filter((c) => c.id !== id);
   writeJson(K.custom, custom.map(({ id, label, mode, colors }) => ({ id, label, mode, colors })));
   const next = { ...s, custom };

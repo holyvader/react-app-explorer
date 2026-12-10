@@ -30,11 +30,6 @@
 .rae-editor-preview { margin: 0 20px 6px; padding: 8px 0; border-radius: 6px; border: 1px solid var(--chakra-colors-border); background: var(--rae-ed-bg, var(--chakra-colors-syntax-bg)); color: var(--rae-ed-fg, var(--chakra-colors-fg)); font: calc(11.5px * var(--rae-text-scale, 1)) / 1.6 var(--chakra-fonts-mono); overflow-x: auto; white-space: pre; min-height: 5em; }
 .rae-editor-preview__line { display: flex; }
 .rae-editor-preview__no { width: 28px; padding-right: 10px; text-align: right; flex-shrink: 0; color: var(--rae-ed-gutter, var(--chakra-colors-fg-subtle)); user-select: none; }
-.rae-hl-keyword { color: var(--rae-ed-keyword, var(--chakra-colors-syntax-keyword)); }
-.rae-hl-type { color: var(--rae-ed-type, var(--chakra-colors-syntax-type)); }
-.rae-hl-fn { color: var(--rae-ed-name, var(--chakra-colors-syntax-name)); font-weight: 500; }
-.rae-hl-name { color: var(--rae-ed-name, var(--chakra-colors-syntax-name)); }
-.rae-hl-literal { color: var(--rae-ed-literal, var(--chakra-colors-syntax-literal)); }
-.rae-hl-punct { color: var(--rae-ed-punct, var(--chakra-colors-syntax-punct)); }
-.rae-hl-comment { color: var(--rae-ed-comment, var(--chakra-colors-syntax-comment)); font-style: italic; }
-.rae-hl-invalid { color: var(--chakra-colors-diff-removed-fg); }
+.rae-theme-note__close { all: unset; cursor: pointer; color: var(--chakra-colors-fg-subtle); padding: 0 4px; line-height: 1; font-size: 14px; }
+.rae-theme-note__close:hover { color: var(--chakra-colors-fg); }
+.rae-theme-note__close:focus-visible { outline: 2px solid var(--chakra-colors-selection-solid); border-radius: 3px; }

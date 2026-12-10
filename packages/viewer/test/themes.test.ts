@@ -179,6 +179,31 @@ describe("the chosen theme", () => {
     expect(store.get("rae.customThemes")).toBe(stored);
   });
 
+  test("an edit still waiting is stored by a flush (page hide / close), so a reload keeps it", () => {
+    themes.applyStoredAppTheme();
+    const t = themes.duplicateTheme(themes.BUILT_IN_THEMES.find((x) => x.id === "midnight")!, "Mine");
+    themes.saveCustomTheme(t);
+    themes.setAppTheme(t.id);
+    themes.editCustomTheme({ ...t, colors: { ...t.colors, background: "#101010" } });
+    themes.editCustomTheme({ ...t, colors: { ...t.colors, background: "#404040" } });
+    expect(store.get("rae.customThemes")).not.toContain("#404040");
+    themes.flushThemeEdits();
+    themes.applyStoredAppTheme(); // a reload
+    expect(themes.getAppTheme().colors.background).toBe("#404040");
+    // the first paint's hint follows the theme in use
+    expect(JSON.parse(store.get("rae.themeBoot")!)).toEqual({ mode: "dark", bg: t.colors.sidebar });
+  });
+
+  test("a waiting edit of a theme deleted meanwhile is dropped", () => {
+    themes.applyStoredAppTheme();
+    const t = themes.duplicateTheme(themes.BUILT_IN_THEMES.find((x) => x.id === "snow")!, "Gone");
+    themes.saveCustomTheme(t);
+    themes.editCustomTheme({ ...t, label: "Renamed" });
+    themes.deleteCustomTheme(t.id);
+    themes.flushThemeEdits();
+    expect(themes.getThemeState().custom).toEqual([]);
+  });
+
   test("following the system, each mode's theme can be picked on its own", () => {
     themes.applyStoredAppTheme();
     systemDark = true;
@@ -246,6 +271,33 @@ describe("editor colours per language", () => {
     const app = themes.getAppTheme();
     expect(editor.editorThemeFor("css", { default: "custom-gone", languages: {} }, all, app)).toBeUndefined();
     expect(editor.editorThemeFor("css", { default: app.id, languages: {} }, all, app)).toBeUndefined();
+  });
+
+  test("a language's own token looks: merged per token, cleared one by one, written as variables", () => {
+    editor.applyStoredEditorThemes();
+    editor.resetEditorThemes();
+    editor.setEditorToken("json", "property", { color: "#ABC" });
+    editor.setEditorToken("json", "property", { bold: true });
+    editor.setEditorToken("json", "comment", { italic: false });
+    const sheet = () => byId.get("rae-editor-themes")!.textContent;
+    expect(sheet()).toContain('[data-rae-lang="json"]');
+    expect(sheet()).toContain("--rae-ed-property: #aabbcc;");
+    expect(sheet()).toContain("--rae-ed-property-weight: 700;");
+    expect(sheet()).toContain("--rae-ed-comment-style: normal;");
+    // no theme picked for JSON: only the token variables, no ground
+    expect(sheet()).not.toContain("--rae-ed-bg");
+    expect(JSON.parse(store.get("rae.editorThemes")!).tokens).toEqual({ json: { property: { color: "#aabbcc", bold: true }, comment: { italic: false } } });
+    editor.setEditorToken("json", "property", undefined);
+    editor.resetEditorTokens("json");
+    expect(sheet()).toBe("");
+    expect(JSON.parse(store.get("rae.editorThemes")!).tokens).toBeUndefined();
+  });
+
+  test("a token's colour before any pick comes from the theme (functions from names, numbers from strings)", () => {
+    const midnight = themes.BUILT_IN_THEMES.find((t) => t.id === "midnight")!;
+    expect(editor.tokenColor(midnight, "function")).toBe(midnight.colors.name);
+    expect(editor.tokenColor(midnight, "number")).toBe(midnight.colors.string);
+    expect(editor.tokenColor(midnight, "variable")).toBe(midnight.colors.text);
   });
 
   test("choices are stored and written to the editor stylesheet", () => {

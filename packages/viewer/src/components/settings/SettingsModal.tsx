@@ -31,7 +31,7 @@ import { usePersistentState } from "../../lib/settings.ts";
 import { type Keymap, KEYMAPS, useKeymap } from "../../lib/keymap.ts";
 import { useExplorer } from "../../store.ts";
 import { EDITOR_LANGUAGES, resetEditorThemes, setEditorDefaultTheme, setEditorLanguageTheme, useEditorThemes } from "../../lib/editorThemes.ts";
-import { EditorPreview } from "./EditorColours.tsx";
+import { EditorPreview, TokenCustomizer } from "./EditorColours.tsx";
 import { languageValue, useDefaultOptions, useLanguageOptions } from "../../lib/editorThemeOptions.ts";
 import { ThemeEditor, ThemeImportForm, ThemePicker } from "./ThemeSettings.tsx";
 import { isMac } from "../../lib/keymap.ts";
@@ -121,6 +121,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const themes = useAppThemes();
   const [editing, setEditing] = useState<string>();
   const [importing, setImporting] = useState(false);
+  const [themeNote, setThemeNote] = useState<string>();
   const editorThemes = useEditorThemes();
   const defaultOptions = useDefaultOptions();
   const languageOptions = useLanguageOptions(editorThemes);
@@ -156,8 +157,8 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       ),
       block: (
         <>
-          {importing && <ThemeImportForm onAdded={() => undefined} onClose={() => setImporting(false)} />}
-          <ThemePicker onEdit={setEditing} />
+          {importing && <ThemeImportForm onAdded={setThemeNote} onClose={() => setImporting(false)} />}
+          <ThemePicker onEdit={setEditing} note={themeNote} onNote={setThemeNote} />
         </>
       ),
     },
@@ -328,17 +329,22 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
         hint: l.files,
         keywords: `editor theme colours colors syntax highlighting code language ${l.id}`,
         control: <Select value={languageValue(editorThemes, l.id)} onValueChange={(v) => setEditorLanguageTheme(l.id, v)} options={languageOptions} width="210px" size="xs" label={`${l.label} colours`} />,
-        block: <EditorPreview lang={l.id} />,
+        block: (
+          <>
+            <EditorPreview lang={l.id} />
+            <TokenCustomizer lang={l.id} label={l.label} choice={editorThemes} />
+          </>
+        ),
       }),
     ),
     {
       id: "editor-reset",
       section: "Editor colours",
       label: "Reset editor colours",
-      hint: "Every language back to the editor default, and that to the app theme",
+      hint: "Every language back to the editor default, that to the app theme, and every token colour to its theme's",
       keywords: "editor theme colours reset default",
       control: (
-        <Button size="2xs" variant="outline" rounded="l2" disabled={editorThemes.default === "app" && !Object.keys(editorThemes.languages).length} onClick={resetEditorThemes}>
+        <Button size="2xs" variant="outline" rounded="l2" disabled={editorThemes.default === "app" && !Object.keys(editorThemes.languages).length && !editorThemes.tokens} onClick={resetEditorThemes}>
           Reset
         </Button>
       ),
@@ -424,7 +430,15 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
             <Text textStyle="panelLabel" color="fg.subtle" px="5" pt="1" pb="1">
               Appearance › Edit theme
             </Text>
-            <ThemeEditor key={editing} id={editing} onDone={() => setEditing(undefined)} onEdit={setEditing} />
+            <ThemeEditor
+              key={editing}
+              id={editing}
+              onDone={(message) => {
+                setEditing(undefined);
+                setThemeNote(message);
+              }}
+              onEdit={setEditing}
+            />
           </Box>
         ) : null}
         {q && !shown.length && (

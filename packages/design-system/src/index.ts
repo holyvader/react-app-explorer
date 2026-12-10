@@ -10,6 +10,8 @@ export {
   DEFAULT_THEME,
   deleteCustomTheme,
   duplicateTheme,
+  editCustomTheme,
+  flushThemeEdits,
   getAppTheme,
   getThemeState,
   onAppThemeChange,

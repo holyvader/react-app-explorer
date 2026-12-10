@@ -1,6 +1,6 @@
 import { LanguageSupport } from "@codemirror/language";
 import { highlightCode } from "@lezer/highlight";
-import { highlightClasses, language } from "./codeHighlight.ts";
+import { highlightClasses, highlightClassesCss, language } from "./codeHighlight.ts";
 import type { EditorLanguage } from "./editorThemes.ts";
 
 /*
@@ -12,9 +12,9 @@ export const SAMPLES: Record<EditorLanguage, { file: string; code: string }> = {
   script: {
     file: "Greeting.tsx",
     code: `// Says hello to whoever is signed in
-export function Greeting({ name }: { name: string }) {
+export function Greeting({ user }: Props) {
   const [count, setCount] = useState(0);
-  return <Button onClick={() => setCount(count + 1)}>Hi {name}</Button>;
+  return <Button size="sm" onClick={() => setCount(count + 1)}>Hi {user.name}</Button>;
 }`,
   },
   json: { file: "package.json", code: `{\n  "name": "my-app",\n  "private": true,\n  "version": 1.2,\n  "scripts": { "dev": "next dev" }\n}` },
@@ -23,8 +23,14 @@ export function Greeting({ name }: { name: string }) {
   less: { file: "app.less", code: `// the page's card\n@gap: 8px;\n.card {\n  padding: @gap;\n  .rounded(4px);\n}` },
 };
 
-/** A sample as lines of runs, each with its `rae-hl-*` class. */
+/** A sample as lines of runs, each with its `rae-hl-*` class (styled once, by the editor's own rules). */
 export function highlightLines(lang: EditorLanguage): { text: string; cls: string }[][] {
+  if (!document.getElementById("rae-hl-classes")) {
+    const style = document.createElement("style");
+    style.id = "rae-hl-classes";
+    style.textContent = highlightClassesCss;
+    document.head.appendChild(style);
+  }
   const { file, code } = SAMPLES[lang];
   const support = language(file);
   const lines: { text: string; cls: string }[][] = [[]];
