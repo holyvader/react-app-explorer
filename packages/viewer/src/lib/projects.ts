@@ -82,7 +82,9 @@ export async function read(dir: string, settings: Pick<ScanSettings, "latest" | 
     dir,
     { types: true, merge: readMergeSetting(), ...settings },
     (file) => {
-      if (quiet && !stillShowing(dir, settings)) return void host?.relist();
+      // quiet: replaces what's on screen only if it's still this view (nothing loaded yet — the start's
+      // cached copy still on its way — counts as this view: the copy it reads again is pruned next)
+      if (quiet && useExplorer.getState().snapshot && !stillShowing(dir, settings)) return void host?.relist();
       void host?.relist(file, quiet);
     },
     { quiet: quiet && !outdated, reason: outdated ? "outdated" : undefined },

@@ -307,8 +307,11 @@ export function parseSave(body: unknown): SaveRequest | Answer {
   if (typeof b.name !== "string" || !NAME_RE.test(b.name)) return fail(400, "name: lowercase letters, digits and dashes, starting with a letter or digit");
   if (typeof b.path !== "string" || !b.path) return fail(400, "path is required");
   if (typeof b.create !== "boolean") return fail(400, "create must be true or false");
-  if (typeof b.description !== "string" || !oneLine(b.description) || b.description.length > 1000) return fail(400, "description must be one line");
-  if (typeof b.prompt !== "string" || b.prompt.length > FILE_MAX) return fail(400, "prompt is required");
+  if (typeof b.description !== "string") return fail(400, "description is required");
+  if (!oneLine(b.description)) return fail(400, "description must be one line");
+  if (b.description.length > 1000) return fail(400, "description must be up to 1000 characters");
+  if (typeof b.prompt !== "string") return fail(400, "prompt is required");
+  if (b.prompt.length > FILE_MAX) return fail(400, `prompt must be up to ${FILE_MAX / 1024} KB`);
   if (b.model !== undefined && b.model !== "" && (typeof b.model !== "string" || !oneLine(b.model) || !VALUE_RE.test(b.model))) return fail(400, "model must be a model name");
   if (b.tools !== undefined && (!Array.isArray(b.tools) || b.tools.length > 100 || !b.tools.every((t) => typeof t === "string" && oneLine(t) && VALUE_RE.test(t)))) return fail(400, "tools must be tool names");
   return {

@@ -589,9 +589,13 @@ function Composer() {
     if (insert) useAgent.setState({ insert: undefined });
   }, [insert]);
   const box = useRef<HTMLTextAreaElement>(null);
-  // something was attached from the diagram: the box takes the focus, ready for the question
+  // something was attached from the diagram, or text put in: the box takes the focus, ready for the
+  // question, the caret after the text (typing goes on from there)
   useEffect(() => {
-    if (focusToken) box.current?.focus();
+    const el = box.current;
+    if (!focusToken || !el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
   }, [focusToken]);
   const submit = () => {
     if (!text.trim() || busy) return;

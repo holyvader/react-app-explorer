@@ -310,6 +310,8 @@ try {
     await skills.getByRole("button", { name: "Use greet" }).click();
     await box().waitFor();
     check((await box().inputValue()) === "/greet ", `F5.4 Use puts "/greet " in the textbox (${JSON.stringify(await box().inputValue())})`);
+    await page.keyboard.type("hi");
+    check((await box().inputValue()) === "/greet hi", `F5.4 …the caret after it: typing goes on from there (${JSON.stringify(await box().inputValue())})`);
     await box().fill("");
   }
 
@@ -372,10 +374,110 @@ try {
     await type("[[write components/TodoList.tsx]] [[sleep 1500]]");
     const tinted = await until(async () => (await page.locator('.rae-rtree [data-ai="fresh"]').count()) > 0, 4000);
     check(tinted, "F1.6 the Render tree tints the changed component (data-ai=fresh)");
+    const tintedAt = Date.now();
     await shot("f1-tree");
     const gone = await until(async () => (await page.locator('.rae-rtree [data-ai="fresh"]').count()) === 0, 5000);
     check(gone, "F1.6 …and the tint fades");
+    // D5: held 2.5 s, even though the turn's last refresh (nothing new in it) comes meanwhile
+    check(Date.now() - tintedAt >= 2000, `F1.6 …after being held about 2.5 s (${Date.now() - tintedAt} ms)`);
     await idle();
+
+    // after a reload the open snapshot is the plain working tree (no session diff): the first turn still follows
+    await open();
+    await openPanel();
+    await setView("tree");
+    await page.waitForTimeout(500);
+    const openBefore = await store<string>("s.snapshotName");
+    await type("[[write components/AddTodoForm.tsx]] [[sleep 1500]]");
+    const tintedAfterReload = await until(async () => (await page.locator('.rae-rtree [data-ai="fresh"]').count()) > 0, 4000);
+    check(tintedAfterReload, `F1 after a reload the first turn follows too: the Render tree tints (open snapshot ${openBefore})`);
+    await idle();
+    check(await store<boolean>("!!s.snapshot.diff?.session"), "F1 …and Claude's changes are on screen after it");
+  }
+
+  // ── §3 calm budget: a burst only recolours (the camera fits once at the turn's end); D9 ─────────
+  {
+    await newConversation();
+    await setView("diagram");
+    await page.evaluate(async () => {
+      (window as any).__ag = (await import("/src/lib/agent.ts" as string)).useAgent;
+      const st = (window as any).__rae.getState();
+      st.addNodes(Object.values(st.snapshot.nodes as Record<string, { id: string; kind: string }>).filter((n) => n.kind === "module").map((n) => n.id), { fit: true });
+    });
+    await page.waitForTimeout(1500);
+    // the camera somewhere else, then the input pause and the glide throttle let pass
+    // grabbed where the empty pane shows (nothing drawn or docked over it), dragged up and left
+    const grab = await page.evaluate(() => {
+      const r = document.querySelector(".react-flow__pane")!.getBoundingClientRect();
+      for (let y = r.bottom - 40; y > r.top + 40; y -= 30)
+        for (let x = r.right - 40; x > r.left + 40; x -= 30) if (document.elementFromPoint(x, y)?.classList.contains("react-flow__pane")) return { x, y };
+      return { x: r.right - 40, y: r.bottom - 40 };
+    });
+    await page.mouse.move(grab.x, grab.y);
+    await page.mouse.down();
+    await page.mouse.move(grab.x - 1400, grab.y - 900, { steps: 8 });
+    await page.mouse.up();
+    const panned = await page.locator(".react-flow__viewport").getAttribute("style");
+    await page.waitForTimeout(4300);
+    /** Records viewport moves, notices and the turn's start/end (ms since the start of recording). */
+    const record = () =>
+      page.evaluate(() => {
+        const w = window as any;
+        const vp = () => document.querySelector<HTMLElement>(".react-flow__viewport")!.style.transform;
+        let last = vp();
+        let running = false;
+        let notice: string | undefined;
+        const t0 = Date.now();
+        w.__ev = [] as [number, string][];
+        w.__iv = setInterval(() => {
+          const push = (e: string) => w.__ev.push([Date.now() - t0, e]);
+          if (vp() !== last) {
+            push("vp");
+            last = vp();
+          }
+          const r = w.__ag.getState().running;
+          if (r !== running) {
+            push(r ? "start" : "end");
+            running = r;
+          }
+          const tick = w.__ag.getState().tick;
+          if (tick && tick.n !== w.__tickN) {
+            push(`tick files=${tick.files.length} burst=${tick.burst}`);
+            w.__tickN = tick.n;
+          }
+          const n = w.__rae.getState().notice;
+          if (n !== notice) {
+            if (n) push(`notice ${n}`);
+            notice = n;
+          }
+        }, 20);
+      });
+    const recorded = () => page.evaluate(() => (clearInterval((window as any).__iv), (window as any).__ev as [number, string][]));
+    await record();
+    const burst = ["AddTodoForm", "Chart", "Header", "Stats", "TodoItem", "TodoList"].map((f) => `[[write components/${f}.tsx]]`).join(" ");
+    await send(`${burst} [[write lib/format.ts]] [[sleep 3000]]`);
+    await page.waitForTimeout(1500);
+    let ev = await recorded();
+    const end = ev.find(([, e]) => e === "end")?.[0] ?? Infinity;
+    const moves = ev.filter(([, e]) => e === "vp").map(([t]) => t);
+    check(!moves.some((t) => t < end), `§3 a burst (7 files) doesn't move the camera during the turn (${JSON.stringify(ev.filter(([, e]) => !e.startsWith("notice")).slice(0, 6))})`);
+    check(moves.some((t) => t >= end), `§3 …the camera fits once at the turn's end (panned to ${panned}; ${JSON.stringify(ev)}; ${await store<string>("JSON.stringify({ focusId: s.focusId, fitIds: s.fitIds, visible: s.visible.length, view: s.viewMode })")})`);
+
+    // D9: the elements the diagram left out are said once, at the turn's end, whatever the counts per refresh
+    await page.evaluate(() => (window as any).__rae.setState({ confirmAbove: 2 }));
+    await record();
+    const batch = (ns: number[]) => ns.map((n) => `[[write components/Fresh${n}.tsx]]`).join(" ");
+    await send(`${batch([1, 2, 3])} [[sleep 2500]] ${batch([4, 5, 6, 7])} [[sleep 2500]]`);
+    await page.waitForTimeout(800);
+    ev = await recorded();
+    const turnEnd = ev.find(([, e]) => e === "end")?.[0] ?? Infinity;
+    const notices = ev.filter(([, e]) => e.startsWith("notice Claude added"));
+    check(notices.length === 1 && notices[0]![0] >= turnEnd, `D9 "Claude added N elements…" once per turn, at its end (${JSON.stringify(notices)})`);
+    await page.evaluate(() => (window as any).__rae.setState({ confirmAbove: 25 }));
+    await panel().getByRole("button", { name: /^Discard all/ }).click();
+    await panel().getByRole("button", { name: "Discard changes", exact: true }).click();
+    await until(async () => !existsSync(join(proj, "components", "Fresh1.tsx")), 5000);
+    await page.waitForTimeout(1500);
   }
 
   // ── F2: review Claude's changes ────────────────────────────────────────────────────────────────
@@ -384,16 +486,27 @@ try {
     await setView("diagram");
     const statsFile = join(proj, "components", "Stats.tsx");
     const original = readFileSync(statsFile, "utf8");
-    await send("[[write components/Header.tsx]] [[write components/Stats.tsx]]");
+    const chartFile = join(proj, "components", "Chart.tsx");
+    const chartOriginal = readFileSync(chartFile, "utf8");
+    await send("[[write components/Header.tsx]] [[write components/Stats.tsx]] [[write components/Chart.tsx]]");
     const list = panel().getByRole("list", { name: "Files Claude changed" });
     await list.waitFor({ timeout: 5000 }).catch(() => {});
-    check((await list.getByRole("listitem").count()) === 2, "F2.1 two files listed");
-    check(/Claude changed 2 files/.test(await panel().innerText()), "F2.1 …under \"Claude changed 2 files\"");
+    check((await list.getByRole("listitem").count()) === 3, "F2.1 three files listed");
+    check(/Claude changed 3 files/.test(await panel().innerText()), "F2.1 …under \"Claude changed 3 files\"");
     await list.getByRole("button", { name: "components/Header.tsx" }).click();
     check(await until(async () => (await activeTab()) === "Header.tsx", 3000), "F2.2 clicking a row opens it in Code");
     await panel().getByRole("button", { name: "Discard changes to Stats.tsx" }).click();
     check(await until(async () => readFileSync(statsFile, "utf8") === original, 4000), "F2.3 discarding Stats.tsx restores its bytes");
-    check(await until(async () => (await list.getByRole("listitem").count()) === 1, 4000), "F2.3 …and its row goes");
+    check(await until(async () => (await list.getByRole("listitem").count()) === 2, 4000), "F2.3 …and its row goes");
+    // the second right away: no "a project is opening" refusal (the discard reads the project itself)
+    await panel().getByRole("button", { name: "Discard changes to Chart.tsx" }).click();
+    check(await until(async () => readFileSync(chartFile, "utf8") === chartOriginal, 6000), "F2.3 a second discard right after the first restores Chart.tsx too");
+    check(await until(async () => (await list.getByRole("listitem").count()) === 1, 4000), "F2.3 …its row goes, with no alert");
+    check((await panel().getByRole("alert").count()) === 0, `F2.3 …no alert (${await panel().getByRole("alert").allInnerTexts().catch(() => [])})`);
+    // the file left is still Claude's change: the DiffBar, the session diff and the row's counts stay
+    check(await page.getByRole("region", { name: "Claude's changes" }).isVisible().catch(() => false), "F2.3 after a per-file discard the DiffBar still shows Claude's changes");
+    check(await store<boolean>('!!s.snapshot.diff?.session && s.snapshot.diff.files.some((f) => f.path === "components/Header.tsx")'), "F2.3 …the session diff still has Header.tsx");
+    check(/\+\d/.test(await list.getByRole("listitem").first().innerText()), `F2.3 …and its row keeps its +a −d (${await list.getByRole("listitem").first().innerText()})`);
     const mark = panel().getByRole("button", { name: "Mark Header.tsx reviewed" });
     await mark.click();
     check((await mark.getAttribute("aria-pressed")) === "true", "F2.4 Mark reviewed is pressed");

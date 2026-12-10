@@ -42,8 +42,14 @@ export interface DiagramState {
 const HISTORY_LIMIT = 100;
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let appearTimer: ReturnType<typeof setTimeout> | undefined;
-/** The last "Claude added N elements" notice: not repeated on every refresh of a turn (D9). */
-let lastFollowNotice: string | undefined;
+const followNotice = (all: number, on: number) => `Claude added ${all} elements: ${on} are on the diagram. Add the rest from the picker.`;
+
+/**
+ * The elements Claude's edits brought during the turn going on (`followTurn("start")`): the diagram
+ * takes up to the confirmation limit per refresh, and what's left out is said once, at the turn's end
+ * (D9: no notices while Claude works).
+ */
+let followTurnFresh: Set<string> | undefined;
 /** How long an element a Claude edit adds takes to fade in (canvas.css `rae-appear`). */
 /** An added element's fade-in (canvas.css .rae-appear): its relations fade after it. */
 export const APPEAR_MS = MOTION.hover + MOTION.panel;
@@ -225,6 +231,8 @@ interface ExplorerState {
    */
   /** `follow`: the view glides to what the edit touched (Follow Claude on); otherwise it stays. */
   followSnapshot: (snapshot: Snapshot, name: string, files: string[], follow?: boolean) => void;
+  /** A Claude turn starts / ends: the elements its edits brought and the diagram left out are said once, at the end (D9). */
+  followTurn: (phase: "start" | "end") => void;
   setScan: (scan: ScanState | undefined) => void;
   /** No snapshot loaded (e.g. the last one was deleted). */
   unloadSnapshot: () => void;
@@ -515,9 +523,11 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     },
 
     followSnapshot: (snapshot, name, files, follow = true) => {
-      if (!files.length) lastFollowNotice = undefined;
       const s = get();
-      if (s.snapshotName !== name || !s.snapshot) return; // the user moved on to another snapshot
+      if (!s.snapshot) return;
+      // the user moved on to another snapshot (another project, a branch, a comparison); the same
+      // working tree read again under another name meanwhile (a quiet re-read) is followed under this one
+      if (s.snapshotName !== name && (s.snapshot.rootDir !== snapshot.rootDir || isComparison(s.snapshot) || !!s.snapshot.commit || isComparison(snapshot) || !!snapshot.commit)) return;
       const before = s.snapshot;
       const changed = new Set(files);
       const index = buildIndex(snapshot);
@@ -543,13 +553,22 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       }
       // the view glides to what this edit touched (only as far as needed: it stays when that's in view)
       const touched = visible.filter((id) => !isFolder(id) && changed.has(snapshot.nodes[id]?.filePath ?? ""));
-      redraw({ snapshot, index, visible, selection, selectedId, ...(follow && touched.length && !s.focusId ? { fitIds: touched } : {}) }, added[0] ?? null);
-      if (added.length < toAdd.length) {
-        // said once per turn (D9): not on every refresh while Claude works
-        const msg = `Claude added ${toAdd.length} elements: ${added.length} are on the diagram. Add the rest from the picker.`;
-        if (msg !== lastFollowNotice) get().notify(msg);
-        lastFollowNotice = msg;
-      }
+      redraw({ snapshot, snapshotName: name, index, visible, selection, selectedId, ...(follow && touched.length && !s.focusId ? { fitIds: touched } : {}) }, added[0] ?? null);
+      // what's left out is said once per turn, at its end (D9); outside a turn, now
+      if (followTurnFresh) for (const id of toAdd) followTurnFresh.add(id);
+      else if (added.length < toAdd.length) get().notify(followNotice(toAdd.length, added.length));
+    },
+
+    followTurn: (phase) => {
+      if (phase === "start") return void (followTurnFresh = new Set());
+      const fresh = followTurnFresh;
+      followTurnFresh = undefined;
+      const s = get();
+      if (!fresh?.size || !s.snapshot) return;
+      const known = [...fresh].filter((id) => isKnown(s.snapshot, id));
+      const shown = new Set(s.visible);
+      const on = known.filter((id) => shown.has(id)).length;
+      if (on < known.length) get().notify(followNotice(known.length, on));
     },
 
     setScan: (scan) => set({ scan }),

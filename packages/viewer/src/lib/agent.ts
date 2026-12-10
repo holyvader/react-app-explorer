@@ -6,6 +6,7 @@ import { applyDiff, isComparison } from "./diff.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 import { type AgentRef, refsOf, SELECTION_MAX, selectionKey, selectionRefs, withRefs } from "./agentRefs.ts";
 import { openView, read } from "./projects.ts";
+import { isFolder } from "../graph/drawn.ts";
 import { FRESH_MS, freshIds, GLIDE_MS, mergeTick, nextActiveFile, type Tick, TICK_MS, userBusy } from "./followClaude.ts";
 
 /**
@@ -64,11 +65,39 @@ let loading: Promise<void> | undefined;
 let queued: { file: string; files: Set<string>; diff?: Extract<AgentEvent, { type: "refresh" }>["diff"] } | undefined;
 
 let lastGlide = 0;
+/** The files of the turn's bursts (set while a turn runs): the diagram fits them once at its end. */
+let turnBurst: Set<string> | undefined;
+
+/** A turn starts: the diagram counts what it brings and leaves out (D9), and its bursts. */
+function followTurnStart() {
+  turnBurst = new Set();
+  useExplorer.getState().followTurn("start");
+}
+
+/**
+ * A turn ended: once its last refresh is on screen, the one notice of what the diagram left out (D9),
+ * and after a burst the one camera fit (Follow on, the user not busy) to what it touched.
+ */
+async function followTurnEnd() {
+  while (loading) await loading;
+  const files = turnBurst;
+  turnBurst = undefined;
+  const st = useExplorer.getState();
+  st.followTurn("end");
+  if (!files?.size || !useAgent.getState().follow || userBusy() || !st.snapshot) return;
+  const ids = st.visible.filter((id) => !isFolder(id) && files.has(st.snapshot!.nodes[id]?.filePath ?? ""));
+  if (ids.length) {
+    st.addNodes([], { fit: true, fitTo: ids });
+    lastGlide = Date.now();
+  }
+}
 let tickTimer: ReturnType<typeof setTimeout> | undefined;
 let freshTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** A refresh's elements: `fresh` for FRESH_MS, one tick per TICK_MS (faster ones merge into the next). */
 function freshTick(ids: string[], files: string[]) {
+  // nothing in it (a turn's last refresh, a discard's): no tick, so the last one's tints keep their time
+  if (!ids.length && !files.length) return;
   const { tick: prev } = useAgent.getState();
   const { tick, merged } = mergeTick(prev, ids, files, Date.now());
   if (!merged) publish(tick);
@@ -85,7 +114,7 @@ function publish(tick: Tick) {
   freshTimer = setTimeout(() => useAgent.setState({ fresh: [] }), FRESH_MS);
 }
 
-/** Puts a `refresh` event's snapshot under the open diagram (ignored if another snapshot is open by then). */
+/** Puts a `refresh` event's snapshot under the open diagram (ignored if another project or view is open by then). */
 export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Promise<void> {
   if (queued && queued.file === e.file) {
     for (const f of e.files) queued.files.add(f);
@@ -100,13 +129,17 @@ export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Prom
           // Claude's changes since the conversation started, on the working tree (in memory only)
           const snapshot = await fetchSnapshot(file);
           if (diff) applyDiff(Object.assign(snapshot, { diff }));
-          // the camera glides to the edit only with Follow on, at most every few seconds, never while the user moves
+          // the camera glides to the edit only with Follow on, at most every few seconds, never while the
+          // user moves, never in a burst (it only recolours: the camera fits once at the turn's end)
           const a = useAgent.getState();
           const now = Date.now();
-          const glide = a.follow && !userBusy(now) && now - lastGlide >= GLIDE_MS;
+          const ids = freshIds(snapshot, files);
+          const burst = files.size > 0 && mergeTick(a.tick, ids, [...files], now).tick.burst;
+          if (burst && turnBurst) for (const f of files) turnBurst.add(f);
+          const glide = a.follow && !burst && !userBusy(now) && now - lastGlide >= GLIDE_MS;
           useExplorer.getState().followSnapshot(snapshot, file, [...files], glide);
           if (glide && files.size) lastGlide = now;
-          if (useExplorer.getState().snapshotName === file) freshTick(freshIds(snapshot, files), [...files]);
+          if (useExplorer.getState().snapshotName === file) freshTick(ids, [...files]);
         } catch (err) {
           useExplorer.getState().notify(`Couldn't show Claude's changes: ${(err as Error).message}`);
         }
@@ -478,6 +511,7 @@ export const useAgent = create<AgentState>((set, get) => ({
     set((s) => ({ running: true, refs: [], selectionOff: undefined, revising: false, activeFile: undefined, items: [...s.items, { kind: "user", text, ...(refs.length ? { refs } : {}), ...(agent ? { agent } : {}) }] }));
     let outcome: TurnOutcome = { ok: false, stopped: false };
     let lastText: string | undefined;
+    followTurnStart();
     try {
       await runAgentTurn(
         {
@@ -505,6 +539,7 @@ export const useAgent = create<AgentState>((set, get) => ({
     } finally {
       turn = undefined;
       set((s) => ({ running: false, activeFile: undefined, ...(s.draft ? reduceAgent(s, { type: "done" }) : {}) }));
+      await followTurnEnd();
     }
     // a plan ends a turn well, whatever followed it
     const items = get().items;
@@ -567,8 +602,11 @@ export const useAgent = create<AgentState>((set, get) => ({
     if (!baseline || running || !dir || get().discarding) return "Not now";
     set({ discarding: true });
     try {
-      const res = await fetch("/api/agent/discard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: dir, baseline: baseline.id, ...(files ? { files } : {}) }) });
-      const data = (await res.json().catch(() => ({}))) as { restored?: string[]; error?: string };
+      // a per-file discard: the open working tree read again with Claude's remaining changes on it
+      const { snapshot: open, snapshotName } = useExplorer.getState();
+      const again = files && snapshotName && open && !open.commit && (!open.diff || open.diff.session) ? snapshotName : undefined;
+      const res = await fetch("/api/agent/discard", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: dir, baseline: baseline.id, ...(files ? { files } : {}), ...(again ? { snapshot: again } : {}) }) });
+      const data = (await res.json().catch(() => ({}))) as { restored?: string[]; error?: string; refresh?: { file: string; diff: NonNullable<Extract<AgentEvent, { type: "refresh" }>["diff"]> } };
       if (!res.ok || !data.restored) throw new Error(data.error ?? `Discard failed (${res.status})`);
       const n = data.restored.length;
       const time = new Date(baseline.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -578,8 +616,10 @@ export const useAgent = create<AgentState>((set, get) => ({
         reviewed: files ? s.reviewed.filter((f) => !files.includes(f)) : [],
         items: [...s.items, { kind: "note", text: n ? `Discarded Claude's changes: ${n} ${n === 1 ? "file" : "files"} put back as they were at ${time}.` : "Nothing to discard: the files are as they were." }],
       }));
-      // the files changed on disk: the project read again (quietly), without Claude's changes on it
-      void read(dir, {}, true);
+      // the files changed on disk: the project read again. After a per-file discard the server did it,
+      // with the other files still Claude's changes; after discarding everything, quietly, with none
+      if (data.refresh) await followRefresh({ type: "refresh", file: data.refresh.file, files: [], typed: true, ms: 0, nodeCount: 0, diff: data.refresh.diff });
+      else void read(dir, {}, true);
     } catch (e) {
       if (!files) set((s) => reduceAgent(s, { type: "error", message: (e as Error).message }));
       return (e as Error).message;

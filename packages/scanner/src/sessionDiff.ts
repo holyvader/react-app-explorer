@@ -289,3 +289,34 @@ export function parseDiscardFiles(files: unknown): string[] | undefined | { erro
   if (!Array.isArray(files) || files.length > 5000 || !files.every((f) => typeof f === "string" && f.length < 4096)) return { error: "files must be a list of paths" };
   return files as string[];
 }
+
+/** A discard request's `snapshot` (optional): the open snapshot's file name, read again after a partial discard. */
+export function parseDiscardSnapshot(snapshot: unknown): string | undefined | { error: string } {
+  if (snapshot === undefined) return undefined;
+  if (typeof snapshot !== "string" || !/^[\w.-]+\.json$/.test(snapshot) || snapshot === "index.json") return { error: "snapshot must be a snapshot file name" };
+  return snapshot;
+}
+
+/**
+ * Discard, then (with `snapshot`, the viewer's open working-tree snapshot) that snapshot read again with
+ * Claude's remaining changes on it: after a per-file discard the other files stay Claude's changes, so
+ * the viewer keeps showing them (a `refresh` event's `file` and `diff`). A failed re-read only leaves
+ * `refresh` out: the files are put back all the same.
+ */
+export async function discardAndRefresh(
+  b: Baseline,
+  files: readonly string[] | undefined,
+  opts: { snapshotsDir: string; snapshot?: string; /** Reads the snapshot `file` of `rootDir` again (types too), into the snapshots folder; names the file written. */
+    refresh: (file: string, rootDir: string) => Promise<{ file: string }>; onWarn?: (m: string) => void },
+): Promise<{ restored: string[]; refresh?: { file: string; diff: SnapshotDiff } }> {
+  const restored = await discardChanges(b, files);
+  if (!opts.snapshot) return { restored };
+  try {
+    const r = await opts.refresh(opts.snapshot, b.dir);
+    const head = JSON.parse(readFileSync(join(opts.snapshotsDir, r.file), "utf8")) as Snapshot;
+    return { restored, refresh: { file: r.file, diff: await sessionDiff(b, head) } };
+  } catch (e) {
+    opts.onWarn?.(`no diff after the discard: ${(e as Error).message}`);
+    return { restored };
+  }
+}

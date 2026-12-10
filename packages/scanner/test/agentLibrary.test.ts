@@ -140,6 +140,17 @@ describe("write rules", () => {
     expect(existsSync(join(p, ".claude"))).toBe(false);
   });
 
+  test("2: each refusal names what's wrong (a missing description, a prompt too long)", () => {
+    const p = project();
+    const err = (extra: Record<string, unknown>) => (saveEntry(agent(p, extra), ctx()).body as { error: string }).error;
+    expect(err({ description: undefined })).toBe("description is required");
+    expect(err({ description: "a\nb" })).toBe("description must be one line");
+    expect(err({ description: "x".repeat(1001) })).toBe("description must be up to 1000 characters");
+    expect(err({ prompt: undefined })).toBe("prompt is required");
+    expect(err({ prompt: "x".repeat(FILE_MAX + 1) })).toBe("prompt must be up to 256 KB");
+    expect(existsSync(join(p, ".claude"))).toBe(false);
+  });
+
   test("3: the project must be a folder", () => {
     const f = join(root, "a-file");
     writeFileSync(f, "x");

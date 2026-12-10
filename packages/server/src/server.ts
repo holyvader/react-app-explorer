@@ -23,7 +23,7 @@ import { refreshSnapshot } from "@rae/scanner/refresh";
 import { startPreview } from "@rae/scanner/preview";
 import { freePort, portListeners } from "@rae/scanner/ports";
 import { SCAN_VERSION } from "@rae/scanner/version";
-import { discardChanges, getBaseline, parseDiscardFiles } from "@rae/scanner/session-diff";
+import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot } from "@rae/scanner/session-diff";
 import { projectChanges, revertProject } from "@rae/scanner/revert";
 import { parseHistory, readHistory, writeHistory } from "@rae/scanner/agent-history";
 import { libraryRequest } from "@rae/scanner/agent-library";
@@ -558,18 +558,20 @@ async function api(req: Request, url: URL): Promise<Response> {
   if (path === "/api/agent/discard") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
-    const body = (await req.json().catch(() => ({}))) as { path?: unknown; baseline?: unknown; files?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown; baseline?: unknown; files?: unknown; snapshot?: unknown };
     if (typeof body.path !== "string" || typeof body.baseline !== "string") return json({ error: "path and baseline are required" }, 400);
     const files = parseDiscardFiles(body.files);
     if (files && "error" in files) return json(files, 400);
+    const snapshot = parseDiscardSnapshot(body.snapshot);
+    if (snapshot && typeof snapshot === "object") return json(snapshot, 400);
     if (agentRunning()) return json({ error: "Claude is still working: stop it first" }, 409);
     if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
     const baseline = getBaseline(body.baseline, resolve(body.path));
     if (!baseline) return json({ error: "That conversation's starting point is gone (the app restarted): nothing to discard against" }, 404);
     try {
-      const restored = await discardChanges(baseline, files);
-      log(`agent: discarded ${restored.length} file(s) in ${baseline.dir}`);
-      return json({ restored });
+      const r = await discardAndRefresh(baseline, files, { snapshotsDir, snapshot, refresh: (f, rootDir) => refreshSnapshot(snapshotsDir, f, { types: true, rootDir, onWarn: (m) => log(`warn: ${m}`) }), onWarn: (m) => log(`agent: ${m}`) });
+      log(`agent: discarded ${r.restored.length} file(s) in ${baseline.dir}`);
+      return json(r);
     } catch (e) {
       return json({ error: (e as Error).message }, 400);
     }

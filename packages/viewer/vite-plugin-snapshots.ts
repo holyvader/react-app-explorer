@@ -10,7 +10,7 @@ import { startPreview } from "../scanner/src/preview/proxy.ts";
 import { freePort, portListeners } from "../scanner/src/ports.ts";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent } from "../scanner/src/agent.ts";
 import type { RefreshResult } from "../scanner/src/refresh.ts";
-import { discardChanges, getBaseline, parseDiscardFiles } from "../scanner/src/sessionDiff.ts";
+import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot } from "../scanner/src/sessionDiff.ts";
 import { libraryRequest } from "../scanner/src/agentLibrary.ts";
 import { projectChanges, revertProject } from "../scanner/src/revert.ts";
 import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
@@ -76,7 +76,7 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   POST /api/scripts/run {path, script} / stop {id} / dismiss {id} (a finished run forgotten); GET /api/scripts/log?id=…&from=… → output (NDJSON)
  *   GET /api/agent → AgentStatus; POST /api/agent {path, prompt, resume?, model?, snapshot?} → Claude Code (NDJSON
  *                    AgentEvents; `snapshot` is read again as files change: `bun cli.ts --refresh`)
- *   POST /api/agent/permission {id, allow, message?} / stop {} / discard {path, baseline, files?} → { restored }
+ *   POST /api/agent/permission {id, allow, message?} / stop {} / discard {path, baseline, files?, snapshot?} → { restored, refresh?: {file, diff} }
  *   GET /api/agent/library?path= → AgentLibrary; POST /api/agent/library/save | delete (agentLibrary.ts)
  *   GET /api/agent/history?path= / PUT {path, history}: the Claude panel's conversations, per project
  * Directory comes from RAE_SNAPSHOTS (absolute, or relative to the repo root).
@@ -420,12 +420,14 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           if (typeof body.path !== "string" || typeof body.baseline !== "string") return json(res, 400, { error: "path and baseline are required" });
           const files = parseDiscardFiles(body.files);
           if (files && "error" in files) return json(res, 400, files);
+          const snapshot = parseDiscardSnapshot(body.snapshot);
+          if (snapshot && typeof snapshot === "object") return json(res, 400, snapshot);
           if (agentRunning()) return json(res, 409, { error: "Claude is still working: stop it first" });
           if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
           const baseline = getBaseline(body.baseline, resolve(body.path));
           if (!baseline) return json(res, 404, { error: "That conversation's starting point is gone (the server restarted): nothing to discard against" });
           try {
-            return json(res, 200, { restored: await discardChanges(baseline, files) });
+            return json(res, 200, await discardAndRefresh(baseline, files, { snapshotsDir: dir, snapshot, refresh: (f, root) => refreshSnapshot(f, true, root), onWarn: (m) => server.config.logger.warn(`agent: ${m}`) }));
           } catch (e) {
             return json(res, 400, { error: (e as Error).message });
           }

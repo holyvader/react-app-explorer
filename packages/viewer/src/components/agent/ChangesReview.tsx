@@ -4,6 +4,7 @@ import type { SnapshotDiff } from "@rae/schema";
 import { type KeyboardEvent, useMemo, useState } from "react";
 import { useAgent } from "../../lib/agent.ts";
 import { openCode } from "../../lib/codeEditor.ts";
+import { isScanning } from "../../lib/scanJob.ts";
 import { useExplorer } from "../../store.ts";
 
 type FileRow = { path: string; from?: string; status: "A" | "M" | "D" | "R"; additions?: number; deletions?: number };
@@ -25,6 +26,8 @@ export function ChangesReview() {
   const discarding = useAgent((s) => s.discarding);
   const reviewed = useAgent((s) => s.reviewed);
   const diff = useExplorer((s) => s.snapshot?.diff);
+  // a project read running (a discard-all's, the watcher's): the server refuses a discard meanwhile
+  const scanning = useExplorer((s) => isScanning(s.scan));
   const [open, setOpen] = useState(true);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<string>();
@@ -47,7 +50,7 @@ export function ChangesReview() {
 
   if (!rows.length) return null;
   const time = baseline ? new Date(baseline.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-  const canDiscard = !!baseline?.sha && !running;
+  const canDiscard = !!baseline?.sha && !running && !scanning;
   const reviewedSet = new Set(reviewed);
   const unreviewed = rows.filter((r) => !reviewedSet.has(r.path));
   const anyReviewed = unreviewed.length < rows.length;
@@ -133,7 +136,7 @@ export function ChangesReview() {
           {confirming ? (
             <Box mt="2" px="3" py="2.5" rounded="l3" borderWidth="1px" borderColor="diff.removed.solid" bg="diff.removed.subtle">
               <Text mb="2">
-                Put {unreviewed.length} {unreviewed.length === 1 ? "file" : "files"} back as they were at {time}? Edits you made to those files since then are lost too.
+                Put {unreviewed.length} {unreviewed.length === 1 ? "file back as it was" : "files back as they were"} at {time}? Edits you made to those files since then are lost too.
               </Text>
               <Flex gap="2" justify="flex-end">
                 <Button size="xs" variant="outline" onClick={() => setConfirming(false)}>
