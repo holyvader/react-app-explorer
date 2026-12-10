@@ -154,7 +154,7 @@ function ExitButton({ what }: { what: "compare" | "branch" }) {
   const home = useWorkspace((s) => s.home);
   return (
     <>
-      <Tooltip content="Read from git into a folder of the app's own: your checkout, its branch and your uncommitted changes aren't touched. Exit puts the project back as you left it.">
+      <Tooltip content="Read from git into a folder of the app's own: your checkout, its branch and your uncommitted changes aren't touched. Exit puts the project back as you left it and deletes that folder.">
         <Text as="span" fontSize={textPx(12)} flexShrink={0} opacity={0.85} whiteSpace="nowrap" display={{ base: "none", "2xl": "inline" }}>
           read only · your checkout untouched
         </Text>

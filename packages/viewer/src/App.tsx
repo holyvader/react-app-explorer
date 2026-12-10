@@ -31,7 +31,7 @@ import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
 import { startGitStatus } from "./lib/gitStatus.ts";
 import { beforeLoad, flipWorkspace, isAway, LAST_SNAPSHOT_KEY, parkedSnapshot, useWorkspace } from "./lib/workspace.ts";
-import { watchBranchRun } from "./lib/branchRun.ts";
+import { watchAway } from "./lib/awayCleanup.ts";
 import { onWorkspaceEscape } from "./lib/leaveWorkspace.ts";
 import { startOutdatedCheck } from "./lib/outdated.ts";
 import { ActivityBar } from "./components/ActivityBar.tsx";
@@ -155,10 +155,10 @@ export function App() {
   useEffect(() => startWatching(), []);
   // the Changes view's list (and the editor's gutter marks against HEAD) kept up to date
   useEffect(() => startGitStatus(), []);
-  // Run this branch: its dev server and clone go with its comparison (lib/branchRun.ts)
+  // a closed comparison's exported commits and its Run this branch go with it (lib/awayCleanup.ts)
   useEffect(
     () =>
-      watchBranchRun(
+      watchAway(
         () => useExplorer.getState().snapshot,
         parkedSnapshot,
         (fn) => {

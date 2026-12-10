@@ -13,6 +13,7 @@ import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { discardChanges, getBaseline } from "../scanner/src/sessionDiff.ts";
 import { projectChanges, revertFile, revertProject } from "../scanner/src/revert.ts";
 import { prepareBranchRun, removeBranchRun } from "../scanner/src/branchRun.ts";
+import { removeTrees } from "../scanner/src/git.ts";
 import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
 import { followProject } from "../scanner/src/watch.ts";
@@ -71,6 +72,7 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   GET /api/git?path=…, /api/git/requests?path=… → repo, branches; open pull / merge requests
  *   GET /api/git/changes?path=… → uncommitted changes; POST /api/git/revert {path, file?} → back to the last commit (backup first)
  *   GET /api/git/status?path=…&against=head|base → the Changes view's files
+ *   POST /api/git/trees/remove {shas} → {removed}: a closed comparison's exported commits deleted
  *   POST /api/git/run-branch {path, sha} → a throwaway clone at the commit (Run this branch); /run-branch/remove {dir}
  *   GET /api/ports?port=… → {listeners: [{pid, command}]}; POST /api/ports/free {port, pids} → {killed} (scanner/src/ports.ts)
  *   POST /api/preview {target, path} → {url}: a proxy for the dev server at target (scanner/src/preview)
@@ -196,6 +198,19 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       server.middlewares.use("/api/git", async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
         // Run this branch (scanner/src/branchRun.ts): {path, sha} → a clone at the commit; /remove {dir}
+        // a closed comparison's exported commits deleted (scanner/src/git.ts removeTrees)
+        if (url.pathname === "/trees/remove") {
+          if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+          if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+          let body: { shas?: unknown };
+          try {
+            body = JSON.parse(await readBody(req)) as typeof body;
+          } catch {
+            return json(res, 400, { error: "Invalid JSON body" });
+          }
+          if (!Array.isArray(body.shas) || !body.shas.every((x) => typeof x === "string")) return json(res, 400, { error: "shas is required" });
+          return json(res, 200, { removed: removeTrees(body.shas as string[]) });
+        }
         if (url.pathname === "/run-branch" || url.pathname === "/run-branch/remove") {
           if (req.method !== "POST") return json(res, 405, { error: "POST only" });
           if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });

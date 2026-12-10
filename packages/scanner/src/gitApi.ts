@@ -3,9 +3,9 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { GitOverview, GitRequestList, GitStatus, GitStatusFile, GitTools, GitToolStatus, RequestSource, ReviewThreadList } from "@rae/schema";
 import { type HostTool, listViaGh, listViaGlab, remoteRepo, resetToolPaths, reviewViaGh, reviewViaGlab, SOURCES, toolFor, toolStatus } from "./hostCli.ts";
 import type { ScanDiffRequest } from "./job.ts";
-import { changedFiles, git, GIT_MISSING, gitPath, isBranchName, listBranches, listRequests, mergeBase, repoOf, resolveRef } from "./git.ts";
+import { changedFiles, git, GIT_MISSING, gitPath, isBranchName, listBranches, listRequests, mergeBase, removeTrees, repoOf, resolveRef } from "./git.ts";
 
-export { gitPath, isBranchName };
+export { gitPath, isBranchName, removeTrees };
 
 /*
  * What the viewer's scan dialog asks about git (GET /api/git, /api/git/requests), shared by the

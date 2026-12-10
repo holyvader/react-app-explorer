@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { scanDiff } from "../src/diffScan.ts";
-import { git, readOnlyGit, readOnlyRefusal } from "../src/git.ts";
+import { exportCommit, git, readOnlyGit, readOnlyRefusal, removeTrees } from "../src/git.ts";
 import { latestTree } from "../src/latestScan.ts";
 import { prepareBranchRun, removeBranchRun } from "../src/branchRun.ts";
 
@@ -123,5 +123,16 @@ describe("the read-only git guard", () => {
     expect(await removeBranchRun(repo, runs)).toEqual({ error: "Not a branch run's folder" });
     expect(existsSync(repo)).toBe(true);
     rmSync(join(repo, ".env"));
+  });
+
+  test("a closed comparison's exports are deleted: only exports of ours, by sha", async () => {
+    const sha = (await sh(["rev-parse", "main"])).trim();
+    const cache = join(tmp, "trees-rm");
+    const tree = await exportCommit(repo, sha, cache);
+    mkdirSync(join(cache, "f".repeat(40)), { recursive: true }); // not an export (no marker)
+    expect(removeTrees([sha, sha, "../repo", "f".repeat(40)], cache)).toEqual([sha]);
+    expect(existsSync(tree)).toBe(false);
+    expect(existsSync(join(cache, "f".repeat(40)))).toBe(true);
+    expect(existsSync(repo)).toBe(true);
   });
 });

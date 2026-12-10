@@ -144,21 +144,3 @@ export async function stopBranchRun(): Promise<void> {
   useBranchRun.setState({ phase: undefined, sha: undefined, rootDir: undefined, dir: undefined, script: undefined, url: undefined, line: undefined, error: undefined, runId: undefined });
   if (dir) await post("/api/git/run-branch/remove", { dir }).catch(() => {});
 }
-
-/**
- * Stops the branch's run once its comparison is gone: neither on screen nor kept for ⌃⇧G (Exit
- * compare, another comparison, another project). Checked after the change settles (a flip passes
- * through neither for a moment).
- */
-export function watchBranchRun(current: () => Snapshot | undefined, kept: () => Snapshot | undefined, subscribe: (fn: () => void) => () => void): () => void {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return subscribe(() => {
-    clearTimeout(timer);
-    timer = setTimeout(() => {
-      const { sha, rootDir } = useBranchRun.getState();
-      if (!sha) return;
-      const holds = (s: Snapshot | undefined) => !!s && s.rootDir === rootDir && runnableSha(s) === sha;
-      if (!holds(current()) && !holds(kept())) void stopBranchRun();
-    }, 50);
-  });
-}
