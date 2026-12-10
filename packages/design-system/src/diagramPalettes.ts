@@ -197,10 +197,10 @@ export const DEFAULT_DIAGRAM_PALETTE: DiagramPaletteId = "paper";
 
 /** The palettes in the order the picker lists them. */
 export const DIAGRAM_PALETTES: { value: DiagramPaletteId; label: string; hint: string }[] = [
-  { value: "paper", label: "Paper", hint: "Warm neutrals; kind colour on icons and edges" },
+  { value: "paper", label: "Theme's own", hint: "The app theme's canvas and cards; kind colour on icons and edges" },
   { value: "tinted", label: "Tinted", hint: "Each card tinted in its kind's colour" },
   { value: "ink", label: "High contrast", hint: "Ink on white; text at 7 : 1" },
-  { value: "graphite", label: "Graphite", hint: "Solid slate blocks; quiet edges" },
+  { value: "graphite", label: "Slate", hint: "Solid slate blocks; quiet edges" },
 ];
 
 /** The default palette as semantic token values `{ _light, _dark }`, for theme.ts. */

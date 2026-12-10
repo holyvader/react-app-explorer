@@ -147,7 +147,7 @@ const theme = EditorView.theme({
   "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
     backgroundColor: "color-mix(in srgb, var(--chakra-colors-selection-solid, #3b82f6) 28%, transparent) !important",
   },
-  ".cm-selectionMatch": { backgroundColor: "var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized))" },
+  ".cm-selectionMatch": { backgroundColor: ed("match", "var(--chakra-colors-selection-row-bg, var(--chakra-colors-bg-emphasized))") },
   "&.cm-focused .cm-matchingBracket": { backgroundColor: "transparent", outline: `1px solid ${ed("bracket", "var(--chakra-colors-border-emphasized)")}` },
   "&.cm-focused .cm-nonmatchingBracket": { backgroundColor: "transparent", outline: "1px solid var(--chakra-colors-diff-removed-fg)" },
   ".cm-foldGutter .cm-gutterElement": { padding: "0 4px", cursor: "pointer", color: ed("gutter", "var(--chakra-colors-fg-subtle)") },

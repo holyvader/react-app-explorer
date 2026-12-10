@@ -11,8 +11,8 @@ export interface ColorFieldProps {
 }
 
 /**
- * A colour: a swatch that opens the system's colour picker, and its hex, typed (taken once it's a
- * valid `#rgb` / `#rrggbb`; anything else goes back on blur).
+ * A colour: a swatch that opens the system's colour picker, and its hex, typed: a full `#rrggbb` is
+ * taken as it's typed, a short `#rgb` on Enter or blur; anything else goes back on blur.
  */
 export function ColorField({ value, onValueChange, label }: ColorFieldProps) {
   const [draft, setDraft] = useState(value);
@@ -21,6 +21,11 @@ export function ColorField({ value, onValueChange, label }: ColorFieldProps) {
     setLast(value);
     setDraft(value);
   }
+  /** Takes what's typed if it's a colour (short ones too), else shows the value again. */
+  const commit = () => {
+    if (isHex(draft) && normalizeHex(draft) !== value) onValueChange(normalizeHex(draft));
+    else setDraft(value);
+  };
   return (
     <Flex align="center" gap="1.5">
       <Box
@@ -55,11 +60,16 @@ export function ColorField({ value, onValueChange, label }: ColorFieldProps) {
         onChange={(e) => {
           const next = e.currentTarget.value.trim();
           setDraft(next);
-          if (isHex(next) && /^#/.test(next)) onValueChange(normalizeHex(next));
+          // only a full #rrggbb while typing: a short one would be taken (and rewritten) mid-word
+          if (/^#?[0-9a-f]{6}$/i.test(next)) {
+            const hex = normalizeHex(next);
+            setLast(hex);
+            if (hex !== value) onValueChange(hex);
+          }
         }}
-        onBlur={() => setDraft(value)}
+        onBlur={() => commit()}
         onKeyDown={(e) => {
-          if (e.key === "Enter") setDraft(value);
+          if (e.key === "Enter") commit();
         }}
       />
     </Flex>

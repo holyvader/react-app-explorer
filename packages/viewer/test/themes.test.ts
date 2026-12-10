@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 
 // a minimal localStorage and DOM (bun has neither): what the theme modules touch
 const store = new Map<string, string>();
@@ -6,6 +6,9 @@ const classes = new Set<string>();
 const attrs = new Map<string, string>();
 const byId = new Map<string, { id: string; textContent: string; before: (el: unknown) => void }>();
 const g = globalThis as Record<string, unknown>;
+// put back after: other files' modules (CodeMirror) look for a real DOM, or none
+const saved = { localStorage: g.localStorage, document: g.document, matchMedia: g.matchMedia };
+afterAll(() => Object.assign(g, saved));
 g.localStorage = {
   getItem: (k: string) => store.get(k) ?? null,
   setItem: (k: string, v: string) => void store.set(k, v),
@@ -74,9 +77,48 @@ describe("theme files", () => {
     expect("theme" in r && r.theme.label).toBe("Mine");
     expect("theme" in r && r.theme.id.startsWith("custom-")).toBe(true);
     expect("theme" in r && r.theme.mode).toBe("dark");
-    const bad = themes.parseThemeFile(JSON.stringify({ colors: { ...midnight.colors, keyword: "purple", code: undefined } }));
-    expect("error" in bad && bad.error).toBe("Missing or not a #hex colour: code, keyword");
-    expect(themes.parseThemeFile("{")).toEqual({ error: "Not JSON" });
+    expect(themes.parseThemeFile("{")).toEqual({ error: "Not a theme file: it isn't JSON" });
+    expect("error" in themes.parseThemeFile(JSON.stringify({ colors: { keyword: "purple" } }))).toBe(true);
+  });
+
+  test("a partial file: missing (or unreadable) colours come from its mode's default, and are named", () => {
+    const r = themes.parseThemeFile(JSON.stringify({ label: "Half", colors: { background: "#fdfdfd", text: "#111", keyword: "purple" } }));
+    if (!("theme" in r)) throw new Error(r.error);
+    expect(r.theme.mode).toBe("light");
+    expect(r.theme.colors.text).toBe("#111111");
+    expect(r.theme.colors.keyword).toBe(themes.BUILT_IN_THEMES.find((t) => t.id === "paper")!.colors.keyword);
+    expect(r.filled).toContain("keyword");
+    expect(r.filled).not.toContain("text");
+  });
+
+  test("a VS Code colour theme (comments, trailing commas, #rrggbbaa) maps onto the seeds", () => {
+    const vscode = `{
+      // my theme
+      "name": "Night Owlish",
+      "type": "dark",
+      "colors": {
+        "editor.background": "#011627",
+        "editor.foreground": "#d6deeb",
+        "sideBar.background": "#011627ff",
+        "activityBar.background": "#010e1a",
+        "panel.border": "#5f7e97", /* a border */
+      },
+      "tokenColors": [
+        { "scope": ["comment", "punctuation.definition.comment"], "settings": { "foreground": "#637777", "fontStyle": "italic" } },
+        { "scope": "keyword.control, storage.type", "settings": { "foreground": "#c792ea" } },
+        { "scope": "string.quoted", "settings": { "foreground": "#ecc48d" } },
+        { "scope": "entity.name.type.class", "settings": { "foreground": "#ffcb8b" } },
+      ],
+    }`;
+    const r = themes.parseThemeFile(vscode);
+    if (!("theme" in r)) throw new Error(r.error);
+    expect(r.theme.label).toBe("Night Owlish");
+    expect(r.theme.mode).toBe("dark");
+    expect(r.theme.colors).toMatchObject({ code: "#011627", background: "#011627", sidebar: "#010e1a", text: "#d6deeb", border: "#5f7e97", comment: "#637777", keyword: "#c792ea", string: "#ecc48d", type: "#ffcb8b" });
+  });
+
+  test("JSON with comments: only comments outside strings go", () => {
+    expect(JSON.parse(themes.stripJsonc('{ "a": "http://x", // b\n "c": [1,], }'))).toEqual({ a: "http://x", c: [1] });
   });
 });
 
@@ -126,6 +168,31 @@ describe("the chosen theme", () => {
     expect(themes.getAppTheme().id).toBe("graphite");
   });
 
+  test("previewing a custom theme applies it without storing it", () => {
+    themes.applyStoredAppTheme();
+    const t = themes.duplicateTheme(themes.BUILT_IN_THEMES.find((x) => x.id === "midnight")!, "Mine");
+    themes.saveCustomTheme(t);
+    themes.setAppTheme(t.id);
+    const stored = store.get("rae.customThemes");
+    themes.previewCustomTheme({ ...t, colors: { ...t.colors, background: "#202020" } });
+    expect(css()).toContain("--chakra-colors-bg: #202020;");
+    expect(store.get("rae.customThemes")).toBe(stored);
+  });
+
+  test("following the system, each mode's theme can be picked on its own", () => {
+    themes.applyStoredAppTheme();
+    systemDark = true;
+    themes.setThemeSync(true);
+    themes.setModeTheme("dark", "midnight");
+    expect(themes.getAppTheme().id).toBe("midnight");
+    themes.setModeTheme("dark", "snow"); // not a dark theme: ignored
+    expect(themes.getAppTheme().id).toBe("midnight");
+    themes.setModeTheme("light", "sepia");
+    systemDark = false;
+    themes.applyStoredAppTheme();
+    expect(themes.getAppTheme().id).toBe("sepia");
+  });
+
   test("following the system: each mode its theme; the one in use is kept when turned on", () => {
     themes.applyStoredAppTheme();
     themes.setAppTheme("cocoa");
@@ -170,6 +237,7 @@ describe("editor colours per language", () => {
     expect(out).toContain('[data-rae-lang="css"]');
     expect(out).toContain("--rae-ed-bg: #f8f1e4;");
     expect(out).toContain("color-scheme: light;");
+    expect(out).toContain("--rae-ed-match:");
     expect(out).not.toContain('[data-rae-lang="json"]');
   });
 

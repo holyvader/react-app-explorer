@@ -11,6 +11,7 @@ import {
   SegmentedControl,
   Select,
   setDiagramPalette,
+  setModeTheme,
   setThemeSync,
   setTextSize,
   SwitchField,
@@ -22,7 +23,7 @@ import {
   useDiagramPalette,
   useTextSize,
 } from "@rae/design-system";
-import { IconClear, IconLibrary } from "@rae/design-system/icons";
+import { IconClear, IconImport, IconLibrary } from "@rae/design-system/icons";
 import { Fragment, type ReactNode, useRef, useState } from "react";
 import type { LayoutMode } from "../../graph/squareLayout.ts";
 import { FORMAT_ON_SAVE_KEY, forgetAllowedFormatters } from "../../lib/formatter.ts";
@@ -32,7 +33,8 @@ import { useExplorer } from "../../store.ts";
 import { EDITOR_LANGUAGES, resetEditorThemes, setEditorDefaultTheme, setEditorLanguageTheme, useEditorThemes } from "../../lib/editorThemes.ts";
 import { EditorPreview } from "./EditorColours.tsx";
 import { languageValue, useDefaultOptions, useLanguageOptions } from "../../lib/editorThemeOptions.ts";
-import { ThemeEditor, ThemeImport, ThemePicker } from "./ThemeSettings.tsx";
+import { ThemeEditor, ThemeImportForm, ThemePicker } from "./ThemeSettings.tsx";
+import { isMac } from "../../lib/keymap.ts";
 
 const LAYOUT_MODES = [
   { value: "tree", label: "Tree" },
@@ -117,8 +119,8 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const [section, setSection] = useState<Section>("Appearance");
   const searchRef = useRef<HTMLInputElement>(null);
   const themes = useAppThemes();
-  const nameOfTheme = (id: string) => [...BUILT_IN_THEMES, ...themes.custom].find((t) => t.id === id)?.label ?? id;
   const [editing, setEditing] = useState<string>();
+  const [importing, setImporting] = useState(false);
   const editorThemes = useEditorThemes();
   const defaultOptions = useDefaultOptions();
   const languageOptions = useLanguageOptions(editorThemes);
@@ -147,19 +149,49 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       label: "Theme",
       hint: `${themes.active.label}${themes.active.hint ? ` · ${themes.active.hint}` : ""}`,
       keywords: "dark mode light mode colour color scheme themes custom midnight cocoa snow sepia high contrast new create edit import",
-      control: <ThemeImport onAdded={setEditing} />,
-      block: <ThemePicker onEdit={setEditing} />,
+      control: (
+        <Button size="2xs" variant="outline" rounded="l2" aria-expanded={importing} onClick={() => setImporting(!importing)}>
+          <IconImport size={12} /> Import…
+        </Button>
+      ),
+      block: (
+        <>
+          {importing && <ThemeImportForm onAdded={() => undefined} onClose={() => setImporting(false)} />}
+          <ThemePicker onEdit={setEditing} />
+        </>
+      ),
     },
     {
       id: "theme-sync",
       section: "Appearance",
       label: "Match the system's light / dark",
       hint: themes.sync
-        ? `Light: ${nameOfTheme(themes.light)} · Dark: ${nameOfTheme(themes.dark)}. A theme you pick becomes its mode's`
+        ? `Now ${themes.active.mode}: ${themes.active.label}. A theme you pick above becomes its mode's`
         : "Switches between a light and a dark theme with the system",
       keywords: "os system auto automatic appearance night day dark light sync follow",
       switch: { checked: themes.sync, onChange: setThemeSync },
     },
+    ...(themes.sync
+      ? (["light", "dark"] as const).map(
+          (mode): Setting => ({
+            id: `theme-${mode}`,
+            section: "Appearance",
+            label: mode === "light" ? "Light theme" : "Dark theme",
+            hint: mode === "light" ? "While the system is light" : "While the system is dark",
+            keywords: "preferred os system auto theme",
+            control: (
+              <Select
+                value={themes[mode]}
+                onValueChange={(id) => setModeTheme(mode, id)}
+                options={[...BUILT_IN_THEMES, ...themes.custom].filter((t) => t.mode === mode).map((t) => ({ value: t.id, label: t.label, group: t.builtIn === false || t.id.startsWith("custom-") ? "Custom" : "Built in" }))}
+                width="170px"
+                size="xs"
+                label={mode === "light" ? "Light theme" : "Dark theme"}
+              />
+            ),
+          }),
+        )
+      : []),
     {
       id: "text",
       section: "Appearance",
@@ -173,7 +205,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       section: "Appearance",
       label: "Diagram colours",
       hint: DIAGRAM_PALETTES.find((p) => p.value === palette)?.hint,
-      keywords: "palette colors kinds",
+      keywords: "palette colors kinds canvas follow theme",
       control: <Select value={palette} onValueChange={(v) => setDiagramPalette(v as DiagramPaletteId)} options={DIAGRAM_PALETTES} width="130px" size="xs" label="Diagram colours" />,
     },
     {
@@ -379,7 +411,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
         </Flex>
         <Text mt="auto" px="4" pb="3" fontSize={textPx(11)} color="fg.subtle">
           <Text as="span" fontFamily="mono" borderWidth="1px" borderColor="border" rounded="4px" px="1.5" mr="1.5">
-            ⌘,
+            {isMac ? "⌘," : "Ctrl+,"}
           </Text>
           opens and closes
         </Text>
@@ -392,7 +424,7 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
             <Text textStyle="panelLabel" color="fg.subtle" px="5" pt="1" pb="1">
               Appearance › Edit theme
             </Text>
-            <ThemeEditor id={editing} onDone={() => setEditing(undefined)} />
+            <ThemeEditor key={editing} id={editing} onDone={() => setEditing(undefined)} onEdit={setEditing} />
           </Box>
         ) : null}
         {q && !shown.length && (

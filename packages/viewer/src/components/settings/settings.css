@@ -5,7 +5,7 @@
 .rae-theme-tile__pick:hover { background: var(--chakra-colors-bg-muted); }
 .rae-theme-tile__pick:focus-visible { outline: 2px solid var(--chakra-colors-selection-solid); outline-offset: 1px; }
 .rae-theme-tile[data-chosen] .rae-theme-tile__pick { border-color: var(--chakra-colors-selection-solid); }
-.rae-theme-tile__name { font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2px; }
+.rae-theme-tile__name { font-size: calc(12px * var(--rae-text-scale, 1)); line-height: 1.3; color: var(--chakra-colors-fg); padding: 0 2px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 2.6em; }
 .rae-theme-tile[data-chosen] .rae-theme-tile__name { font-weight: 600; }
 .rae-theme-tile__slot { color: var(--chakra-colors-fg-subtle); font-weight: 400; }
 .rae-theme-tile__art { height: 62px; border-radius: 5px; border: 1px solid; overflow: hidden; display: flex; flex-direction: column; }

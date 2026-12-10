@@ -82,6 +82,8 @@ export function editorVariables(theme: AppTheme): Record<string, string> {
     "--rae-ed-gutter": mix(c.text, c.code, 0.5),
     "--rae-ed-active": mix(c.code, c.text, theme.mode === "dark" ? 0.05 : 0.04),
     "--rae-ed-bracket": mix(c.code, c.text, 0.35),
+    // the other occurrences of the word at the caret / the selection
+    "--rae-ed-match": mix(c.code, theme.mode === "dark" ? "#6f8cff" : "#3f5fe0", theme.mode === "dark" ? 0.22 : 0.14),
     "--rae-ed-keyword": c.keyword,
     "--rae-ed-type": c.type,
     "--rae-ed-name": c.name,
@@ -115,7 +117,8 @@ function apply() {
     document.head.appendChild(style);
   }
   const themes = getThemeState();
-  style.textContent = editorThemeCss(current(), allThemes(themes.custom), themes.active);
+  const text = editorThemeCss(current(), allThemes(themes.custom), themes.active);
+  if (style.textContent !== text) style.textContent = text;
 }
 
 let installed = false;
@@ -158,12 +161,13 @@ function save() {
 }
 
 /** The editor colours chosen, re-rendering when they change. */
+const subscribe = (l: () => void) => {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+};
+
 export function useEditorThemes(): EditorThemeChoice {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    current,
-  );
+  return useSyncExternalStore(subscribe, current);
 }

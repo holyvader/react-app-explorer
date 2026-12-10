@@ -273,17 +273,113 @@ export function themeFile(theme: AppTheme): string {
   return JSON.stringify({ $schema: "rae-theme/1", label: theme.label, mode: theme.mode, colors: theme.colors }, null, 2);
 }
 
-/** A pasted theme file → a new custom theme, or why not. */
-export function parseThemeFile(text: string): { theme: AppTheme } | { error: string } {
+/** JSON with comments and trailing commas (VS Code's theme files) → JSON. */
+export function stripJsonc(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '"') {
+      // a string, escapes and all
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      out += "\n";
+    } else if (ch === "/" && text[i + 1] === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 1;
+    } else out += ch;
+  }
+  return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
+/** `#rgb`, `#rrggbb` or `#rrggbbaa` (alpha dropped) → `#rrggbb`; anything else undefined. */
+const solidHex = (v: unknown): string | undefined => {
+  if (!isString(v)) return undefined;
+  const m = /^#([0-9a-f]{6})[0-9a-f]{2}$/i.exec(v.trim());
+  const hex = m ? `#${m[1]}` : v.trim();
+  return isHex(hex) && hex.startsWith("#") ? normalizeHex(hex) : undefined;
+};
+
+/** The built-in a theme's missing colours come from: its mode's default. */
+const baseFor = (mode: ThemeMode) => BUILT_IN_THEMES.find((t) => t.id === DEFAULT_THEME[mode])!;
+
+/** A VS Code colour theme (`colors` + `tokenColors`) as our seeds; undefined when it isn't one. */
+export function fromVsCodeTheme(v: unknown): AppTheme | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as { name?: unknown; type?: unknown; colors?: Record<string, unknown>; tokenColors?: unknown };
+  const colors = o.colors && typeof o.colors === "object" ? o.colors : undefined;
+  const tokens = Array.isArray(o.tokenColors) ? (o.tokenColors as { scope?: unknown; settings?: { foreground?: unknown } }[]) : undefined;
+  if (!colors && !tokens) return undefined;
+  // not ours: VS Code's keys have dots
+  if (colors && !Object.keys(colors).some((k) => k.includes("."))) return undefined;
+  const c = (...keys: string[]) => keys.map((k) => solidHex(colors?.[k])).find(Boolean);
+  // a token colour: the first rule whose scope starts with one of these
+  const scopeColor = (...wanted: string[]) => {
+    for (const w of wanted)
+      for (const rule of tokens ?? []) {
+        const scopes = isString(rule.scope) ? rule.scope.split(",") : Array.isArray(rule.scope) ? rule.scope.filter(isString) : [];
+        if (scopes.some((s) => s.trim() === w || s.trim().startsWith(`${w}.`))) {
+          const fg = solidHex(rule.settings?.foreground);
+          if (fg) return fg;
+        }
+      }
+    return undefined;
+  };
+  const editorBg = c("editor.background");
+  const mode: ThemeMode = o.type === "light" || o.type === "hc-light" ? "light" : o.type === "dark" || o.type === "hc-black" || o.type === "vs-dark" ? "dark" : editorBg && !isDark(editorBg) ? "light" : "dark";
+  const base = baseFor(mode).colors;
+  const background = c("sideBar.background", "editor.background", "panel.background") ?? base.background;
+  const text = c("foreground", "editor.foreground", "sideBar.foreground") ?? base.text;
+  const code = editorBg ?? background;
+  const theme: AppTheme = {
+    id: newThemeId(),
+    label: isString(o.name) && o.name.trim() ? o.name.trim().slice(0, 40) : "Imported theme",
+    mode,
+    colors: {
+      background,
+      sidebar: c("activityBar.background", "titleBar.activeBackground", "tab.inactiveBackground", "editorGroupHeader.tabsBackground") ?? mix(background, mode === "dark" ? "#000000" : text, 0.06),
+      text,
+      border: c("panel.border", "sideBar.border", "editorGroup.border", "contrastBorder") ?? mix(background, text, 0.14),
+      canvas: code,
+      code,
+      keyword: scopeColor("keyword", "storage.type", "storage") ?? base.keyword,
+      type: scopeColor("entity.name.type", "support.type", "entity.name.class", "entity.name.tag") ?? base.type,
+      name: scopeColor("variable", "variable.other", "meta.object-literal.key") ?? c("editor.foreground") ?? text,
+      string: scopeColor("string", "constant.numeric") ?? base.string,
+      punctuation: scopeColor("punctuation", "meta.brace", "keyword.operator") ?? mix(text, code, 0.45),
+      comment: scopeColor("comment", "punctuation.definition.comment") ?? mix(text, code, 0.4),
+    },
+  };
+  return theme;
+}
+
+/**
+ * A pasted or opened theme file → a new custom theme, or why not. Ours (`themeFile`), with any
+ * missing colour taken from its mode's default theme, or a VS Code colour theme.
+ */
+export function parseThemeFile(text: string): { theme: AppTheme; filled: string[] } | { error: string } {
   let v: unknown;
   try {
-    v = JSON.parse(text);
+    v = JSON.parse(stripJsonc(text));
   } catch {
-    return { error: "Not JSON" };
+    return { error: "Not a theme file: it isn't JSON" };
   }
-  const missing = THEME_COLOR_KEYS.filter((k) => !isString((v as { colors?: Record<string, unknown> })?.colors?.[k]) || !isHex((v as { colors: Record<string, string> }).colors[k]!));
-  if (missing.length) return { error: `Missing or not a #hex colour: ${missing.join(", ")}` };
-  return { theme: toAppTheme(v, newThemeId())! };
+  if (!v || typeof v !== "object" || Array.isArray(v)) return { error: "Not a theme file" };
+  const vs = fromVsCodeTheme(v);
+  if (vs) return { theme: vs, filled: [] };
+  const o = v as { colors?: Record<string, unknown>; mode?: unknown };
+  const given = o.colors && typeof o.colors === "object" ? o.colors : {};
+  const known = THEME_COLOR_KEYS.filter((k) => solidHex(given[k]));
+  if (!known.length) return { error: `No colours found: a theme file has "colors" with ${THEME_COLOR_KEYS.slice(0, 4).join(", ")}…, or is a VS Code colour theme` };
+  const background = solidHex(given.background);
+  const mode: ThemeMode = o.mode === "light" || o.mode === "dark" ? o.mode : background ? (isDark(background) ? "dark" : "light") : "dark";
+  const base = baseFor(mode).colors;
+  const filled = THEME_COLOR_KEYS.filter((k) => !solidHex(given[k]));
+  const colors = Object.fromEntries(THEME_COLOR_KEYS.map((k) => [k, solidHex(given[k]) ?? base[k]])) as unknown as ThemeColors;
+  return { theme: toAppTheme({ ...(v as object), mode, colors }, newThemeId())!, filled };
 }
 
 // ---- the chosen theme -------------------------------------------------------------------------
@@ -351,15 +447,17 @@ function apply(theme: AppTheme) {
   const vars = themeVariables(theme);
   if (theme.exact) {
     root.removeAttribute("data-theme");
-    style.textContent = "";
+    if (style.textContent) style.textContent = "";
   } else {
     root.setAttribute("data-theme", theme.id);
     const sel = `html[data-theme="${theme.id.replace(/"/g, "")}"]`;
-    style.textContent = `${sel} {\n${Object.entries(vars).map(([k, v]) => `  ${k}: ${v};`).join("\n")}\n}`;
+    const text = `${sel} {\n${Object.entries(vars).map(([k, v]) => `  ${k}: ${v};`).join("\n")}\n}`;
+    if (style.textContent !== text) style.textContent = text;
   }
 }
 
 function commit(next: Omit<ThemeState, "active">) {
+  pending = undefined;
   const prev = state;
   state = { ...next, active: resolve(next) };
   apply(state.active);
@@ -401,6 +499,15 @@ export function setAppTheme(id: string) {
   commit(next);
 }
 
+/** Picks the theme a mode uses while following the system. */
+export function setModeTheme(mode: ThemeMode, id: string) {
+  const s = current();
+  const theme = allThemes(s.custom).find((t) => t.id === id);
+  if (!theme || theme.mode !== mode) return;
+  writeJson(mode === "dark" ? K.dark : K.light, id);
+  commit({ ...s, [mode]: id });
+}
+
 /** Follows the system's light / dark (with the chosen theme for each), or not. */
 export function setThemeSync(on: boolean) {
   const s = current();
@@ -424,6 +531,23 @@ export function saveCustomTheme(theme: AppTheme) {
   const custom = s.custom.some((c) => c.id === t.id) ? s.custom.map((c) => (c.id === t.id ? t : c)) : [...s.custom, t];
   writeJson(K.custom, custom.map(({ id, label, mode, colors }) => ({ id, label, mode, colors })));
   commit({ ...s, custom });
+}
+
+let pending: AppTheme | undefined;
+let frame = 0;
+/**
+ * Shows a custom theme's colours while they're being picked: applied at most once a frame, nothing
+ * stored or re-rendered (`saveCustomTheme` does that when the pick settles).
+ */
+export function previewCustomTheme(theme: AppTheme) {
+  pending = { ...theme, mode: isDark(theme.colors.background) ? "dark" : "light" };
+  if (frame) return;
+  const run = () => {
+    frame = 0;
+    if (pending) apply(pending);
+    pending = undefined;
+  };
+  frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(run) : (run(), 0);
 }
 
 /** Removes a custom theme; if it was in use, its mode's default takes over. */

@@ -8,7 +8,10 @@ import {
   duplicateTheme,
   Flex,
   Input,
+  getThemeState,
+  isDark,
   parseThemeFile,
+  previewCustomTheme,
   saveCustomTheme,
   setAppTheme,
   Text,
@@ -19,8 +22,9 @@ import {
   textPx,
   useAppThemes,
 } from "@rae/design-system";
-import { IconCopy, IconEdit, IconImport, IconPlus, IconTrash } from "@rae/design-system/icons";
-import { useState } from "react";
+import { IconCopy, IconDownload, IconEdit, IconPlus, IconTrash, IconUpload } from "@rae/design-system/icons";
+import { useEffect, useRef, useState } from "react";
+import { EditorPreview } from "./EditorColours.tsx";
 import { useExplorer } from "../../store.ts";
 import "./settings.css";
 
@@ -114,49 +118,82 @@ export function ThemePicker({ onEdit }: { onEdit: (id: string) => void }) {
   );
 }
 
-/** Paste a theme file to add it. */
-export function ThemeImport({ onAdded }: { onAdded: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
+/** Saves a theme file (`<name>.rae-theme.json`) through the browser's download. */
+function downloadTheme(theme: AppTheme) {
+  const url = URL.createObjectURL(new Blob([themeFile(theme)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${theme.label.replace(/[^\w.-]+/g, "-").replace(/^-|-$/g, "") || "theme"}.rae-theme.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Adds a theme from a file (ours, or a VS Code colour theme's .json) or pasted text. Colours a file
+ * of ours leaves out come from its mode's default theme, and the notice says which.
+ */
+export function ThemeImportForm({ onAdded, onClose }: { onAdded: (id: string) => void; onClose: () => void }) {
   const [text, setText] = useState("");
   const [error, setError] = useState<string>();
-  if (!open)
-    return (
-      <Button size="2xs" variant="outline" rounded="l2" onClick={() => setOpen(true)}>
-        <IconImport size={12} /> Import…
-      </Button>
-    );
-  const add = () => {
-    const r = parseThemeFile(text);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const add = (source: string) => {
+    const r = parseThemeFile(source);
     if ("error" in r) return setError(r.error);
     saveCustomTheme(r.theme);
     setAppTheme(r.theme.id);
-    setOpen(false);
-    setText("");
-    setError(undefined);
+    useExplorer.getState().notify(`Theme “${r.theme.label}” added${r.filled.length ? `: ${r.filled.join(", ")} taken from ${r.theme.mode === "dark" ? "Graphite" : "Paper"}` : ""}`);
     onAdded(r.theme.id);
+    onClose();
   };
   return (
-    <Box w="full">
+    <Box mx="5" mb="3" p="3" rounded="l2" borderWidth="1px" borderColor="border" bg="bg.subtle" role="group" aria-label="Import a theme">
+      <Flex align="center" gap="2" mb="2">
+        <Text flex="1" fontSize={textPx(11.5)} color="fg.muted">
+          A theme file from here, or a VS Code colour theme (.json)
+        </Text>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,.jsonc,application/json"
+          hidden
+          aria-label="Theme file"
+          onChange={(e) => {
+            const f = e.currentTarget.files?.[0];
+            e.currentTarget.value = "";
+            if (f) void f.text().then(add);
+          }}
+        />
+        <Button size="2xs" variant="outline" rounded="l2" onClick={() => fileRef.current?.click()}>
+          <IconUpload size={12} /> Choose file…
+        </Button>
+      </Flex>
       <Textarea
         autoFocus
         size="xs"
         fontFamily="mono"
-        rows={6}
-        placeholder='{ "label": "My theme", "colors": { "background": "#…", … } }'
-        aria-label="Theme file"
+        rows={5}
+        bg="bg"
+        placeholder="…or paste it here"
+        aria-label="Theme JSON"
         value={text}
         onChange={(e) => (setText(e.currentTarget.value), setError(undefined))}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            onClose();
+          }
+        }}
       />
       {error && (
-        <Text fontSize={textPx(11)} color="red.fg" mt="1">
+        <Text fontSize={textPx(11.5)} color="red.fg" mt="1" role="alert">
           {error}
         </Text>
       )}
       <Flex gap="2" mt="2" justify="flex-end">
-        <Button size="2xs" variant="ghost" onClick={() => (setOpen(false), setError(undefined))}>
+        <Button size="2xs" variant="ghost" onClick={onClose}>
           Cancel
         </Button>
-        <Button size="2xs" colorPalette="accent" disabled={!text.trim()} onClick={add}>
+        <Button size="2xs" colorPalette="accent" disabled={!text.trim()} onClick={() => add(text)}>
           Add theme
         </Button>
       </Flex>
@@ -165,14 +202,31 @@ export function ThemeImport({ onAdded }: { onAdded: (id: string) => void }) {
 }
 
 /**
- * A custom theme's colours, applied as they change: name, the interface's seeds, the code's.
- * Contrast problems are listed under it. Done goes back to the list.
+ * A custom theme's colours: name, the interface's seeds, the code's, a code sample. While a colour
+ * is being picked the theme is only previewed (once a frame); it's saved once the picking pauses,
+ * and when the editor closes. Contrast problems are listed by the sample.
  */
-export function ThemeEditor({ id, onDone }: { id: string; onDone: () => void }) {
+export function ThemeEditor({ id, onDone, onEdit }: { id: string; onDone: () => void; onEdit?: (id: string) => void }) {
   const { custom } = useAppThemes();
-  const theme = custom.find((t) => t.id === id);
+  const saved = custom.find((t) => t.id === id);
+  const [draft, setDraft] = useState(saved);
   const [copied, setCopied] = useState(false);
-  if (!theme)
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const latest = useRef(draft);
+  useEffect(() => {
+    latest.current = draft;
+  }, [draft]);
+  // saved when it closes, whatever is still waiting
+  useEffect(
+    () => () => {
+      clearTimeout(timer.current);
+      const t = latest.current;
+      if (t && getThemeState().custom.some((c) => c.id === t.id)) saveCustomTheme(t);
+    },
+    [],
+  );
+  if (!saved || !draft)
     return (
       <Box px="5" py="4">
         <Text color="fg.muted">This theme was deleted.</Text>
@@ -181,8 +235,20 @@ export function ThemeEditor({ id, onDone }: { id: string; onDone: () => void }) 
         </Button>
       </Box>
     );
+  const theme = draft;
   const warnings = themeWarnings(theme.colors);
-  const update = (patch: Partial<AppTheme>) => saveCustomTheme({ ...theme, ...patch });
+  const update = (patch: Partial<AppTheme>) => {
+    const next = { ...theme, ...patch };
+    setDraft(next);
+    previewCustomTheme(next);
+    clearTimeout(timer.current);
+    latest.current = next;
+    timer.current = setTimeout(() => saveCustomTheme(next), 400);
+  };
+  const flush = () => {
+    clearTimeout(timer.current);
+    saveCustomTheme(theme);
+  };
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(themeFile(theme));
@@ -197,63 +263,91 @@ export function ThemeEditor({ id, onDone }: { id: string; onDone: () => void }) 
       <Flex align="center" gap="3" minH="48px">
         <Input size="xs" flex="1" aria-label="Theme name" value={theme.label} maxLength={40} onChange={(e) => update({ label: e.currentTarget.value })} />
         <Text fontSize={textPx(11)} color="fg.subtle" whiteSpace="nowrap">
-          {theme.mode === "dark" ? "Dark" : "Light"} theme
+          {isDark(theme.colors.background) ? "Dark" : "Light"} theme
         </Text>
       </Flex>
-      {(["Interface", "Code"] as const).map((group) => (
-        <Box key={group} mt="2">
-          <Text fontSize={textPx(11)} color="fg.subtle" mb="1">
-            {group}
-          </Text>
-          {THEME_COLOR_FIELDS.filter((f) => f.group === group).map((f) => (
-            <Flex key={f.key} align="center" gap="4" minH="34px">
-              <Text flex="1" minW="0">
-                {f.label}
+      <Flex gap="6" align="flex-start" wrap="wrap">
+        <Box flex="1 1 250px" minW="0">
+          {(["Interface", "Code"] as const).map((group) => (
+            <Box key={group} mt="2">
+              <Text fontSize={textPx(11)} color="fg.subtle" mb="1">
+                {group}
               </Text>
-              <ColorField label={f.label} value={theme.colors[f.key]} onValueChange={(hex) => update({ colors: { ...theme.colors, [f.key]: hex } })} />
-            </Flex>
+              {THEME_COLOR_FIELDS.filter((f) => f.group === group).map((f) => (
+                <Flex key={f.key} align="center" gap="4" minH="34px">
+                  <Text flex="1" minW="0">
+                    {f.label}
+                  </Text>
+                  <ColorField label={f.label} value={theme.colors[f.key]} onValueChange={(hex) => update({ colors: { ...theme.colors, [f.key]: hex } })} />
+                </Flex>
+              ))}
+            </Box>
           ))}
         </Box>
-      ))}
-      {warnings.length > 0 && (
-        <Box mt="3" p="2.5" rounded="l2" bg="diff.changed.subtle" color="diff.changed.fg" fontSize={textPx(11.5)} role="status">
-          <Text fontWeight="600" mb="0.5">
-            Hard to read
+        <Box flex="1 1 250px" minW="0" mt="2" position="sticky" top="2">
+          <Text fontSize={textPx(11)} color="fg.subtle" mb="1">
+            Sample
           </Text>
-          {warnings.map((w) => (
-            <Text key={w}>{w}</Text>
-          ))}
+          <Box mx="-5">
+            <EditorPreview lang="script" appColours />
+          </Box>
+          {warnings.length > 0 ? (
+            <Box mt="2" p="2.5" rounded="l2" bg="diff.changed.subtle" color="diff.changed.fg" fontSize={textPx(11.5)} role="status">
+              <Text fontWeight="600" mb="0.5">
+                Hard to read
+              </Text>
+              {warnings.map((w) => (
+                <Text key={w}>{w}</Text>
+              ))}
+            </Box>
+          ) : (
+            <Text mt="2" fontSize={textPx(11.5)} color="fg.subtle" role="status">
+              Text and code read well on their backgrounds.
+            </Text>
+          )}
         </Box>
-      )}
+      </Flex>
       <Flex gap="2" mt="4" align="center" wrap="wrap">
-        <Button size="xs" colorPalette="accent" onClick={onDone}>
+        <Button size="xs" colorPalette="accent" onClick={() => (flush(), onDone())}>
           Done
         </Button>
         <Button
           size="xs"
           variant="outline"
           onClick={() => {
+            flush();
             const t = duplicateTheme(theme);
             saveCustomTheme(t);
             setAppTheme(t.id);
+            setDraft(t);
+            onEdit?.(t.id);
           }}
         >
           <IconCopy size={12} /> Duplicate
         </Button>
+        <Button size="xs" variant="outline" onClick={() => (flush(), downloadTheme(theme))}>
+          <IconDownload size={12} /> Export file
+        </Button>
         <Button size="xs" variant="outline" onClick={() => void copy()}>
-          {copied ? "Copied" : "Copy as JSON"}
+          {copied ? "Copied" : "Copy JSON"}
         </Button>
         <Box flex="1" />
         <Button
           size="xs"
-          variant="outline"
-          color="red.fg"
+          variant={confirmDelete ? "solid" : "outline"}
+          colorPalette={confirmDelete ? "red" : undefined}
+          color={confirmDelete ? undefined : "red.fg"}
+          onBlur={() => setConfirmDelete(false)}
           onClick={() => {
+            if (!confirmDelete) return setConfirmDelete(true);
+            clearTimeout(timer.current);
+            latest.current = undefined;
             deleteCustomTheme(theme.id);
+            useExplorer.getState().notify(`Theme “${theme.label}” deleted`);
             onDone();
           }}
         >
-          <IconTrash size={12} /> Delete
+          <IconTrash size={12} /> {confirmDelete ? "Delete for good?" : "Delete"}
         </Button>
       </Flex>
     </Box>
