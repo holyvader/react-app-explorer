@@ -7,6 +7,8 @@
  */
 const PREFIX = "rae.";
 const SAVE_DELAY = 250;
+/** The server keeps a copy (the desktop app): set once `syncStorage` found its endpoint. */
+let mirrored = false;
 
 function entries(): Record<string, string> {
   const out: Record<string, string> = {};
@@ -30,6 +32,7 @@ export async function syncStorage(): Promise<void> {
     return;
   }
   for (const [k, v] of Object.entries(saved)) if (k.startsWith(PREFIX) && typeof v === "string") localStorage.setItem(k, v);
+  mirrored = true;
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   const save = (keepalive = false) => {
@@ -58,4 +61,18 @@ export async function syncStorage(): Promise<void> {
   };
   // closing the window: send what's pending now
   addEventListener("pagehide", () => timer !== undefined && save(true));
+}
+
+/**
+ * Forgets the viewer's own data on this device (settings, open tabs, each project's diagram, the
+ * last project): every `rae.*` key, or those `match` picks. Snapshots and the project's files stay.
+ * The server's copy is written now, not later, so a reload right after doesn't bring them back.
+ */
+export async function clearUserData(match: (key: string) => boolean = () => true): Promise<string[]> {
+  const gone = Object.keys(entries()).filter(match);
+  for (const k of gone) localStorage.removeItem(k);
+  if (mirrored) {
+    await fetch("/api/storage", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ entries: entries() }) }).catch(() => {});
+  }
+  return gone;
 }

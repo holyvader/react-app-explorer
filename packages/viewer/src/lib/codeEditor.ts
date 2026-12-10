@@ -1,4 +1,4 @@
-import { opensInCode } from "./codeFiles.ts";
+import { opensInCode, projectFile } from "./codeFiles.ts";
 import type { GraphNode, NodeId, Snapshot } from "@rae/schema";
 import { create } from "zustand";
 import type { GraphIndex } from "../graph/relations.ts";
@@ -193,7 +193,10 @@ function loadProject(root: string | undefined) {
   if (useCodeEditor.getState().root === root) return;
   pending.clear();
   const saved = root ? readSetting<{ tabs?: string[]; active?: string; other?: { tabs?: string[]; active?: string }; side?: GroupSide; pinned?: string[] }>(tabsKey(root), {}) : {};
-  const strings = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is string => typeof t === "string") : []);
+  // saved by an older version, or by hand: only files inside the project (relative), once each
+  const strings = (v: unknown) => (Array.isArray(v) ? [...new Set(v.map((t) => projectFile(root, t)).filter((t): t is string => !!t))] : []);
+  if (saved.active) saved.active = projectFile(root, saved.active);
+  if (saved.other?.active) saved.other.active = projectFile(root, saved.other.active);
   const tabs = strings(saved.tabs);
   const otherTabs = strings(saved.other?.tabs);
   const other = tabs.length && otherTabs.length ? { tabs: otherTabs, active: otherTabs.includes(saved.other?.active ?? "") ? saved.other!.active : otherTabs[0] } : undefined;
@@ -206,8 +209,12 @@ const here = (): CodePos | undefined => {
 };
 
 /** Opens a file in a tab (a new one after the one shown) and puts the caret there; a step Back returns from. */
-export function openCode(pos: CodePos, record = true) {
+export function openCode(at: CodePos, record = true) {
   const s = useCodeEditor.getState();
+  // a tab is a file inside the project, relative to its root (what every /api/code call takes)
+  const file = projectFile(s.root ?? useExplorer.getState().snapshot?.rootDir, at.file);
+  if (!file) return void useExplorer.getState().notify(`${at.file} is outside the project: the Code view opens the project's own files`);
+  const pos = file === at.file ? at : { ...at, file };
   const from = here();
   const tabs = s.tabs.includes(pos.file) ? s.tabs : [...s.tabs.slice(0, s.active ? s.tabs.indexOf(s.active) + 1 : s.tabs.length), pos.file, ...s.tabs.slice(s.active ? s.tabs.indexOf(s.active) + 1 : s.tabs.length)];
   const same = from && from.file === pos.file && from.line === pos.line && from.col === pos.col;

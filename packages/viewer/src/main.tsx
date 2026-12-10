@@ -3,6 +3,8 @@ import "@xyflow/react/dist/style.css";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { syncStorage } from "./lib/storage.ts";
+import { ErrorBoundary } from "./components/errors/ErrorBoundary.tsx";
+import { watchUncaughtErrors } from "./lib/uncaughtErrors.ts";
 
 // Safari's engine (the desktop app's web view): flagged so the canvas can skip hover animations,
 // which make it rasterise a card as a layer at 1× — blurry under the diagram's zoom until it ends.
@@ -21,10 +23,16 @@ const [{ App }, { useExplorer }] = await Promise.all([import("./App.tsx"), impor
 // VITE_RAE_HANDLE=1 at build time: the same handle in a production build, for profiling it (e2e/zoomProfile.ts).
 if (import.meta.env.DEV || import.meta.env.VITE_RAE_HANDLE) (window as unknown as { __rae: typeof useExplorer }).__rae = useExplorer;
 
+// errors outside rendering (event handlers, promises): a notice, not silence
+watchUncaughtErrors((message) => useExplorer.getState().notify(message));
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <DesignSystemProvider>
-      <App />
-    </DesignSystemProvider>
+    {/* the last line: whatever breaks the whole window shows what happened and ways out */}
+    <ErrorBoundary area="React App Explorer" kind="app">
+      <DesignSystemProvider>
+        <App />
+      </DesignSystemProvider>
+    </ErrorBoundary>
   </StrictMode>,
 );

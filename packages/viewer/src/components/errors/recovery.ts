@@ -1,0 +1,26 @@
+import { read } from "../../lib/projects.ts";
+import { useExplorer } from "../../store.ts";
+import type { Recovery } from "./ErrorScreen.tsx";
+
+/*
+ * The ways out each view and panel's error boundary offers (App.tsx): a rescan of the open project,
+ * and a reset of the saved state that belongs to it (its `rae.*` keys; the window reloads after).
+ */
+
+const rescan = async () => {
+  const root = useExplorer.getState().snapshot?.rootDir;
+  if (root) await read(root, {});
+};
+
+const starts = (...prefixes: string[]) => (key: string) => prefixes.some((p) => key === p || key.startsWith(p.endsWith(":") ? p : `${p}:`));
+
+export const RECOVERY: Record<"diagram" | "tree" | "calls" | "code" | "preview" | "files" | "details" | "agent", Recovery> = {
+  diagram: { rescan, reset: { label: "Reset the diagram", keys: starts("rae.diagram:", "rae.layoutMode", "rae.relationGroups"), what: "each project's diagram (what's on it, where) and its layout" } },
+  tree: { rescan, reset: { label: "Reset the trees", keys: starts("rae.treePins", "rae.routes"), what: "the Render and Call trees' pinned starts and route tabs" } },
+  calls: { rescan, reset: { label: "Reset the trees", keys: starts("rae.treePins", "rae.routes"), what: "the Render and Call trees' pinned starts and route tabs" } },
+  code: { rescan, reset: { label: "Reset the Code view", keys: starts("rae.codeTabs:", "rae.codeTreeOpen", "rae.codeTreeHideNoCode", "rae.codeDiffMode"), what: "the Code view's open tabs and split for every project" } },
+  preview: { reset: { label: "Reset the live preview", keys: starts("rae.previewTarget:", "rae.previewPath:", "rae.previewLabels"), what: "the live preview's dev server address and page for every project" } },
+  files: { rescan, reset: { label: "Reset the Project tree", keys: starts("rae.treeOpen", "rae.treeWidth", "rae.treeChangedOnly", "rae.folders", "rae.section:"), what: "the Project tree's open folders, width and sections" } },
+  details: { rescan, reset: { label: "Reset the details panel", keys: starts("rae.detailsOpen", "rae.sidebarWidth", "rae.section:"), what: "the details panel's width and open sections" } },
+  agent: { reset: { label: "Reset the Claude panel", keys: starts("rae.agentOpen", "rae.agentWidth"), what: "the Claude panel's width and whether it's open" } },
+};
