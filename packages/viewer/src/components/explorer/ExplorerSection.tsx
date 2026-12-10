@@ -1,0 +1,25 @@
+import { IconChevronDown, IconChevronRight } from "@rae/design-system/icons";
+import type { ReactNode } from "react";
+import { usePersistentState } from "../../lib/settings.ts";
+import "./explorer.css";
+
+/**
+ * One collapsible section of the Explorer side view (VS Code's view sections): a 22px header
+ * (chevron, title in capitals, its actions on hover), then its content. Open sections share the
+ * height by `grow`; a closed one is only its header. Whether it's open is kept (`rae.explorer.<id>`).
+ */
+export function ExplorerSection({ id, title, grow = 1, defaultOpen = true, actions, children }: { id: string; title: ReactNode; grow?: number; defaultOpen?: boolean; actions?: ReactNode; children: ReactNode }) {
+  const [open, setOpen] = usePersistentState(`rae.explorer.${id}`, defaultOpen);
+  return (
+    <section className="rae-xsection" data-open={open || undefined} style={open ? { flexGrow: grow } : undefined} aria-label={typeof title === "string" ? title : undefined}>
+      <div className="rae-xsection__head">
+        <button type="button" className="rae-xsection__toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? <IconChevronDown size={14} aria-hidden /> : <IconChevronRight size={14} aria-hidden />}
+          <span className="rae-xsection__title">{title}</span>
+        </button>
+        {open && actions && <span className="rae-xsection__actions">{actions}</span>}
+      </div>
+      {open && <div className="rae-xsection__body">{children}</div>}
+    </section>
+  );
+}

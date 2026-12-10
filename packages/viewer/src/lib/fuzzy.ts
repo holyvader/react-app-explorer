@@ -15,3 +15,17 @@ export function fuzzyScore(text: string, q: string): number {
   }
   return Math.max(0.001, score - text.length * 0.01);
 }
+
+/** Where `q` matched in `text` (the same greedy subsequence as `fuzzyScore`), to bold those letters; none when it doesn't. */
+export function fuzzyMatches(text: string, q: string): number[] {
+  const t = text.toLowerCase();
+  const out: number[] = [];
+  let at = -1;
+  for (const ch of q.toLowerCase()) {
+    const i = t.indexOf(ch, at + 1);
+    if (i < 0) return [];
+    out.push(i);
+    at = i;
+  }
+  return out;
+}

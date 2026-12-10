@@ -28,6 +28,11 @@ export interface ElementTreeProps {
   placeholder?: string;
   /** Without the filter box (the file tree shows it on demand). */
   hideFilter?: boolean;
+  /**
+   * Browse mode, one Explorer section (FileTree): the project's files only, or the Routes /
+   * Libraries group's contents as their own tree. None: everything, the groups as folders.
+   */
+  section?: "files" | "routes" | "libraries";
   /** Browse mode: whether a row's element is on the diagram (no + then; a click goes to it). */
   drawn?: (node: TreeNode) => boolean;
   /** Browse mode: the selected element's id; its row is marked, and opened up to when it changes. */
@@ -82,7 +87,7 @@ function kindOfRow(n: TreeNode, nodes: Record<string, { kind: NodeKind }> | unde
  * The scanned model as a tree under a filter box. ↓ from the box steps into the tree; ↑/↓ move,
  * →/← (or the chevron) open/close, Enter or Space activates the row — folders included.
  */
-export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef, placeholder, hideFilter, drawn, selectedId, revealNonce, changesOnly, emptyText, commands, onRowMenu, picked, onPick, canAdd = true }: ElementTreeProps) {
+export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef, placeholder, hideFilter, section, drawn, selectedId, revealNonce, changesOnly, emptyText, commands, onRowMenu, picked, onPick, canAdd = true }: ElementTreeProps) {
   const snapshot = useExplorer((s) => s.snapshot);
   const filter = useRelationFilter({ allGroups: true });
   const diffOverlay = useExplorer((s) => s.diffOverlay);
@@ -114,11 +119,12 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
   const fileChanges = useMemo(() => new Map((changesOnly && snapshot?.diff?.files.map((f) => [f.path, f])) || []), [changesOnly, snapshot]);
   const roots = useMemo(() => {
     if (!snapshot) return [];
-    const all = buildTree(snapshot, filter.libraries);
+    const built = buildTree(snapshot, filter.libraries);
+    const all = !section ? built : section === "files" ? built.filter((n) => n.kind !== "routes" && n.kind !== "libraries") : (built.find((n) => n.kind === section)?.children ?? []);
     if (!changesOnly || !snapshot.diff) return all;
     const d = snapshot.diff;
     return changesTree(all, (n) => !!n.id && (!!d.nodes[n.id] || ((n.kind === "file" || !!n.file) && fileChanges.has(n.path))));
-  }, [snapshot, filter, changesOnly, fileChanges]);
+  }, [snapshot, filter, changesOnly, fileChanges, section]);
   // the changes view starts with everything open (it's short); the full tree closed
   const [open, setOpen] = useState<Set<string>>(() => (changesOnly ? openKeys(roots) : new Set()));
   // rows closed by hand while filtering (a filter opens everything holding a match); a new filter starts over
@@ -211,7 +217,7 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
           ref={inputRef}
           value={query}
           placeholder={placeholder ?? "Filter by name or path…"}
-          aria-label={mode === "browse" ? "Filter files" : "Filter elements"}
+          aria-label={mode === "browse" ? (section && section !== "files" ? `Filter ${section}` : "Filter files") : "Filter elements"}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (command !== null) {
@@ -285,7 +291,7 @@ export function ElementTree({ mode, onActivate, tickOf, keep, inactive, inputRef
           {commands!.render(command)}
         </div>
       ) : (
-      <div className="rae-tree" role="tree" aria-label={mode === "browse" ? "Files" : "Project elements"} ref={list}>
+      <div className="rae-tree" role="tree" aria-label={mode === "browse" ? (section && section !== "files" ? (section === "routes" ? "Routes" : "Libraries") : "Files") : "Project elements"} ref={list}>
         {rows.length === 0 && <div className="rae-tree__empty">{!query && !kinds.size && emptyText ? emptyText : "Nothing matches."}</div>}
         {rows.map((r, i) => {
           const n = r.node;

@@ -56,9 +56,9 @@ await page
   });
 await page.getByText("Drag from the Project tree").waitFor();
 // Adding goes through the Project tree (the canvas's own picker is off: CANVAS_ADD in lib/features.ts).
-// The left activity bar: Project and Diff.
-await page.getByRole("tab", { name: "Project" }).waitFor();
-await page.getByRole("tab", { name: /^Diff/ }).waitFor();
+// The left activity bar: Explorer, Search, Changes, Scripts, Settings.
+await page.getByRole("tab", { name: /^Explorer/ }).waitFor();
+await page.getByRole("tab", { name: /^Changes/ }).waitFor();
 // Rows are dragged onto the canvas (no + on them).
 const addFromTree = async (filter: string, id: string) => {
   if (!(await page.locator('input[aria-label="Filter files"]').isVisible())) await page.getByRole("button", { name: "Filter files" }).click();
@@ -198,13 +198,13 @@ await page.locator(".react-flow__pane").click({ button: "right", position: { x: 
 await page.waitForTimeout(200);
 if ((await page.getByLabel("Filter elements").count()) !== 0) fail("a right-click on empty space must not open the picker");
 
-// The activity bar: Diff without a comparison says so; the active icon again folds the panel.
-await page.getByRole("tab", { name: /^Diff/ }).click();
-await page.getByText("Not comparing").waitFor();
-await page.getByRole("tab", { name: /^Diff/ }).click();
+// The activity bar: Changes without a comparison lists what to compare with; the active icon again folds the panel.
+await page.getByRole("tab", { name: /^Changes/ }).click();
+await page.getByText("Compare with").first().waitFor();
+await page.getByRole("tab", { name: /^Changes/ }).click();
 if (await store<boolean>("s.treeOpen")) fail("the active view's icon should fold the panel");
-await page.getByRole("tab", { name: "Project" }).click();
-if (!(await store<boolean>("s.treeOpen")) || (await store<string>("s.treeView")) !== "project") fail("Project should open the file tree");
+await page.getByRole("tab", { name: /^Explorer/ }).click();
+if (!(await store<boolean>("s.treeOpen")) || (await store<string>("s.treeView")) !== "project") fail("Explorer should open the file tree");
 
 // Delete removes the selection; undo brings it back, redo removes it again.
 const count = () => page.locator(".react-flow__node").count();
@@ -237,7 +237,7 @@ await page.waitForTimeout(500);
 if ((await drawnIds()) !== stored) fail("diagram not restored after reload");
 
 // Libraries filter: showing react brings it back into relation lists.
-await page.getByRole("button", { name: "Settings (⌘,)" }).click();
+await page.getByRole("tab", { name: /^Settings/ }).click();
 const settings = page.getByRole("dialog", { name: "Settings" });
 await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Diagram", exact: true }).click();
 if (outDir) await page.screenshot({ path: `${outDir}/settings.png` });

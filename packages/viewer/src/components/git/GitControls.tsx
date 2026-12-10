@@ -291,6 +291,56 @@ function BranchChip({ dir, git, shown, onRepo }: { dir: string; git: GitOverview
 /** The Compare button and its panel: pick a pull / merge request or a branch, see what it changes against the base. */
 function ComparePanel({ git, repo, comparing, onCompare, onStop }: { git: GitOverview; repo: GitRepo; comparing: boolean; onCompare: (d: Diff) => void; onStop: () => void }) {
   const [open, setOpen] = useState(false);
+  return (
+    <Popover
+      open={open}
+      onOpenChange={setOpen}
+      label="Compare"
+      placement="bottom-start"
+      width="780px"
+      trigger={
+        <chakra.button type="button" className="rae-git-compare" data-on={comparing || undefined} aria-haspopup="dialog" title="Compare a pull request or branch with its base: what it changes">
+          <IconDiff size={14} /> Compare
+        </chakra.button>
+      }
+    >
+      <CompareChoices
+        git={git}
+        repo={repo}
+        comparing={comparing}
+        active={open}
+        onCompare={(d) => (setOpen(false), onCompare(d))}
+        onStop={() => (setOpen(false), onStop())}
+      />
+    </Popover>
+  );
+}
+
+/**
+ * The Changes side view while nothing is compared (VS Code's Source Control is never empty): the
+ * same pull requests and branches as the Compare panel, in one column.
+ */
+export function CompareSideView() {
+  const snapshot = useExplorer((s) => s.snapshot);
+  const dir = snapshot?.rootDir;
+  const [loaded, setLoaded] = useState<{ dir: string; git: GitOverview }>();
+  const git = loaded?.dir === dir ? loaded?.git : undefined;
+  useEffect(() => {
+    if (!dir) return;
+    let live = true;
+    fetchGit(dir)
+      .then((g) => live && setLoaded({ dir, git: g }))
+      .catch(() => live && setLoaded({ dir, git: { repo: null, branches: [] } }));
+    return () => {
+      live = false;
+    };
+  }, [dir]);
+  if (!dir || !git) return <Flex flex="1" align="center" justify="center"><Spinner size="sm" /></Flex>;
+  if (!git.repo) return <Note>Not a git repository: there is nothing to compare with.</Note>;
+  return <CompareChoices git={git} repo={git.repo} comparing={false} active stacked onCompare={(diff) => void read(dir, { diff })} onStop={() => void openView(dir, { kind: "worktree" })} />;
+}
+
+function CompareChoices({ git, repo, comparing, active, stacked, onCompare, onStop }: { git: GitOverview; repo: GitRepo; comparing: boolean; active: boolean; stacked?: boolean; onCompare: (d: Diff) => void; onStop: () => void }) {
   const [base, setBase] = useState(() => defaultBase(git));
   const [mergeBase, setMergeBase] = useState(true);
   const [query, setQuery] = useState("");
@@ -307,7 +357,7 @@ function ComparePanel({ git, repo, comparing, onCompare, onStop }: { git: GitOve
   }
 
   // requests are listed when the panel opens (a network call), once per repo and source
-  const loading = open && !!repo.remote && !listed;
+  const loading = active && !!repo.remote && !listed;
   useEffect(() => {
     if (!loading) return;
     let live = true;
@@ -340,10 +390,7 @@ function ComparePanel({ git, repo, comparing, onCompare, onStop }: { git: GitOve
   const prGroups = useMemo(() => groupByPrefix(prs, (r) => r.headBranch, () => false, () => "other branches"), [prs]);
 
   const against = mergeBase ? "merge-base" : "base";
-  const pick = (d: Diff) => {
-    setOpen(false);
-    onCompare(d);
-  };
+  const pick = (d: Diff) => onCompare(d);
   const pickRequest = (r: GitRequest) => {
     // compared with the branch it merges into, when that branch is here
     const names = new Set(git.branches.map((b) => b.name));
@@ -353,23 +400,12 @@ function ComparePanel({ git, repo, comparing, onCompare, onStop }: { git: GitOve
   const sourceName = listed?.list ? { gh: "GitHub CLI", glab: "GitLab CLI", git: "git" }[listed.list.source] : undefined;
 
   return (
-    <Popover
-      open={open}
-      onOpenChange={setOpen}
-      label="Compare"
-      placement="bottom-start"
-      width="780px"
-      trigger={
-        <chakra.button type="button" className="rae-git-compare" data-on={comparing || undefined} aria-haspopup="dialog" title="Compare a pull request or branch with its base: what it changes">
-          <IconDiff size={14} /> Compare
-        </chakra.button>
-      }
-    >
+    <>
       <Flex align="center" gap="3" px="3.5" py="2.5" borderBottomWidth="1px" borderColor="border" fontSize={textPx(12.5)} color="fg.muted" wrap="wrap">
         <Text fontWeight="semibold" fontSize={textPx(14)} color="fg">
           Compare with
         </Text>
-        <Box w="200px">
+        <Box w={stacked ? "full" : "200px"}>
           <SearchSelect label="Base branch" value={base} onValueChange={setBase} options={branchOptions(git.branches, (n) => n)} width="full" size="xs" placeholder="Search branches…" emptyText="No branch matches" />
         </Box>
         <Switch size="xs" checked={mergeBase} onCheckedChange={setMergeBase}>
@@ -377,15 +413,15 @@ function ComparePanel({ git, repo, comparing, onCompare, onStop }: { git: GitOve
             from the merge-base
           </Text>
         </Switch>
-        <Box flex="1" />
-        <Flex align="center" gap="2" w="220px" h="30px" px="2.5" rounded="l2" borderWidth="1px" borderColor="border.emphasized" bg="bg.subtle" color="fg.subtle">
+        {!stacked && <Box flex="1" />}
+        <Flex align="center" gap="2" w={stacked ? "full" : "220px"} h="30px" px="2.5" rounded="l2" borderWidth="1px" borderColor="border.emphasized" bg="bg.subtle" color="fg.subtle">
           <IconSearch size={13} />
           <chakra.input flex="1" minW="0" bg="transparent" outline="none" color="fg" fontSize={textPx(12.5)} placeholder="Search" aria-label="Search pull requests and branches" value={query} onChange={(e) => setQuery(e.target.value)} />
         </Flex>
       </Flex>
 
-      <Box display="grid" gridTemplateColumns="minmax(0, 1.3fr) minmax(0, 1fr)" h="min(56vh, 440px)">
-        <Box overflowY="auto" minH="0" p="2" borderRightWidth="1px" borderColor="border">
+      <Box display={stacked ? "block" : "grid"} gridTemplateColumns={stacked ? undefined : "minmax(0, 1.3fr) minmax(0, 1fr)"} h={stacked ? undefined : "min(56vh, 440px)"} flex={stacked ? "1" : undefined} overflowY={stacked ? "auto" : undefined} minH="0">
+        <Box overflowY={stacked ? undefined : "auto"} minH={stacked ? undefined : "0"} p="2" borderRightWidth={stacked ? undefined : "1px"} borderBottomWidth={stacked ? "1px" : undefined} borderColor="border">
           <Flex align="center" gap="2" px="2.5" pt="1" pb="1.5">
             <Text textStyle="panelLabel" color="fg.subtle" flex="1">
               {repo.remote?.provider === "gitlab" ? "Open merge requests" : "Open pull requests"}
@@ -420,7 +456,7 @@ function ComparePanel({ git, repo, comparing, onCompare, onStop }: { git: GitOve
             </Box>
           ))}
         </Box>
-        <Box overflowY="auto" minH="0" p="2">
+        <Box overflowY={stacked ? undefined : "auto"} minH={stacked ? undefined : "0"} p="2">
           <Text textStyle="panelLabel" color="fg.subtle" px="2.5" pt="1" pb="1.5">
             Your checkout
           </Text>
@@ -455,16 +491,13 @@ function ComparePanel({ git, repo, comparing, onCompare, onStop }: { git: GitOve
           <chakra.button
             type="button"
             className="rae-git-stop"
-            onClick={() => {
-              setOpen(false);
-              onStop();
-            }}
+            onClick={onStop}
           >
             Stop comparing
           </chakra.button>
         )}
       </Flex>
-    </Popover>
+    </>
   );
 }
 

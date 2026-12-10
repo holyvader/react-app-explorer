@@ -27,7 +27,6 @@ import {
   groupAt,
   moveToOtherGroup,
   openCode,
-  openSearch,
   previewRename,
   reopenClosedTab,
   runSearch,
@@ -50,6 +49,7 @@ import "../syntax.css";
 import "./codeView.css";
 import { ViewStrip } from "./ViewStrip.tsx";
 import { Watermark } from "./Watermark.tsx";
+import { showSideView } from "../../lib/sideViews.ts";
 
 const LETTER = { added: "A", changed: "M", removed: "D" } as const;
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -101,7 +101,7 @@ export function CodeView() {
       const k = e.key.toLowerCase();
       // (⌘P, ⌘T, ⌘⇧O, ⌃G are the window's: QuickOpen.tsx)
       if (mod && e.shiftKey && !e.altKey && k === "t") reopenClosedTab();
-      else if (mod && e.shiftKey && !e.altKey && k === "f") openSearch(window.getSelection()?.toString().split("\n")[0] || caretName());
+      else if (mod && e.shiftKey && !e.altKey && k === "f") showSideView("search", window.getSelection()?.toString().split("\n")[0] || caretName());
       else if (mod && !e.shiftKey && !e.altKey && k === "s") void saveCurrent();
       else if (mod && !e.shiftKey && !e.altKey && k === "f") findInCurrent();
       else if (mod && !e.shiftKey && !e.altKey && e.key === "\\") splitEditor();

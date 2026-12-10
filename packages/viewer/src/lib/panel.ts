@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { type CodeResults, useCodeEditor } from "./codeEditor.ts";
 import { useScripts } from "./scripts.ts";
 import { readSetting, writeSetting } from "./settings.ts";
+import { useExplorer } from "../store.ts";
 
 /**
  * The bottom panel (VS Code's; components/panel/BottomPanel.tsx): one dock under the view, in every
@@ -62,11 +63,14 @@ useCodeEditor.subscribe((s, prev) => {
   if (s.results === prev.results) return;
   if (s.results) {
     const tab = tabOf(s.results.kind);
+    // the Search side view open: a search shows there, the panel stays as it is
+    const ex = useExplorer.getState();
+    if (tab === "search" && ex.treeOpen && ex.treeView === "search") return usePanel.setState((p) => ({ last: { ...p.last, search: s.results } }));
     usePanel.setState((p) => ({ open: true, tab, last: { ...p.last, [tab]: s.results } }));
     if (useScripts.getState().open) useScripts.getState().close();
   } else {
     const p = usePanel.getState();
-    if (p.tab !== "scripts") usePanel.setState({ open: false });
+    if (p.tab !== "scripts" && !(prev.results?.kind === "search" && p.tab !== "search")) usePanel.setState({ open: false });
   }
 });
 

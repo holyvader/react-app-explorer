@@ -18,6 +18,7 @@ import { CodeView } from "./components/views/CodeView.tsx";
 import { PreviewView } from "./components/views/PreviewView.tsx";
 import { BottomPanel } from "./components/panel/BottomPanel.tsx";
 import { togglePanel } from "./lib/panel.ts";
+import { showSideView } from "./lib/sideViews.ts";
 import { isMac, keyHint } from "./lib/keymap.ts";
 import { Watermark } from "./components/views/Watermark.tsx";
 
@@ -183,6 +184,20 @@ export function App() {
         useExplorer.getState().setViewMode(view);
         return;
       }
+      // the side panels and views (VS Code's keys): ⌘B the side panel, ⌘⌥B the details, ⌘⇧E / ⌘⇧F / ⌃⇧G Explorer, Search, Changes
+      if (!e.defaultPrevented && useExplorer.getState().snapshot) {
+        const mod = e.metaKey || e.ctrlKey;
+        const st = useExplorer.getState();
+        const side = mod && !e.shiftKey && e.code === "KeyB" ? (e.altKey ? "details" : "tree") : undefined;
+        const view = mod && e.shiftKey && !e.altKey && (isMac ? e.metaKey : true) && e.code === "KeyE" ? "project" : mod && e.shiftKey && !e.altKey && e.code === "KeyF" && st.viewMode !== "code" ? "search" : e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey && e.code === "KeyG" ? "diff" : undefined;
+        if (side === "tree") st.setTreeOpen(!st.treeOpen);
+        else if (side === "details") st.setDetailsOpen(!st.detailsOpen);
+        else if (view) showSideView(view);
+        if (side || view) {
+          e.preventDefault();
+          return;
+        }
+      }
       // ⌘J shows and hides the bottom panel (VS Code's)
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && !e.shiftKey && !e.altKey) {
         e.preventDefault();
@@ -281,6 +296,7 @@ export function App() {
                     rows={[
                       ["Drag from the Project tree"],
                       ["Find an element", `${MOD}P`],
+                      ["Run a command", isMac ? "⌘⇧P" : "Ctrl+Shift+P"],
                       ["Switch views", `${MOD}1…5`],
                       ["Show the panel", keyHint("panel")],
                       ["Ask Claude", keyHint("claude")],

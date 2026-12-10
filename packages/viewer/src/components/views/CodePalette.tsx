@@ -2,7 +2,8 @@ import type { GraphNode } from "@rae/schema";
 import { useMemo, useRef, useState } from "react";
 import { type CodePos, openCode, openPalette, useCodeEditor } from "../../lib/codeEditor.ts";
 import { openLinked } from "./follow.ts";
-import { fuzzyScore } from "../../lib/fuzzy.ts";
+import { fuzzyMatches, fuzzyScore } from "../../lib/fuzzy.ts";
+import { listCommands } from "../../lib/commands.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
 import { hasCode } from "../../lib/nodeDiff.ts";
 import { insideProject, opensInCode } from "../../lib/codeFiles.ts";
@@ -25,6 +26,8 @@ interface Item {
   detail?: string;
   /** Its kind's icon, in its colour (VS Code's file and symbol icons). */
   kind?: GraphNode["kind"];
+  /** At the row's right: a command's key. */
+  hint?: string;
   run: () => void;
 }
 
@@ -39,17 +42,20 @@ interface Item {
 export function CodePalette({ file }: { file: string | undefined }) {
   const palette = useCodeEditor((s) => s.palette);
   // a new picker each time one opens: nothing typed in the last one carries over
-  return palette ? <Picker key={palette} palette={palette} file={file} /> : null;
+  // ⌘⇧P: quick open with `>` typed (VS Code's), so erasing it goes back to files
+  return palette ? <Picker key={palette} palette={palette === "commands" ? "files" : palette} initial={palette === "commands" ? ">" : ""} file={file} /> : null;
 }
 
-function Picker({ file, palette: opened }: { file: string | undefined; palette: "files" | "line" | "symbols" | "project" }) {
+function Picker({ file, palette: opened, initial }: { file: string | undefined; palette: "files" | "line" | "symbols" | "project"; initial: string }) {
   const tabs = useCodeEditor((s) => s.tabs);
   const snapshot = useExplorer((s) => s.snapshot);
-  const [typed, setQuery] = useState("");
-  // VS Code's prefixes in the file picker: `#` a symbol in the project, `@` in this file, `:` a line
-  const prefix = opened === "files" ? ({ "#": "project", "@": "symbols", ":": "line" } as const)[typed[0] as "#" | "@" | ":"] : undefined;
+  const [typed, setQuery] = useState(initial);
+  // VS Code's prefixes in the file picker: `#` a symbol in the project, `@` in this file, `:` a line,
+  // `>` a command; and ours, `/` a route
+  const prefix = opened === "files" ? ({ "#": "project", "@": "symbols", ":": "line", ">": "commands", "/": "routes" } as const)[typed[0] as "#" | "@" | ":" | ">" | "/"] : undefined;
   const palette = prefix ?? opened;
-  const query = prefix ? typed.slice(1) : typed;
+  // (a route is typed with its slash: `/blog`)
+  const query = prefix === "routes" ? typed : prefix ? typed.slice(1) : typed;
   const [at, setAt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
 
@@ -61,6 +67,9 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
       .filter((n) => n.kind !== "module" && n.filePath === file && n.loc && hasCode(n))
       .sort((a, b) => a.loc!.line - b.loc!.line);
   }, [snapshot, file]);
+
+  const commands = useMemo(() => (palette === "commands" ? listCommands() : []), [palette]);
+  const routes = useMemo(() => (snapshot && palette === "routes" ? Object.values(snapshot.nodes).filter((n) => n.kind === "route" && n.route) : []), [snapshot, palette]);
 
   const declarations = useMemo(() => {
     if (!snapshot || palette !== "project") return [] as GraphNode[];
@@ -112,6 +121,23 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
         run: () => (close(), reach(n.id, { file: n.filePath, line: n.loc!.line, col: n.loc!.col - 1 })),
       }));
     }
+    if (palette === "commands") {
+      const q = query.trim();
+      const found = q ? commands.map((c) => ({ c, s: fuzzyScore(c.label, q) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).map((x) => x.c) : commands;
+      return found.slice(0, LIMIT).map((c) => ({ key: c.id, label: c.label, detail: c.detail, hint: c.keys, run: () => (close(), c.run()) }));
+    }
+    if (palette === "routes") {
+      const q = query.trim();
+      const url = (n: GraphNode) => n.route!.url || "/";
+      const found = (q && q !== "/" ? routes.filter((n) => fuzzyScore(url(n), q) >= 0).sort((a, b) => fuzzyScore(url(b), q) - fuzzyScore(url(a), q)) : routes.slice().sort((a, b) => url(a).localeCompare(url(b))));
+      return found.slice(0, LIMIT).map((n) => ({
+        key: n.id,
+        label: url(n),
+        kind: "route" as const,
+        detail: n.route!.kind === "api" ? "api" : n.route!.kind === "segment" ? "layout" : undefined,
+        run: () => (close(), reach(n.id, { file: n.filePath, line: n.loc?.line ?? 1 })),
+      }));
+    }
     if (palette === "line") {
       const m = /^:?(\d+)(?::(\d+))?$/.exec(query.trim());
       if (!m || !file) return [];
@@ -120,10 +146,10 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
       return [{ key: "line", label: `Go to line ${line}${col !== undefined ? `, column ${col + 1}` : ""}`, run: () => (close(), reach(undefined, { file, line, col })) }];
     }
     return [];
-  }, [palette, query, files, fileIds, tabs, symbols, declarations, file]);
+  }, [palette, query, files, fileIds, tabs, symbols, declarations, file, commands, routes]);
 
   const pick = Math.min(at, Math.max(items.length - 1, 0));
-  const placeholder = opened === "files" ? "Go to file…  (# symbol, @ symbol in this file, : line)" : palette === "symbols" ? "Go to symbol in this file…" : palette === "project" ? "Go to symbol in the project…" : "Line number (or line:column)…";
+  const placeholder = opened === "files" ? "Go to file…  (# symbol, @ in this file, : line, / route, > command)" : palette === "symbols" ? "Go to symbol in this file…" : palette === "project" ? "Go to symbol in the project…" : "Line number (or line:column)…";
   return (
     <div className="rae-codev__palette rae-quickopen" role="dialog" aria-label={placeholder}>
       <input
@@ -157,13 +183,16 @@ function Picker({ file, palette: opened }: { file: string | undefined; palette: 
             onMouseMove={() => i !== pick && setAt(i)}
           >
             {it.kind && <PaletteIcon kind={it.kind} />}
-            <span className="rae-codev__palette-label">{it.label}</span>
+            <span className="rae-codev__palette-label">
+              <Marked text={it.label} q={query.trim()} />
+            </span>
             {it.detail && <span className="rae-codev__palette-detail">{it.detail}</span>}
+            {it.hint && <kbd className="rae-codev__palette-hint">{it.hint}</kbd>}
           </div>
         ))}
         {!items.length && (
           <div className="rae-codev__palette-empty">
-            {palette === "line" ? (file ? "Type a line number" : "Open a file first") : palette === "symbols" ? (symbols.length ? "No symbol matches" : "This file declares no elements") : palette === "project" ? "No symbol matches" : "No file matches"}
+            {palette === "commands" ? "No command matches" : palette === "routes" ? (routes.length ? "No route matches" : "This project has no routes") : palette === "line" ? (file ? "Type a line number" : "Open a file first") : palette === "symbols" ? (symbols.length ? "No symbol matches" : "This file declares no elements") : palette === "project" ? "No symbol matches" : "No file matches"}
           </div>
         )}
       </div>
@@ -178,4 +207,11 @@ function PaletteIcon({ kind }: { kind: GraphNode["kind"] }) {
       <Icon size={14} />
     </span>
   );
+}
+
+/** The label with the letters the query matched in bold (VS Code's quick open). */
+function Marked({ text, q }: { text: string; q: string }) {
+  const at = q ? new Set(fuzzyMatches(text, q)) : undefined;
+  if (!at?.size) return <>{text}</>;
+  return <>{[...text].map((ch, i) => (at.has(i) ? <b key={i}>{ch}</b> : ch))}</>;
 }

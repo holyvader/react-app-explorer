@@ -1,5 +1,5 @@
-import { ActionIconButton, Button, ContextMenu, EmptyState, Flex, Kbd, Panel, PanelBar, Text, textPx } from "@rae/design-system";
-import { IconDiff, IconFilter, IconLocate, IconPanelClose } from "@rae/design-system/icons";
+import { ActionIconButton, Button, ContextMenu, Flex, Kbd, Panel, PanelBar, Text, textPx } from "@rae/design-system";
+import { IconFilter, IconLocate, IconPanelClose } from "@rae/design-system/icons";
 import { isComparison } from "../lib/diff.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TreeNode } from "../graph/tree.ts";
@@ -12,6 +12,10 @@ import { useTreeReveal } from "../lib/treeReveal.ts";
 import { hasCallTree } from "../graph/callTree.ts";
 import { ElementTree } from "./picker/ElementTree.tsx";
 import { routesEntry, treeMenuEntries } from "./treeMenu.tsx";
+import { CompareSideView } from "./git/GitControls.tsx";
+import { ExplorerSection } from "./explorer/ExplorerSection.tsx";
+import { Outline } from "./explorer/Outline.tsx";
+import { SearchView } from "./explorer/SearchView.tsx";
 
 /**
  * The scanned files as a tree on the left — collapsible (to a thin strip) and resizable, both kept.
@@ -39,6 +43,11 @@ export function FileTree() {
   const locatedNow = located && located.for === selection && located.view === viewMode ? located : undefined;
   const selectedId = locatedNow?.id ?? selection;
   const inputRef = useRef<HTMLInputElement>(null);
+  const routesInput = useRef<HTMLInputElement>(null);
+  const librariesInput = useRef<HTMLInputElement>(null);
+  const projectName = snapshot?.rootDir.split("/").pop() ?? "Project";
+  const hasRoutes = useMemo(() => !!snapshot && Object.values(snapshot.nodes).some((n) => n.kind === "route"), [snapshot]);
+  const hasLibraries = useMemo(() => !!snapshot && Object.values(snapshot.nodes).some((n) => n.kind === "external"), [snapshot]);
   const [filtering, setFiltering] = useState(false);
   // the activity bar's pick: Project (the whole tree) or Diff (a comparison's changes, file by file)
   const view = useExplorer((s) => s.treeView);
@@ -129,7 +138,7 @@ export function FileTree() {
       flexDirection="column"
       overflowY="hidden"
     >
-      <PanelBar label={view === "diff" ? "Diff" : "Project"}>
+      <PanelBar label={view === "diff" ? "Changes" : view === "search" ? "Search" : "Explorer"}>
         {view === "project" && openedId && (
           <ActionIconButton
             label={viewMode === "code" ? "Select the open file in the tree" : "Select the element shown in the tree"}
@@ -179,14 +188,32 @@ export function FileTree() {
           if (e.key === "Escape" && filtering) setFiltering(false);
         }}
       >
-        {view === "diff" && !comparing ? (
-          <Flex flex="1" align="center" justify="center" px="4">
-            <EmptyState icon={<IconDiff />} title="Not comparing" description="Compare (in the toolbar) with a branch or a pull request: its changes show here." />
-          </Flex>
+        {view === "search" ? (
+          <SearchView />
         ) : showChanges ? (
           <ChangesList onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} />
+        ) : view === "diff" ? (
+          <CompareSideView />
         ) : (
-          <ElementTree mode="browse" onActivate={activate} drawn={drawn} selectedId={selectedId} revealNonce={(located?.n ?? 0) + revealed} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} inputRef={inputRef} placeholder="Filter files…" hideFilter={!filtering} />
+          // the Explorer: its sections (VS Code's), the project's files first
+          <div className="rae-xsections">
+            <ExplorerSection id="files" title={projectName} grow={3}>
+              <ElementTree mode="browse" section="files" onActivate={activate} drawn={drawn} selectedId={selectedId} revealNonce={(located?.n ?? 0) + revealed} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} inputRef={inputRef} placeholder="Filter files…" hideFilter={!filtering} />
+            </ExplorerSection>
+            {hasRoutes && (
+              <ExplorerSection id="routes" title="Routes" grow={1}>
+                <ElementTree mode="browse" section="routes" onActivate={activate} drawn={drawn} selectedId={selectedId} revealNonce={(located?.n ?? 0) + revealed} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} inputRef={routesInput} hideFilter emptyText="No routes." />
+              </ExplorerSection>
+            )}
+            {hasLibraries && (
+              <ExplorerSection id="libraries" title="Libraries" grow={1} defaultOpen={false}>
+                <ElementTree mode="browse" section="libraries" onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} inputRef={librariesInput} hideFilter emptyText="No libraries used." />
+              </ExplorerSection>
+            )}
+            <ExplorerSection id="outline" title="Outline" grow={1}>
+              <Outline selectedId={selection} onActivate={(id) => activate({ key: id, id, kind: "decl", name: id, path: "", children: [] })} />
+            </ExplorerSection>
+          </div>
         )}
       </Flex>
       {diagramView && picked.size > 0 && (

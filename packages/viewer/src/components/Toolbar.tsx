@@ -2,7 +2,7 @@ import { keyHint } from "../lib/keymap.ts";
 import { ActionIconButton, Box, BrandMark, Flex, Kbd, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
 import { GitControls } from "./git/GitControls.tsx";
-import { IconAgent, IconSearch, IconViewOptions } from "@rae/design-system/icons";
+import { IconAgent, IconSearch } from "@rae/design-system/icons";
 import { openPalette } from "../lib/codeEditor.ts";
 import { MOD } from "../lib/views.tsx";
 import type { SnapshotList } from "../lib/api.ts";
@@ -57,7 +57,6 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
       <Flex flex="1 1 0" minW="0" justify="flex-end" align="center" gap="2">
         <ToolGroup>
           <AgentButton />
-          <SettingsButton />
         </ToolGroup>
       </Flex>
     </Flex>
@@ -124,23 +123,4 @@ function AgentButton() {
   );
 }
 
-/** Opens and closes the settings dialog (components/settings/SettingsModal.tsx); pressed while it's open. */
-function SettingsButton() {
-  const open = useExplorer((s) => s.settingsOpen);
-  return (
-    <ActionIconButton
-      label="Settings (⌘,)"
-      icon={<IconViewOptions />}
-      size="xs"
-      w="26px"
-      h="26px"
-      minW="26px"
-      color="kind.module.fg"
-      bg={open ? "bg.muted" : undefined}
-      aria-pressed={open}
-      css={{ "& svg": { width: "15px", height: "15px" } }}
-      onClick={() => useExplorer.getState().setSettingsOpen(!open)}
-    />
-  );
-}
 

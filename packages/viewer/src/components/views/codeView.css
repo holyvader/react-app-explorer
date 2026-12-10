@@ -129,3 +129,5 @@
 .rae-codev__palette.rae-quickopen { position: fixed; z-index: 1400; top: 40px; animation: rae-quickopen-in var(--rae-dur-popover) var(--rae-ease); }
 @keyframes rae-quickopen-in { from { opacity: 0; translate: 0 -4px; } }
 .rae-codev__empty-area { position: relative; flex: 1; min-height: 0; }
+.rae-codev__palette-label b { color: var(--chakra-colors-selection-fg, var(--sel)); font-weight: 700; }
+.rae-codev__palette-hint { margin-left: auto; flex-shrink: 0; padding: 0 6px; border-radius: 4px; background: var(--chakra-colors-bg-muted); color: var(--chakra-colors-fg-muted); font: 500 calc(11px * var(--rae-text-scale, 1))/18px var(--chakra-fonts-mono); }
