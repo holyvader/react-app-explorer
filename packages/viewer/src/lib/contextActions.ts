@@ -145,7 +145,8 @@ export function scriptIntentions(state: EditorState, pos: number): { label: stri
     if (q !== "`" && !up(str, "ImportDeclaration")) out.push({ label: "Convert to template literal", changes: { from: str.from, to: str.to, insert: requote(text, "`") } });
     if (q === "`" && !children(str).some((c) => c.name === "Interpolation")) out.push({ label: "Convert to string literal", changes: { from: str.from, to: str.to, insert: requote(text, '"') } });
   }
-  const arrow = up(here, "ArrowFunction");
+  // (the caret at a body's end, before its `;`: the arrow it ends)
+  const arrow = up(here, "ArrowFunction") ?? up(nodeAt(state, pos, -1), "ArrowFunction");
   if (arrow) {
     const body = arrow.lastChild;
     const arrowTok = children(arrow).find((c) => c.name === "Arrow");

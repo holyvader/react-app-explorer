@@ -533,12 +533,16 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
       if (from > head || head > to || !/^ts\(\d+\)$/.test(d.source ?? "")) return;
       const code = Number(/\d+/.exec(d.source!)![0]);
       // “Did you mean 'X'?” (2551 a member, 2552 a name): the name as TypeScript spells it
+      // (a capitalised name is more likely one to import: `<Header` isn't a misspelt `Headers`)
       const fixed = (code === 2551 || code === 2552) && !readOnly ? /Did you mean '([\w$]+)'\?/.exec(d.message)?.[1] : undefined;
-      if (fixed && /^[\w$]+$/.test(view.state.sliceDoc(from, to))) out.push({ label: `Change spelling to '${fixed}'`, kind: "fix", run: (v) => v.dispatch({ changes: { from, to, insert: fixed }, userEvent: "input.fix" }) });
+      const name = view.state.sliceDoc(from, to);
+      const spelling: ContextAction | undefined = fixed && /^[\w$]+$/.test(name) ? { label: `Change spelling to '${fixed}'`, kind: "fix", run: (v) => v.dispatch({ changes: { from, to, insert: fixed }, userEvent: "input.fix" }) } : undefined;
+      if (spelling && !/^[A-Z]/.test(name)) out.push(spelling);
       if (MISSING_NAME.has(code) && !readOnly) {
-        const name = view.state.sliceDoc(from, to);
         out.push({ label: `Import '${name}'…`, kind: "fix", run: (v) => openImportFix(v, from, to) });
-      } else if ((code === 1308 || code === 2311) && !readOnly) {
+        if (spelling && /^[A-Z]/.test(name)) out.push(spelling);
+      } else if (spelling && /^[A-Z]/.test(name)) out.push(spelling);
+      else if ((code === 1308 || code === 2311) && !readOnly) {
         // `await` outside an async function: the function made async
         const fn = asyncTarget(view.state, from);
         if (fn !== undefined) out.push({ label: "Make the function async", kind: "fix", run: (v) => v.dispatch({ changes: { from: fn, insert: "async " }, userEvent: "input.fix" }) });

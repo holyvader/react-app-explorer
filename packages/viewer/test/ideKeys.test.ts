@@ -51,14 +51,14 @@ describe("move statement", () => {
     expect(doc.slice(swap.a.from, swap.a.to)).toBe("const b = [\n  1,\n];");
     expect(doc.slice(swap.b.from, swap.b.to)).toBe("if (a) {\n  one();\n}");
   });
-  test("object properties on their own lines; none on one line", () => {
+  test("object properties on their own lines; on one line, their statement", () => {
     const doc = "const o = {\n  a: 1,\n  b: 2,\n};\nconst p = { c: 1, d: 2 };\n";
     const s = make(doc);
     const swap = statementSwap(s, doc.indexOf("b: 2"), -1) as Exclude<ReturnType<typeof statementSwap>, "edge" | undefined>;
     expect(doc.slice(swap.b.from, swap.b.to)).toBe("  a: 1,");
-    // (one line: the move falls back to moving the line)
-    const inline = statementSwap(s, doc.indexOf("d: 2"), -1);
-    expect(inline).toBeUndefined();
+    // (properties sharing a line: their statement moves)
+    const inline = statementSwap(s, doc.indexOf("d: 2"), -1) as { a: { from: number; to: number } };
+    expect(doc.slice(inline.a.from, inline.a.to)).toBe("const p = { c: 1, d: 2 };");
   });
 });
 
@@ -90,4 +90,12 @@ describe("previous / next method", () => {
     const starts = declarationStarts(make(doc)).map((p) => doc.slice(p, p + 12));
     expect(starts).toEqual(["export funct", "const b = ()", "class C {\n  ", "m() {}\n}\ncon"]);
   });
+});
+
+test("move statement: a one-line object's property moves its statement (here: stays, the first in its block)", () => {
+  const doc = "function f() {\n  const o = { a: 1, b: 2 };\n  g();\n}\n";
+  const s = make(doc);
+  expect(statementSwap(s, doc.indexOf("b: 2"), -1)).toBe("edge");
+  const down = statementSwap(s, doc.indexOf("b: 2"), 1) as { b: { from: number; to: number } };
+  expect(doc.slice(down.b.from, down.b.to)).toBe("  g();");
 });

@@ -111,22 +111,25 @@ export function statementSwap(state: EditorState, pos: number, dir: -1 | 1): { a
   const line = state.doc.lineAt(pos);
   const indent = line.from + (/^\s*/.exec(line.text)?.[0].length ?? 0);
   if (pos < indent) node = syntaxTree(state).resolveInner(indent, 1) as unknown as Node;
-  for (; node && node.parent; node = node.parent) if (LISTS.has(node.parent.name) && !PUNCT.has(node.name)) break;
-  if (!node || !node.parent) return undefined;
-  const siblings: Node[] = [];
-  for (let c = node.parent.firstChild; c; c = (c as Node & { nextSibling: Node | null }).nextSibling) {
-    if (!PUNCT.has(c.name) || (c.name === "JSXText" && state.sliceDoc(c.from, c.to).trim())) siblings.push(c);
-  }
-  const i = siblings.findIndex((s) => s.from === node!.from && s.to === node!.to);
-  if (i < 0) return undefined;
-  const other = siblings[i + dir];
-  if (!other) return "edge";
   const lines = (n: Node) => ({ from: state.doc.lineAt(n.from).from, to: state.doc.lineAt(n.to).to });
-  const a = lines(node);
-  const b = lines(other);
-  // on one line together (`{ a, b }`): not as lines
-  if (a.from === b.from || (dir < 0 ? b.to >= a.from : a.to >= b.from)) return undefined;
-  return { a, b };
+  // the innermost list item with its own lines (`b` in `{ a: 1, b: 2 }` on one line: the statement around it)
+  for (; node && node.parent; node = node.parent) {
+    if (!LISTS.has(node.parent.name) || PUNCT.has(node.name)) continue;
+    const siblings: Node[] = [];
+    for (let c = node.parent.firstChild; c; c = (c as Node & { nextSibling: Node | null }).nextSibling) {
+      if (!PUNCT.has(c.name) || (c.name === "JSXText" && state.sliceDoc(c.from, c.to).trim())) siblings.push(c);
+    }
+    const here = node;
+    const i = siblings.findIndex((s) => s.from === here.from && s.to === here.to);
+    if (i < 0) continue;
+    const a = lines(node);
+    // sharing a line with a neighbour: not a line-sized item
+    if (siblings.some((s, j) => j !== i && lines(s).from <= a.to && lines(s).to >= a.from)) continue;
+    const other = siblings[i + dir];
+    if (!other) return "edge";
+    return { a, b: lines(other) };
+  }
+  return undefined;
 }
 
 const moveStatement = (dir: -1 | 1): Command => (view) => {

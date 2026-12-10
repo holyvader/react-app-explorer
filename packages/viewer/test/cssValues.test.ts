@@ -72,6 +72,20 @@ describe("stylesheet completion", () => {
     expect(state.selection.main.head).toBe(".a { max-width: ".length);
   });
 
+  test("a vendor property's value: nothing (not the language's selectors)", async () => {
+    expect(await at(".a { -webkit-user-drag: ")).toBeNull();
+  });
+
+  test("renaming a property from inside its name keeps one colon", async () => {
+    const lang = () => ({ from: 5, options: [{ label: "text-align", type: "property" }] });
+    const doc = ".a { text-overflow: ellipsis; }";
+    const r = await styleCompletion(lang, "a.css")(new CompletionContext(EditorState.create({ doc }), 7, true));
+    let state = EditorState.create({ doc });
+    const view = { state, dispatch: (spec: object) => { state = state.update(spec).state; view.state = state; } };
+    (r!.options[0]!.apply as (v: unknown, c: unknown, f: number, t: number) => void)(view, r!.options[0], 5, 7);
+    expect(state.doc.toString()).toBe(".a { text-align: ellipsis; }");
+  });
+
   test("calc() puts the caret inside", async () => {
     const r = await at(".a { width: ca");
     const calc = r!.options.find((o) => o.label === "calc()")!;

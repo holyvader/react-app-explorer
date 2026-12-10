@@ -69,6 +69,9 @@ describe("intentions", () => {
     expect(run("const f = () => { return { a: 1 }; };", "()", "Remove braces from arrow function body")).toBe("const f = () => ({ a: 1 });");
     expect(run("const f = () => ({ a: 1 });", "()", "Add braces to arrow function body")).toBe("const f = () => { return { a: 1 }; };");
   });
+  test("arrow braces with the caret at the body's end", () => {
+    expect(labels("const f = (n) => n * 2 + 1;", "1;", 1)).toContain("Add braces to arrow function body");
+  });
   test("wrap a JSX element in a fragment", () => {
     expect(run("const e = <div>hi</div>;", "<div", "Wrap with <>…</> (fragment)")).toBe("const e = <><div>hi</div></>;");
   });

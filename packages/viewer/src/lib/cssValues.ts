@@ -238,6 +238,8 @@ export function styleCompletion(base: CompletionSource, file: string, projectVar
     if (decl && !decl[1]!.startsWith("--")) {
       const values = await propertyValues(decl[1]!.toLowerCase());
       if (values) return valueCompletion(ctx, decl[1]!.toLowerCase(), decl[2]!, values);
+      // a vendor property (`-webkit-user-drag: `): no table, and never the language's selectors
+      if (decl[1]!.startsWith("-")) return null;
     }
     return propertyNames(await base(ctx), /-[\w-]*$/.test(before) && /(?:^|[\s{;])-[\w-]*$/.test(before));
   };
@@ -263,9 +265,9 @@ function propertyNames(r: CompletionResult | null, prefixed: boolean): Completio
         ...o,
         label,
         apply: (view, _c, from, to) => {
-          // (renaming a property: the colon is there already)
-          const after = view.state.sliceDoc(to, to + 40);
-          const colon = /^\s*:/.test(after);
+          // (renaming a property, the caret in its name: the rest of the name too, and the colon is there already)
+          to += /^[\w-]*/.exec(view.state.sliceDoc(to, to + 60))![0].length;
+          const colon = /^\s*:/.test(view.state.sliceDoc(to, to + 40));
           view.dispatch({ changes: { from, to, insert: colon ? label : `${label}: ` }, selection: { anchor: from + label.length + (colon ? 0 : 2) }, userEvent: "input.complete" });
           if (!colon) startCompletion(view);
         },
