@@ -24,6 +24,7 @@ const PREVIEW_KEYS = [
 /** DevTools' element picker key. */
 const INSPECT_KEY = isMac ? "⌘⇧C" : "Ctrl+Shift+C";
 import { ReadOnlyBadge } from "./ReadOnlyBadge.tsx";
+import { DEV_SCRIPTS, runnableSha, useBranchRun } from "../../lib/branchRun.ts";
 import { NodeTooltip, type TipState } from "../NodeTooltip.tsx";
 import { revealInTree } from "../../lib/treeReveal.ts";
 import { showDetails } from "./showDetails.ts";
@@ -52,7 +53,6 @@ const originOf = (u: string) => {
 };
 
 /** Scripts that start a dev server, best first. */
-const DEV_SCRIPTS = ["dev", "start", "serve", "develop"];
 
 /** A component picked on the page: shown in the details (open), revealed in the project tree. */
 function selectInInspector(id: string) {
@@ -104,7 +104,9 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   // React's build each address's page reported: one with no development React (a backend serving a
   // built UI) is passed over for the next address the scripts printed
   const [builds, setBuilds] = useState<Record<string, "dev" | "prod" | "none">>({});
-  const target = typed || candidates.find((u) => (builds[originOf(u)] ?? "dev") === "dev") || candidates[0] || "";
+  // Run this branch: its dev server (a copy of the compared commit) comes first while that comparison shows
+  const branchUrl = useBranchRun((b) => (b.phase === "running" && b.rootDir === root && b.sha === runnableSha(snapshot) ? b.url : undefined));
+  const target = branchUrl || typed || candidates.find((u) => (builds[originOf(u)] ?? "dev") === "dev") || candidates[0] || "";
   const [proxy, setProxy] = useState<{ target: string; url?: string; error?: string }>();
   // one pick at a time (the app takes clicks otherwise): not kept
   const [inspect, setInspect] = useState(false);
@@ -344,12 +346,16 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
             }}
           />
         )}
-        {!checkerAnswers(snapshot) && (
+        {branchUrl ? (
+          <span className="rae-preview__branch" title={`This commit's own dev server, run from a copy of the app's own (${branchUrl}). Your checkout and its dev server are left alone.`}>
+            ● {sourceOf(snapshot).label}
+          </span>
+        ) : !checkerAnswers(snapshot) && (
           <ReadOnlyBadge
             text="not the files on disk"
             why={{
               why: `The app runs the files on disk, but this snapshot is of ${sourceOf(snapshot).label}: names and changes may not match what's on screen.`,
-              fix: "Pick Working tree in the branch menu (toolbar), or compare against the working tree.",
+              fix: runnableSha(snapshot) ? "Run this branch (the band above) to preview this commit itself, or exit to the project." : "Pick Working tree in the branch menu (toolbar), or compare against the working tree.",
             }}
           />
         )}

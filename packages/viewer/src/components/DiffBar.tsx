@@ -1,5 +1,6 @@
-import { ActionIconButton, Box, Button, Flex, SegmentedControl, Text, textPx, Tooltip } from "@rae/design-system";
-import { IconAgent, IconBack, IconBranch, IconOpen, IconRouteChain, IconComment } from "@rae/design-system/icons";
+import { ActionIconButton, Box, Button, Flex, Kbd, SegmentedControl, Spinner, Text, textPx, Tooltip } from "@rae/design-system";
+import { IconAgent, IconBack, IconBranch, IconOpen, IconPlay, IconRouteChain, IconComment, IconStop } from "@rae/design-system/icons";
+import { type BranchRunPhase, runBranch, runnableSha, stopBranchRun, useBranchRun } from "../lib/branchRun.ts";
 import type { Snapshot, SnapshotDiff } from "@rae/schema";
 import { useMemo } from "react";
 import { sideLabel } from "../lib/diff.ts";
@@ -7,7 +8,7 @@ import { openRequestPage } from "../lib/openPage.ts";
 import { useReview } from "../lib/review.ts";
 import { type DiffMode, diffModeOf, useExplorer } from "../store.ts";
 import { leaveWorkspace } from "../lib/leaveWorkspace.ts";
-import { useWorkspace } from "../lib/workspace.ts";
+import { FLIP_KEY, flipWorkspace, useWorkspace } from "../lib/workspace.ts";
 
 const DIFF_MODES: { value: DiffMode; label: string }[] = [
   { value: "off", label: "Off" },
@@ -77,6 +78,7 @@ export function DiffBar({ diff }: { diff: SnapshotDiff }) {
       >
         <IconRouteChain size={13} /> What it affects
       </Button>
+      {!diff.session && <RunBranchButton />}
       {!diff.session && <ExitButton what="compare" />}
     </Flex>
   );
@@ -102,7 +104,47 @@ export function BranchBar({ commit }: { commit: NonNullable<Snapshot["commit"]> 
         </Text>
       </Flex>
       <Box flex="1" />
+      <RunBranchButton />
       <ExitButton what="branch" />
+    </Flex>
+  );
+}
+
+const PHASE_WORDS: Record<BranchRunPhase, string> = { cloning: "Copying the commit…", installing: "Installing…", starting: "Starting…", running: "Running", failed: "Run failed" };
+
+/**
+ * Run this branch: the compared commit in a throwaway clone of the app's own, installed and started,
+ * Live preview on it (lib/branchRun.ts). Then how it's going, Live preview, and Stop.
+ */
+function RunBranchButton() {
+  const snapshot = useExplorer((s) => s.snapshot);
+  const run = useBranchRun();
+  const sha = runnableSha(snapshot);
+  if (!snapshot || !sha) return null;
+  const mine = run.sha === sha && run.rootDir === snapshot.rootDir ? run.phase : undefined;
+  const look = { size: "xs", h: "28px", px: "10px", variant: "outline", rounded: "l2", flexShrink: 0, borderColor: "diff.changed.solid", color: "diff.changed.fg", _hover: { bg: "blackAlpha.100" }, fontSize: textPx(12), gap: "6px" } as const;
+  if (!mine || mine === "failed")
+    return (
+      <Button
+        {...look}
+        title={mine === "failed" ? `${run.error ?? "It stopped"}. Click to try again.` : "Check this commit out in a copy of the app's own (a shared git clone in the app's data), install it and start its dev server, with Live preview on it. Your checkout and its dev server aren't touched; Exit compare stops it and deletes the copy."}
+        onClick={() => {
+          void runBranch(snapshot);
+          useExplorer.getState().setViewMode("preview");
+        }}
+      >
+        <IconPlay size={13} /> {mine === "failed" ? "Run failed · retry" : "Run this branch"}
+      </Button>
+    );
+  return (
+    <Flex align="center" gap="1" flexShrink={0}>
+      <Button {...look} title={mine === "running" ? `${run.url} (${run.script}), in a copy of the commit. Click for Live preview.` : run.line} onClick={() => useExplorer.getState().setViewMode("preview")}>
+        {mine === "running" ? <Box as="span" w="7px" h="7px" rounded="full" bg="diff.added.fg" /> : <Spinner size="xs" />}
+        {mine === "running" ? `Running · ${run.url?.replace(/^https?:\/\//, "").replace(/\/$/, "")}` : PHASE_WORDS[mine]}
+      </Button>
+      <Button {...look} px="8px" title="Stop this branch's dev server and delete its copy" onClick={() => void stopBranchRun()}>
+        <IconStop size={11} fill="currentColor" /> Stop
+      </Button>
     </Flex>
   );
 }
@@ -113,7 +155,7 @@ function ExitButton({ what }: { what: "compare" | "branch" }) {
   return (
     <>
       <Tooltip content="Read from git into a folder of the app's own: your checkout, its branch and your uncommitted changes aren't touched. Exit puts the project back as you left it.">
-        <Text as="span" fontSize={textPx(12)} flexShrink={0} opacity={0.85} whiteSpace="nowrap" display={{ base: "none", xl: "inline" }}>
+        <Text as="span" fontSize={textPx(12)} flexShrink={0} opacity={0.85} whiteSpace="nowrap" display={{ base: "none", "2xl": "inline" }}>
           read only · your checkout untouched
         </Text>
       </Tooltip>
@@ -133,6 +175,24 @@ function ExitButton({ what }: { what: "compare" | "branch" }) {
         onClick={() => leaveWorkspace()}
       >
         <IconBack size={13} /> {what === "compare" ? "Exit compare" : "Back to project"}
+      </Button>
+      <Button
+        size="xs"
+        h="28px"
+        px="8px"
+        variant="ghost"
+        rounded="l2"
+        flexShrink={0}
+        color="inherit"
+        fontSize={textPx(12)}
+        gap="6px"
+        title={`Show the project, keeping this ${what === "compare" ? "comparison" : "branch view"} as it is (${FLIP_KEY} brings it back)`}
+        onClick={() => void flipWorkspace()}
+      >
+        Project
+        <Kbd size="sm" display={{ base: "none", xl: "inline-flex" }}>
+          {FLIP_KEY}
+        </Kbd>
       </Button>
     </>
   );

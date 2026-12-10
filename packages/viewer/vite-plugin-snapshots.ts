@@ -12,6 +12,7 @@ import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequ
 import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { discardChanges, getBaseline } from "../scanner/src/sessionDiff.ts";
 import { projectChanges, revertFile, revertProject } from "../scanner/src/revert.ts";
+import { prepareBranchRun, removeBranchRun } from "../scanner/src/branchRun.ts";
 import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
 import { followProject } from "../scanner/src/watch.ts";
@@ -70,6 +71,7 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   GET /api/git?path=…, /api/git/requests?path=… → repo, branches; open pull / merge requests
  *   GET /api/git/changes?path=… → uncommitted changes; POST /api/git/revert {path, file?} → back to the last commit (backup first)
  *   GET /api/git/status?path=…&against=head|base → the Changes view's files
+ *   POST /api/git/run-branch {path, sha} → a throwaway clone at the commit (Run this branch); /run-branch/remove {dir}
  *   GET /api/ports?port=… → {listeners: [{pid, command}]}; POST /api/ports/free {port, pids} → {killed} (scanner/src/ports.ts)
  *   POST /api/preview {target, path} → {url}: a proxy for the dev server at target (scanner/src/preview)
  *   GET /api/scripts?path=…   → the folder's package.json scripts, its package manager, its runs
@@ -193,6 +195,28 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       // git, for diff scans: the repo a folder is in and its branches; open pull / merge requests (network)
       server.middlewares.use("/api/git", async (req, res) => {
         const url = new URL(req.url ?? "/", "http://localhost");
+        // Run this branch (scanner/src/branchRun.ts): {path, sha} → a clone at the commit; /remove {dir}
+        if (url.pathname === "/run-branch" || url.pathname === "/run-branch/remove") {
+          if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+          if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+          let body: { path?: unknown; sha?: unknown; dir?: unknown };
+          try {
+            body = JSON.parse(await readBody(req)) as typeof body;
+          } catch {
+            return json(res, 400, { error: "Invalid JSON body" });
+          }
+          try {
+            if (url.pathname === "/run-branch/remove") {
+              if (typeof body.dir !== "string" || !body.dir) return json(res, 400, { error: "dir is required" });
+              const r = await removeBranchRun(body.dir);
+              return json(res, "error" in r ? 400 : 200, r);
+            }
+            if (typeof body.path !== "string" || !body.path || typeof body.sha !== "string") return json(res, 400, { error: "path and sha are required" });
+            return json(res, 200, await prepareBranchRun(resolve(body.path), body.sha));
+          } catch (e) {
+            return json(res, 400, { error: (e as Error).message });
+          }
+        }
         if (url.pathname === "/revert") {
           if (req.method !== "POST") return json(res, 405, { error: "POST only" });
           if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });

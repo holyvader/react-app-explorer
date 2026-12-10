@@ -29,6 +29,7 @@
     "./version": "./src/version.ts",
     "./code-nav": "./src/codeNav.ts",
     "./preview": "./src/preview/proxy.ts",
-    "./ports": "./src/ports.ts"
+    "./ports": "./src/ports.ts",
+    "./branch-run": "./src/branchRun.ts"
   }
 }

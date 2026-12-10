@@ -1,8 +1,9 @@
 import type { Snapshot } from "@rae/schema";
 import { create } from "zustand";
-import { isComparison } from "./diff.ts";
+import { isComparison, sideLabel } from "./diff.ts";
 import { setTabsPersisted, useCodeEditor } from "./codeEditor.ts";
 import { cancelScan, isScanning } from "./scanJob.ts";
+import { isMac } from "./keymap.ts";
 import { writeSetting } from "./settings.ts";
 import { useExplorer } from "../store.ts";
 
@@ -13,6 +14,10 @@ import { useExplorer } from "../store.ts";
  * home one isn't unloaded meanwhile: it's kept here as it was (the snapshot, the canvas, the undo
  * history, the Code view's tabs and unsaved edits), and Exit puts it back exactly, with no reload.
  * Its files stay followed: a change on disk while you were away is read once you're back.
+ *
+ * ⌃⇧G flips between the two without letting either go: the read-only workspace is parked (kept as
+ * it was) while you're home, and comes back as you left it. Exit is the end of it: the parked one
+ * goes too.
  *
  * Nothing here touches git: what's compared comes from commits exported to a folder of their own
  * (scanner/src/git.ts `exportCommit`), never the checkout.
@@ -51,7 +56,7 @@ const CODE_KEYS = ["tabs", "active", "other", "side", "pinned", "caret", "past",
 
 type ExplorerState = ReturnType<typeof useExplorer.getState>;
 type CodeState = ReturnType<typeof useCodeEditor.getState>;
-interface Home {
+interface Stash {
   explorer: Pick<ExplorerState, (typeof EXPLORER_KEYS)[number]>;
   code: Pick<CodeState, (typeof CODE_KEYS)[number]>;
   /** Its files changed on disk while away: read again on the way back. */
@@ -60,10 +65,32 @@ interface Home {
 
 const pick = <T extends object, K extends keyof T>(o: T, keys: readonly K[]) => Object.fromEntries(keys.map((k) => [k, o[k]])) as Pick<T, K>;
 
-let home: Home | undefined;
+let home: Stash | undefined;
+/** The read-only workspace while you're home (⌃⇧G brings it back). */
+let parked: Stash | undefined;
 
-/** The home workspace while away: its project folder and snapshot name (the band says what's kept). */
-export const useWorkspace = create<{ home?: { rootDir: string; name?: string; branch?: string } }>(() => ({}));
+/**
+ * The home workspace while away: its project folder and snapshot name (the band says what's kept);
+ * `parked`: what the read-only workspace kept while home shows ("main ← feature").
+ */
+export const useWorkspace = create<{ home?: { rootDir: string; name?: string; branch?: string }; parked?: { label: string; compare: boolean } }>(() => ({}));
+
+const stash = (): Stash => ({ explorer: pick(useExplorer.getState(), EXPLORER_KEYS), code: pick(useCodeEditor.getState(), CODE_KEYS), stale: false });
+const restore = (w: Stash) => {
+  useCodeEditor.setState({ ...w.code, results: undefined, peek: undefined, palette: undefined, rename: undefined });
+  useExplorer.setState({ ...w.explorer, menu: null, pending: undefined, focusId: undefined, fitIds: undefined, viewFocus: undefined });
+};
+/** What a read-only workspace shows, in a few words: `main ← feature`, `origin/main 1a2b3c4`. */
+export function awayLabel(s: Snapshot | undefined): string {
+  if (s?.diff) return `${sideLabel(s.diff.base.ref, s.diff.compared).split(" ")[0]} ← ${s.diff.head.request ? `${s.diff.head.request.provider === "github" ? "#" : "!"}${s.diff.head.request.number}` : sideLabel(s.diff.head.ref, s.diff.head.sha, s.diff.head.worktree)}`;
+  if (s?.commit) return `${s.commit.ref} ${s.commit.sha.slice(0, 7)}`;
+  return "";
+}
+const park = (w: Stash | undefined) => {
+  parked = w;
+  const s = w?.explorer.snapshot;
+  useWorkspace.setState({ parked: w ? { label: awayLabel(s), compare: isComparison(s) } : undefined });
+};
 
 /** The home workspace's snapshot while away (what the file watcher follows). */
 export const homeSnapshot = (): Snapshot | undefined => home?.explorer.snapshot;
@@ -83,10 +110,13 @@ export function beforeLoad(next: Snapshot, name: string): boolean {
   const st = useExplorer.getState();
   const cur = st.snapshot;
   if (isAway(next)) {
+    // a new comparison replaces the one kept for ⌃⇧G
+    if (parked) park(undefined);
     if (!home && cur && !isAway(cur) && cur.rootDir === next.rootDir) enter();
     else if (home && home.explorer.snapshot?.rootDir !== next.rootDir) drop();
     return false;
   }
+  if (parked && parked.explorer.snapshot?.rootDir !== next.rootDir) park(undefined);
   if (!home) return false;
   if (home.explorer.snapshot?.rootDir !== next.rootDir) {
     drop();
@@ -97,18 +127,82 @@ export function beforeLoad(next: Snapshot, name: string): boolean {
 }
 
 function enter() {
-  const st = useExplorer.getState();
-  home = { explorer: pick(st, EXPLORER_KEYS), code: pick(useCodeEditor.getState(), CODE_KEYS), stale: false };
-  useWorkspace.setState({ home: { rootDir: st.snapshot!.rootDir, name: st.snapshotName, branch: undefined } });
+  goAway();
   // the read-only workspace's Code view starts with no tabs (and doesn't write over home's saved ones)
   setTabsPersisted(false);
   useCodeEditor.setState({ tabs: [], active: undefined, other: undefined, side: "left", pinned: [], caret: {}, past: [], future: [], closed: [], diff: {}, dirty: {}, problems: {}, conflict: undefined, closing: undefined, results: undefined, peek: undefined, palette: undefined, rename: undefined });
 }
 
+/** Home is kept as it is; the read-only workspace's tabs aren't saved over home's. */
+function goAway() {
+  const st = useExplorer.getState();
+  home = stash();
+  useWorkspace.setState({ home: { rootDir: st.snapshot!.rootDir, name: st.snapshotName, branch: undefined } });
+  setTabsPersisted(false);
+}
+
 function drop() {
   home = undefined;
+  park(undefined);
   setTabsPersisted(true);
   useWorkspace.setState({ home: undefined });
+}
+
+/** Home on screen again: what it last read is what opens next time, and what changed while away is read. */
+function backHome(h: Stash, fresh?: Snapshot, freshName?: string) {
+  restore(h);
+  if (h.explorer.snapshotName) writeSetting(LAST_SNAPSHOT_KEY, h.explorer.snapshotName);
+  if (fresh && freshName && freshName !== h.explorer.snapshotName) {
+    useExplorer.setState({ snapshotName: freshName });
+    useExplorer.getState().followSnapshot(fresh, freshName, []);
+  } else if (h.stale && h.explorer.snapshot) void import("./projects.ts").then(({ read }) => read(h.explorer.snapshot!.rootDir, {}, true));
+}
+
+/** The kept read-only workspace's snapshot while home shows. */
+export const parkedSnapshot = (): Snapshot | undefined => parked?.explorer.snapshot;
+
+/** Lets the kept read-only workspace go (the status bar chip's ×). */
+export const dropParked = () => park(undefined);
+
+/** ⌃⇧G, as the menus show it. */
+export const FLIP_KEY = isMac ? "⌃⇧G" : "Ctrl+Shift+G";
+
+/** Whether ⌃⇧G has somewhere to go: a read-only workspace on screen, or one kept while home shows. */
+export const canFlip = () => !!parked || isAway(useExplorer.getState().snapshot);
+
+/**
+ * ⌃⇧G: between the project and the comparison (or branch view), neither let go. Away: the read-only
+ * workspace is parked as it is and home comes back. Home: the parked one comes back as it was left.
+ * Opened straight into a comparison (no home kept): the comparison is parked and the project's
+ * working tree read. False when there's nothing to flip to.
+ */
+export function flipWorkspace(): boolean {
+  const st = useExplorer.getState();
+  if (home) {
+    const h = home;
+    if (isScanning(st.scan) && st.scan?.path === h.explorer.snapshot?.rootDir) cancelScan();
+    const away = stash();
+    home = undefined;
+    setTabsPersisted(true);
+    useWorkspace.setState({ home: undefined });
+    park(away);
+    backHome(h);
+    return true;
+  }
+  if (parked) {
+    const p = parked;
+    park(undefined);
+    goAway();
+    restore(p);
+    return true;
+  }
+  if (st.snapshot && isAway(st.snapshot)) {
+    const dir = st.snapshot.rootDir;
+    park(stash());
+    void import("./projects.ts").then(({ openView }) => openView(dir, { kind: "worktree" }));
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -122,14 +216,7 @@ export function exitWorkspace(fresh?: Snapshot, freshName?: string) {
   const st = useExplorer.getState();
   if (isScanning(st.scan) && st.scan?.path === h.explorer.snapshot?.rootDir) cancelScan();
   drop();
-  useCodeEditor.setState({ ...h.code, results: undefined, peek: undefined, palette: undefined, rename: undefined });
-  useExplorer.setState({ ...h.explorer, menu: null, pending: undefined, focusId: undefined, fitIds: undefined, viewFocus: undefined });
-  if (h.explorer.snapshotName) writeSetting(LAST_SNAPSHOT_KEY, h.explorer.snapshotName);
-  // what changed meanwhile: a newer read swapped in as an edit would be, or the project read again
-  if (fresh && freshName && freshName !== h.explorer.snapshotName) {
-    useExplorer.setState({ snapshotName: freshName });
-    useExplorer.getState().followSnapshot(fresh, freshName, []);
-  } else if (h.stale && h.explorer.snapshot) void import("./projects.ts").then(({ read }) => read(h.explorer.snapshot!.rootDir, {}, true));
+  backHome(h, fresh, freshName);
 }
 
 /** Whether a read-only workspace is open over the project (Exit has somewhere to go). */

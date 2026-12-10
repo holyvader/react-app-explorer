@@ -2,7 +2,7 @@ import { realpathSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { Snapshot, SnapshotDiff } from "@rae/schema";
 import { diffSnapshots } from "./diff.ts";
-import { changedFiles, commitInfo, exportCommit, fetchRequest, GitError, mergeBase, repoOf, resolveRef } from "./git.ts";
+import { changedFiles, commitInfo, exportCommit, fetchRequest, GitError, mergeBase, readOnlyGit, repoOf, resolveRef } from "./git.ts";
 import { addTypes, type ScanOptions, scanStructure } from "./scan.ts";
 
 export interface DiffScanOptions extends ScanOptions {
@@ -31,7 +31,12 @@ export interface DiffScanOptions extends ScanOptions {
  * pass as asked, with the same diff. `rootDir` is the folder asked for; files are read from the
  * exported copies, never the checkout (unless `worktree` asks for it).
  */
-export async function scanDiff(input: string, opts: DiffScanOptions = {}): Promise<Snapshot> {
+export function scanDiff(input: string, opts: DiffScanOptions = {}): Promise<Snapshot> {
+  // nothing in here may change the repository: the guard refuses any git command that could
+  return readOnlyGit("a comparison", () => diffSnapshot(input, opts));
+}
+
+async function diffSnapshot(input: string, opts: DiffScanOptions): Promise<Snapshot> {
   const dir = realpathSync(input);
   const repo = await repoOf(dir);
   if (!repo) throw new GitError(`Not in a git repository: ${dir}`);
