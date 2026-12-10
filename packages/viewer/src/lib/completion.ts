@@ -12,7 +12,7 @@ import type { EditorView } from "@codemirror/view";
 import { rankCompletions, SECTIONS, sectionOf } from "@rae/schema/match";
 import type { CodeCompletion } from "./api.ts";
 
-export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string; /** A string value (inside quotes). */ value?: boolean; /** Its string's quote. */ quote?: string; /** A module path's part. */ path?: boolean };
+export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string; /** A string value (inside quotes). */ value?: boolean; /** Its string's quote. */ quote?: string; /** A module path's part. */ path?: boolean; /** A JSX attribute's name. */ attr?: boolean };
 
 /**
  * How much a name is used, for the list's order: each pick counts (kept, per the object's type
@@ -88,7 +88,7 @@ export function toOptions(items: readonly CodeCompletion[], word: string, more: 
 }
 
 function applyCompletion(view: EditorView, completion: Completion, from: number, to: number) {
-  const { item, owner, value, quote, path } = completion as RaeCompletion;
+  const { item, owner, value, path, attr } = completion as RaeCompletion;
   if (!value) notePick(owner, item.label);
   let end = to;
   if (picking.replaceWord) {
@@ -99,10 +99,15 @@ function applyCompletion(view: EditorView, completion: Completion, from: number,
   // a folder: `name/`, and its files listed at once (a `/` already there is stepped over)
   const folder = path && item.kind === "folder";
   const slash = folder && view.state.sliceDoc(end, end + 1) !== "/" ? "/" : "";
-  const text = (value ? escapeIn(item.insert ?? item.label, quote) : (item.insert ?? item.label)) + slash;
+  // (a value comes escaped for a string already: `say \"hi\"`)
+  const name = item.insert ?? item.label;
+  // a prop: `name=""` and its values listed, `name={}`; a boolean, or one of unknown type: the name
+  const tail = attr && item.kind === "property" ? attributeValue(item.type) : "";
+  const text = name + slash + tail;
   const spec = insertCompletionText(view.state, text, from, end);
-  view.dispatch({ ...spec, ...(folder && !slash ? { selection: { anchor: from + text.length + 1 } } : {}), annotations: pickedCompletion.of(completion), userEvent: "input.complete" });
-  if (folder) startCompletion(view);
+  const caret = folder && !slash ? from + text.length + 1 : tail ? from + name.length + 2 : undefined;
+  view.dispatch({ ...spec, ...(caret !== undefined ? { selection: { anchor: caret } } : {}), annotations: pickedCompletion.of(completion), userEvent: "input.complete" });
+  if (folder || tail === '=""') startCompletion(view);
   // not imported yet: the import too (the same undo step: history joins quick changes)
   if (item.import) {
     const change = importChange(view.state.doc, item.label, item.import, item.kind === "interface" || item.kind === "type", item.importDefault);
@@ -110,9 +115,19 @@ function applyCompletion(view: EditorView, completion: Completion, from: number,
   }
 }
 
-/** A value written inside a string of that quote: the quote and backslashes escaped. */
-export function escapeIn(value: string, quote = '"'): string {
-  return value.replace(/\\/g, "\\\\").replace(new RegExp(quote === "`" ? "`|\\$\\{" : quote, "g"), (m) => `\\${m}`);
+/**
+ * What a picked JSX attribute gets after its name, by its type: a string (or strings) `=""`, a
+ * boolean nothing (`disabled`), anything else `={}`; nothing when the type isn't known.
+ */
+export function attributeValue(type: string | undefined): "" | '=""' | "={}" {
+  if (!type) return "";
+  const t = type.replace(/ \| undefined$/, "").replace(/^undefined \| /, "");
+  if (t === "boolean" || t === "true" || t === "false") return "";
+  // (a long union comes cut: `"a" | "b" | "c…`, judged by its whole parts)
+  const parts = t.endsWith("…") ? t.split(" | ").slice(0, -1) : t.split(" | ");
+  if (!parts.length) return "";
+  if (parts.every((x) => x === "string" || /^"(?:[^"\\]|\\.)*"$/.test(x) || /^`[^`]*`$/.test(x))) return '=""';
+  return "={}";
 }
 
 /**

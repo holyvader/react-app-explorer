@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { closeCodeNav, codeRequest, completionsAt, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
+import { closeCodeNav, codeRequest, completionsAt, signatureHelp, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
 
 const root = join(import.meta.dir, "../../fixtures/next-app");
 
@@ -201,6 +201,38 @@ describe("code navigation (tsgo)", () => {
     const [first, second] = await Promise.all([completionsAt(dir, "a.ts", 2, 4, "p", "Fanc"), completionsAt(dir, "a.ts", 2, 4, "p", "Fanc")]);
     expect(first).toEqual({ items: [], incomplete: true });
     expect(second.items.length).toBeGreaterThan(0);
+    closeCodeNav();
+  }, 60_000);
+
+  test("parameter hints: the call around the caret, its overloads, the argument, optional and rest parameters, @param docs", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "rae-sig-"));
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, lib: ["es2022"] }, include: ["*.ts"] }));
+    writeFileSync(
+      join(dir, "a.ts"),
+      [
+        "/** Adds things.\n * @param a - the first\n * @param b the second */",
+        "function add(a: number, b?: string, ...rest: boolean[]): number { return a; }",
+        "function ov(x: string): string;",
+        "function ov(x: number, y: number): number;",
+        "function ov(x: unknown, y?: unknown) { return x; }",
+        "add(Math.max(1, 2), 'x');",
+        "ov(1, 2);",
+        "const z = 1;",
+        "",
+      ].join("\n"),
+    );
+    const outer = await signatureHelp(dir, "a.ts", 8, 21, "g");
+    expect(outer.signatures?.[0]).toMatchObject({ name: "add", returns: "number", docs: "Adds things.", params: [{ label: "a: number", docs: "the first" }, { label: "b?: string", docs: "the second" }, { label: "...rest: boolean[]" }] });
+    expect(outer).toMatchObject({ param: 1, line: 8, col: 4 });
+    // inside the inner call: Math.max, its second argument
+    const inner = await signatureHelp(dir, "a.ts", 8, 16, "g");
+    expect(inner.signatures?.[0]?.name).toBe("max");
+    expect(inner.param).toBe(1);
+    const ov = await signatureHelp(dir, "a.ts", 9, 6, "g");
+    expect(ov.signatures?.map((x) => x.params.map((p) => p.label).join(", "))).toEqual(["x: string", "x: number, y: number"]);
+    expect(ov).toMatchObject({ active: 1, param: 1 });
+    expect(await signatureHelp(dir, "a.ts", 10, 8, "g")).toEqual({});
+    expect((await codeRequest("signature", new URLSearchParams({ path: dir, file: "a.ts", line: "9", col: "3" }))).status).toBe(200);
     closeCodeNav();
   }, 60_000);
 

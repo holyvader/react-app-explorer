@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { SyntaxKind } from "typescript/ast";
 import { getNameOfDeclaration } from "typescript/ast/utils";
-import { API, type Project, type Snapshot as TsSnapshot, type Symbol as TsSymbol, SymbolFlags, type Type as TsType, TypeFormatFlags } from "typescript/async";
+import { API, type Project, type Signature as TsSignature, SignatureKind, type Snapshot as TsSnapshot, type Symbol as TsSymbol, SymbolFlags, type Type as TsType, TypeFormatFlags } from "typescript/async";
 import { type CompletionGroup, rankCompletions } from "@rae/schema/match";
 import { formatterFor, formatText } from "./formatter.ts";
 import { legacyConfigLayer } from "./tsconfigCompat.ts";
@@ -777,6 +777,113 @@ export function findUsages(root: string, file: string, line: number, col: number
   });
 }
 
+/** A call's signature for parameter hints: its parameters as written, with their docs. */
+export interface CodeSignature {
+  name: string;
+  params: { label: string; docs?: string }[];
+  returns?: string;
+  docs?: string;
+}
+
+/** Parameter hints at a position: the call's signatures (its overloads), the one that applies, the argument the caret is in. */
+export interface CodeSignatureHelp {
+  signatures?: CodeSignature[];
+  active?: number;
+  param?: number;
+  /** Where the call's arguments start (its `(`), for the hint to stay put while typing. */
+  line?: number;
+  col?: number;
+  error?: string;
+}
+
+const SIGNATURES_MAX = 12;
+
+/** The call (or `new`) whose argument list holds a position, innermost first; not its callee. */
+function callAt(sf: TsNode, offset: number): (TsNode & { expression: TsNode; arguments?: { pos: number; end: number } & readonly TsNode[] }) | undefined {
+  let n: TsNode | undefined = nodeAt(sf, Math.max(0, offset - 1));
+  for (; n; n = n.parent) {
+    if (n.kind !== SyntaxKind.CallExpression && n.kind !== SyntaxKind.NewExpression) continue;
+    const call = n as TsNode & { expression: TsNode; arguments?: { pos: number; end: number } & readonly TsNode[] };
+    const args = call.arguments;
+    // inside the parentheses: from just after `(` up to `)` (or the end, still typing)
+    if (args && offset >= args.pos && offset <= args.end) return call;
+  }
+  return undefined;
+}
+
+/**
+ * Parameter hints (VS Code's signature help, WebStorm's parameter info): the call around the caret,
+ * the overload TypeScript picked for it and the others, each parameter as `name?: type`, docs from
+ * the function's JSDoc and its `@param` tags, and which argument the caret is in.
+ */
+export function signatureHelp(root: string, file: string, line: number, col: number, rev?: string): Promise<CodeSignatureHelp> {
+  return serial(root, async () => {
+    try {
+      const { project, sf, offset, path } = await prepare(root, file, line, col, rev);
+      const call = callAt(sf, offset);
+      if (!call?.arguments) return {};
+      const { text, starts } = fileText(path);
+      // the argument: one more for each comma after an argument before the caret
+      let param = 0;
+      call.arguments.forEach((a, i) => {
+        if (a.end <= offset && text.slice(a.end, offset).trimStart().startsWith(",")) param = i + 1;
+      });
+      const { checker } = project;
+      const resolved = await checker.getResolvedSignature(call as never).catch(() => undefined);
+      const calleeType = await checker.getTypeAtLocation(call.expression as never).catch(() => undefined);
+      const all = calleeType ? await checker.getSignaturesOfType(calleeType, call.kind === SyntaxKind.NewExpression ? SignatureKind.Construct : SignatureKind.Call) : [];
+      const known = resolved && !(await checker.isUnknownSignature(resolved));
+      // the overloads, the resolved one in place of its uninstantiated self (`useState<number>`)
+      const sigs: TsSignature[] = all.slice(0, SIGNATURES_MAX);
+      let active = known ? sigs.findIndex((x) => x.id === resolved.id || (!!x.declaration && x.declaration.path === resolved.declaration?.path && x.declaration.index === resolved.declaration?.index)) : 0;
+      if (known && active < 0) {
+        sigs.unshift(resolved);
+        active = 0;
+      } else if (known) sigs[active] = resolved;
+      if (!sigs.length) return {};
+      // the callee's name and docs (`useState`, `router.push`: `push`)
+      let callee: TsNode | undefined = call.expression;
+      while (callee && callee.kind === SyntaxKind.PropertyAccessExpression) callee = (callee as TsNode & { name: TsNode }).name;
+      const name = (callee && nameOf(callee)) ?? text.slice(call.expression.getStart(sf), call.expression.end).slice(0, 40);
+      let sym = callee ? await checker.getSymbolAtLocation(callee as never).catch(() => undefined) : undefined;
+      if (sym && sym.flags & SymbolFlags.Alias) sym = (await checker.getAliasedSymbol(sym).catch(() => undefined)) ?? sym;
+      const docs = (sym && (await checker.getDocumentationCommentOfSymbol(sym).catch(() => ""))) || undefined;
+      const paramDocs = new Map<string, string>();
+      for (const t of sym ? await checker.getJsDocTagsOfSymbol(sym).catch(() => []) : []) {
+        const m = t.name === "param" && t.text ? /^\s*(?:\{[^}]*\}\s*)?\[?([\w$.]+)[^\s]*\s*(?:-\s*)?([\s\S]*)$/.exec(t.text) : null;
+        if (m && m[2]) paramDocs.set(m[1]!, m[2].trim());
+      }
+      const fmt = (t: TsType | undefined) => (t ? checker.typeToString(t, undefined, TypeFormatFlags.UseAliasDefinedOutsideCurrentScope).then(cut) : Promise.resolve("any"));
+      const signatures = await Promise.all(
+        sigs.map(async (sig): Promise<CodeSignature> => {
+          const ps = await sig.getParameters();
+          const types = ps.length ? await checker.getTypeOfSymbol([...ps]) : [];
+          const params = await Promise.all(
+            ps.map(async (p, i) => {
+              const decl = p.valueDeclaration && ((await p.valueDeclaration.resolve(project).catch(() => undefined)) as unknown as (TsNode & { questionToken?: unknown; initializer?: unknown; dotDotDotToken?: unknown }) | undefined);
+              const rest = !!decl?.dotDotDotToken || (sig.hasRestParameter && i === ps.length - 1);
+              const optional = !!decl?.questionToken || !!decl?.initializer;
+              // (`b?: string`, not `b?: string | undefined`)
+              const type = await fmt(types[i]);
+              return { label: `${rest ? "..." : ""}${p.name}${optional ? "?" : ""}: ${optional ? type.replace(/ \| undefined$/, "") : type}`, ...(paramDocs.get(p.name) ? { docs: paramDocs.get(p.name) } : {}) };
+            }),
+          );
+          return { name, params, returns: await fmt(await sig.getReturnType().catch(() => undefined)), ...(docs ? { docs } : {}) };
+        }),
+      );
+      // the same overload declared twice (lib.es2015's and lib.es2015.iterable's `Map`): once
+      const key = (x: CodeSignature) => `${x.params.map((q) => q.label).join(",")}=>${x.returns}`;
+      const activeKey = key(signatures[active]!);
+      const unique = signatures.filter((x, i) => i === active || (signatures.findIndex((y) => key(y) === key(x)) === i && key(x) !== activeKey));
+      active = unique.indexOf(signatures[active]!);
+      const open = lineAt(starts, call.arguments.pos);
+      return { signatures: unique, active, param, line: open + 1, col: call.arguments.pos - starts[open]! };
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+  });
+}
+
 /** What a name is: its declaration as TypeScript prints it (`const x: Foo`, `function f(a: string): void`), its docs and tags. */
 export interface CodeHover {
   name?: string;
@@ -1292,6 +1399,11 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
     const name = q.get("name");
     if (!name) return { status: 400, body: { error: "name is required" } };
     return { status: 200, body: await completionDetail(resolve(p.root), p.file, p.line, p.col, name, p.rev) };
+  }
+  if (op === "signature") {
+    const p = parseCodeNavQuery(q);
+    if ("error" in p) return { status: 400, body: p };
+    return { status: 200, body: await signatureHelp(resolve(p.root), p.file, p.line, p.col, p.rev) };
   }
   if (!isCodeOp(op)) return { status: 404, body: { error: "Not found" } };
   const p = parseCodeNavQuery(q);

@@ -31,6 +31,7 @@ import {
 import { tags as t } from "@lezer/highlight";
 import type { CodeCompletion, CodeHover, CodeProblem } from "./api.ts";
 import { completionClass, completionParts, picking, type RaeCompletion, toOptions } from "./completion.ts";
+import { type SignatureAsk, signatureHints } from "./signatureHelp.ts";
 import { typeView } from "./typeView.ts";
 import { isJsonFile, isScriptFile, isStyleFile } from "./codeFiles.ts";
 import { type CssVariable, styleCompletion } from "./cssValues.ts";
@@ -361,6 +362,8 @@ export interface CodeHooks {
   hover: (file: string, line: number, col: number) => Promise<CodeHover | undefined>;
   /** Completions for the word typed before a position (`more`: ⌃Space again). */
   completions: (file: string, line: number, col: number, word: string, more: boolean, signal: AbortSignal) => Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean }>;
+  /** Parameter hints at a position (the call around it). */
+  signature?: SignatureAsk;
   /** The docs panel of a completion row. */
   completionDetail: (file: string, line: number, col: number, name: string) => Promise<(CodeHover & { source?: string }) | undefined>;
   problems: (file: string, doc: Text) => Promise<CodeProblem[] | undefined>;
@@ -416,8 +419,11 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
       if (str) noValuesIn = r.items.length || r.incomplete ? undefined : stringKey(ctx.state, str.from);
     }
     const at = last!;
+    // a JSX attribute's name (no `=` after it yet): picked as `name=""` / `name={}`
+    const attr = !str && node.name === "JSXIdentifier" && node.parent?.name === "JSXAttribute" && node.parent.from === node.from && !/^[\w$-]*\s*=/.test(ctx.state.sliceDoc(word.to, word.to + 80));
     const options = toOptions(at.items, typed, more, mode, ctx.state.doc, at.owner).map((o) => ({
       ...o,
+      ...(attr ? { attr: true } : {}),
       ...(str ? { quote: str.quote, path: str.path } : {}),
       // docs beside the list: the name as resolved at the caret; one to import has only its module
       info: async () => {
@@ -519,6 +525,7 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     script ? autocompletion({ override: [complete], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts, optionClass: completionClass }) : [],
     style ? autocompletion({ override: [styleCompletion(/\.less$/i.test(file) ? lessCompletionSource : /\.s[ac]ss$/i.test(file) ? sassCompletionSource : cssCompletionSource, file, hooks.cssVariables)], activateOnTypingDelay: 60, maxRenderedOptions: 120, icons: false, addToOptions: completionParts }) : [],
     script || style ? Prec.highest([ctrlSpace, keymap.of(completionKeys)]) : [],
+    script && hooks.signature && !readOnly ? signatureHints(file, hooks.signature) : [],
     isJsonFile(file) && !readOnly ? linter(jsonParseLinter(), { delay: 250 }) : [],
     script ? linter(
       async (view) => {

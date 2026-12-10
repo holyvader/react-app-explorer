@@ -2,7 +2,7 @@ import { completionStatus } from "@codemirror/autocomplete";
 import { openSearchPanel } from "@codemirror/search";
 import { type EditorState, type Text, Transaction } from "@codemirror/state";
 import type { Command, EditorView, KeyBinding, ViewUpdate } from "@codemirror/view";
-import { type CodeHover, fetchCompletionDetail, fetchCompletions, fetchHover, fetchProblems, searchInFiles } from "./api.ts";
+import { type CodeHover, fetchCompletionDetail, fetchCompletions, fetchHover, fetchProblems, fetchSignature, searchInFiles } from "./api.ts";
 import { isStyleFile } from "./codeFiles.ts";
 import { type CssVariable, cssVariablesIn } from "./cssValues.ts";
 import {
@@ -229,6 +229,12 @@ export const editorHooks: CodeHooks = {
     await flushBuffers();
     const r = await fetchCompletions(st.snapshot.rootDir, file, line, col, word, more, st.snapshotName, signal);
     return { items: r.items ?? [], owner: r.owner, incomplete: r.incomplete };
+  },
+  signature: async (file, line, col, signal) => {
+    const st = useExplorer.getState();
+    if (!st.snapshot || !checkerAnswers(st.snapshot)) return undefined;
+    await flushBuffers();
+    return fetchSignature(st.snapshot.rootDir, file, line, col, st.snapshotName, signal);
   },
   completionDetail: async (file, line, col, name) => {
     const st = useExplorer.getState();

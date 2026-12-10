@@ -3,7 +3,7 @@ import { EditorState, Text } from "@codemirror/state";
 import { javascript } from "@codemirror/lang-javascript";
 import { syntaxTree } from "@codemirror/language";
 import { matchName, rankCompletions } from "@rae/schema/match";
-import { escapeIn, importChange, shortSource, toOptions } from "../src/lib/completion.ts";
+import { attributeValue, importChange, shortSource, toOptions } from "../src/lib/completion.ts";
 import { stringAt } from "../src/lib/codeMirror.ts";
 
 const apply = (src: string, name: string, mod: string, typeOnly = false, asDefault = false) => {
@@ -126,12 +126,15 @@ describe("iteration 2: paths, escaping, default imports, the matcher's worst cas
     expect(at('const m = require("re|");')).toEqual({ text: "re", path: true, from: 0 });
     expect(at('t("a/b|");')).toEqual({ text: "a/b", path: false, from: 0 });
   });
-  test("a value is escaped for its quote", () => {
-    expect(escapeIn('say "hi"', '"')).toBe('say \\"hi\\"');
-    expect(escapeIn("it's", "'")).toBe("it\\'s");
-    expect(escapeIn("a\\b", '"')).toBe("a\\\\b");
-    expect(escapeIn("${x}`", "`")).toBe("\\${x}\\`");
-    expect(escapeIn("plain", '"')).toBe("plain");
+  test("a picked prop gets its value's start by its type", () => {
+    expect(attributeValue('"sm" | "md"')).toBe('=""');
+    expect(attributeValue("string | undefined")).toBe('=""');
+    expect(attributeValue("`/${string}`")).toBe('=""');
+    expect(attributeValue("boolean | undefined")).toBe("");
+    expect(attributeValue("() => void")).toBe("={}");
+    expect(attributeValue("number")).toBe("={}");
+    expect(attributeValue(undefined)).toBe("");
+    expect(attributeValue('"primary" | "ghost" | "outl…')).toBe('=""');
   });
   test("a default export imports as `import Name from`, beside named ones, not twice", () => {
     expect(apply('import { a } from "./btn";\nx', "Fancy", "./btn", false, true)).toBe('import Fancy, { a } from "./btn";\nx');
