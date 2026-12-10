@@ -35,7 +35,7 @@ export function raePreviewHook(viewers: string[]): void {
   let inspect = true;
   let labels: "changed" | "all" | "none" = "changed";
   let hover: number | undefined;
-  let flash: { ids: number[]; until: number } | undefined;
+  let flash: { ids: number[]; until: number; tone?: "change" } | undefined;
   /** The element shown in the viewer's details: each of its instances outlined, until another is. */
   let selected = new Set<number>();
   /** The hover last told the viewer (id and box), so it's said once per change. */
@@ -219,6 +219,7 @@ export function raePreviewHook(viewers: string[]): void {
     .box[data-plain] { border: 1px dashed rgba(90, 110, 140, .55); }
     .box[data-hover] { border: 2px solid #3b82f6; background: rgba(59, 130, 246, .08); }
     .box[data-flash] { border: 2px solid #3b82f6; background: rgba(59, 130, 246, .16); }
+    .box[data-flash=change] { border: 2px solid #e8890c; background: rgba(232, 137, 12, .16); }
     .box[data-selected] { border: 2px solid #3b82f6; box-shadow: 0 0 0 3px rgba(59, 130, 246, .18); }
     .tag { position: absolute; left: -2px; top: -2px; transform: translateY(-100%); display: inline-flex; align-items: center; gap: 4px;
       font: 500 10.5px/16px ui-sans-serif, system-ui, sans-serif; padding: 0 5px; border-radius: 3px 3px 3px 0; white-space: nowrap;
@@ -275,7 +276,7 @@ export function raePreviewHook(viewers: string[]): void {
         const box = document.createElement("div");
         box.className = "box";
         if (d.kind === "hover") box.dataset.hover = "";
-        else if (d.kind === "flash") box.dataset.flash = "";
+        else if (d.kind === "flash") box.dataset.flash = flash?.tone ?? "";
         else if (d.kind === "selected") box.dataset.selected = "";
         else if (change) box.dataset.change = change;
         else box.dataset.plain = "";
@@ -417,9 +418,10 @@ export function raePreviewHook(viewers: string[]): void {
       paint();
     } else if (m.type === "highlight") {
       const ids = (m.ids as number[]).filter((id) => insts.has(id));
-      flash = { ids, until: Date.now() + 1600 };
+      // Claude's changes flash in the diff's colour and never move the page (tone "change", scroll false)
+      flash = { ids, until: Date.now() + 1600, ...(m.tone === "change" ? { tone: "change" as const } : {}) };
       const first = ids.map((id) => insts.get(id)!).map(rectOf).find(Boolean);
-      if (first && (first.top < 0 || first.bottom > innerHeight)) scrollBy({ top: first.top - innerHeight / 3, behavior: "smooth" });
+      if (m.scroll !== false && first && (first.top < 0 || first.bottom > innerHeight)) scrollBy({ top: first.top - innerHeight / 3, behavior: "smooth" });
       paint();
       setTimeout(paint, 1700);
     }

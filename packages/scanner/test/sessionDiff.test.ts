@@ -204,3 +204,41 @@ describe("discardChanges never deletes a folder", () => {
     expect(existsSync(join(dir, "src/Old.tsx/precious.log"))).toBe(true);
   });
 });
+
+describe("discardChanges: only some files", () => {
+  test("restores only the files asked for; unknown or ../ paths restore nothing", async () => {
+    const { readFileSync, existsSync } = await import("node:fs");
+    const { dir, file } = await project("only", true);
+    const b = await createBaseline(dir, file);
+    const app = readFileSync(join(dir, "src/App.tsx"), "utf8");
+    const old = readFileSync(join(dir, "src/Old.tsx"), "utf8");
+    put(dir, "src/App.tsx", app + "// x\n");
+    put(dir, "src/Old.tsx", old + "// y\n");
+    put(dir, "src/New.tsx", component("New"));
+    const { discardChanges, parseDiscardFiles } = await import("../src/sessionDiff.ts");
+    expect(await discardChanges(b, ["../only/src/App.tsx", "nope.ts", "/etc/passwd"])).toEqual([]);
+    expect(readFileSync(join(dir, "src/App.tsx"), "utf8")).toBe(app + "// x\n");
+    expect(await discardChanges(b, ["src/App.tsx"])).toEqual(["src/App.tsx"]);
+    expect(readFileSync(join(dir, "src/App.tsx"), "utf8")).toBe(app);
+    expect(readFileSync(join(dir, "src/Old.tsx"), "utf8")).toBe(old + "// y\n");
+    expect(existsSync(join(dir, "src/New.tsx"))).toBe(true);
+    expect(await discardChanges(b, ["src/New.tsx"])).toEqual(["src/New.tsx"]);
+    expect(existsSync(join(dir, "src/New.tsx"))).toBe(false);
+    expect(parseDiscardFiles(undefined)).toBeUndefined();
+    expect(parseDiscardFiles("x")).toHaveProperty("error");
+    expect(parseDiscardFiles([1])).toHaveProperty("error");
+    expect(parseDiscardFiles(["a"])).toEqual(["a"]);
+  });
+
+  test("either side of a rename matches", async () => {
+    const { readFileSync, existsSync, renameSync } = await import("node:fs");
+    const { dir, file } = await project("only-rename", true);
+    const b = await createBaseline(dir, file);
+    const old = readFileSync(join(dir, "src/Old.tsx"), "utf8");
+    renameSync(join(dir, "src/Old.tsx"), join(dir, "src/Older.tsx"));
+    const { discardChanges } = await import("../src/sessionDiff.ts");
+    expect(await discardChanges(b, ["src/Older.tsx"])).toEqual(["src/Old.tsx"]);
+    expect(readFileSync(join(dir, "src/Old.tsx"), "utf8")).toBe(old);
+    expect(existsSync(join(dir, "src/Older.tsx"))).toBe(false);
+  });
+});

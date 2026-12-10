@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
+import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { query as sdkQuery, type CanUseTool, type HookCallback, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { AgentEvent, AgentStatus, Snapshot } from "@rae/schema";
+import type { AgentEvent, AgentMode, AgentStatus, AgentTodo, Snapshot } from "@rae/schema";
+import { builtinFor } from "./agentLibrary.ts";
+import { fakeAgentOn, fakeQuery } from "./fakeAgent.ts";
 import { pickSnapshot, type RefreshResult } from "./refresh.ts";
 import { createBaseline, getBaseline, sessionDiff, type Baseline } from "./sessionDiff.ts";
 
@@ -53,8 +55,9 @@ const isExecutable = (p: string) => {
 
 let found: { claude: string | null; error?: string } | undefined;
 
-/** The `claude` executable: `RAE_CLAUDE_PATH`, else the first on PATH or in the usual install folders. Cached; `refresh` looks again. */
+/** The `claude` executable: `RAE_CLAUDE_PATH`, else the first on PATH or in the usual install folders. Cached; `refresh` looks again. With RAE_FAKE_AGENT=1: "fake" (tests). */
 export function findClaude(refresh = false): { claude: string | null; error?: string } {
+  if (fakeAgentOn()) return { claude: "fake" };
   if (found && !refresh) return found;
   const exe = process.platform === "win32" ? "claude.exe" : "claude";
   const env = process.env.RAE_CLAUDE_PATH;
@@ -80,7 +83,87 @@ export interface AgentRequest {
   snapshot?: string;
   /** The conversation's baseline (a `baseline` event's id): refreshes carry Claude's changes since then. */
   baseline?: string;
+  /** Ask (read only), Plan (plan mode) or Edit (default: edits in the project go ahead). */
+  mode?: AgentMode;
+  /** A subagent to run the turn as (a built-in, or a `.claude/agents` file's name). */
+  agent?: string;
+  /** Skills switched off for this project (Settings.skillOverrides: "off"). */
+  skillsOff?: string[];
 }
+
+/** Tools Claude may never use from here: its questions need a UI of their own (not there yet), so it asks in its reply. */
+const ALWAYS_DISALLOWED = ["AskUserQuestion"];
+/** Ask mode: nothing that writes or runs (MCP tools that write still ask through the permission prompt). */
+const ASK_DISALLOWED = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash"];
+
+/** The SDK options a request's mode, agent and skills set (merged into the turn's options). */
+export function modeOptions(req: Pick<AgentRequest, "mode" | "agent" | "skillsOff">, dir: string, home?: string): Partial<Options> {
+  const mode = req.mode ?? "edit";
+  const builtin = req.agent ? builtinFor(dir, req.agent, home) : undefined;
+  return {
+    permissionMode: mode === "ask" ? "default" : mode === "plan" ? "plan" : "acceptEdits",
+    disallowedTools: [...ALWAYS_DISALLOWED, ...(mode === "ask" ? ASK_DISALLOWED : [])],
+    ...(req.agent ? { agent: req.agent } : {}),
+    ...(builtin ? { agents: { [builtin.name]: { description: builtin.description, prompt: builtin.prompt, ...(builtin.tools ? { tools: builtin.tools } : {}), ...(builtin.model ? { model: builtin.model } : {}) } } } : {}),
+    ...(req.skillsOff?.length ? { settings: { skillOverrides: Object.fromEntries(req.skillsOff.map((n) => [n, "off" as const])) } } : {}),
+  };
+}
+
+/** The most of a plan file read. */
+export const PLAN_FILE_MAX = 256 * 1024;
+export const PLAN_FALLBACK = "Claude finished planning. Ask it to show the plan.";
+
+/** Where Claude Code writes plans for a project: `plansDirectory` from its settings (project local, project, user), else ~/.claude/plans. */
+export function plansDirectoryFor(project: string, home: string = homedir()): string {
+  let root = project;
+  try {
+    root = realpathSync(project);
+  } catch {
+    /* as given */
+  }
+  for (const file of [join(root, ".claude", "settings.local.json"), join(root, ".claude", "settings.json"), join(home, ".claude", "settings.json")]) {
+    try {
+      const v = (JSON.parse(readFileSync(file, "utf8")) as { plansDirectory?: unknown }).plansDirectory;
+      if (typeof v === "string" && v.trim()) return isAbsolute(v) ? v : resolve(root, v.replace(/^~(?=\/|$)/, home));
+    } catch {
+      /* none there */
+    }
+  }
+  return join(home, ".claude", "plans");
+}
+
+/**
+ * The text of a finished plan, from the first that has it: the tool input's `plan` (older CLIs and the
+ * fake agent), the newest `*.md` in the plans folder written since the turn started, the turn's last
+ * text, or a line saying so.
+ */
+export function resolvePlanText(input: unknown, at: { plansDir?: string; turnStart: number; lastText?: string }): string {
+  const plan = (input && typeof input === "object" ? (input as Record<string, unknown>).plan : undefined);
+  if (typeof plan === "string" && plan.trim()) return plan;
+  if (at.plansDir) {
+    let best: { file: string; mtime: number } | undefined;
+    try {
+      for (const name of readdirSync(at.plansDir)) {
+        if (!name.endsWith(".md")) continue;
+        const file = join(at.plansDir, name);
+        const st = lstatSync(file);
+        if (!st.isFile() || st.size > PLAN_FILE_MAX || st.mtimeMs < at.turnStart) continue;
+        if (!best || st.mtimeMs > best.mtime) best = { file, mtime: st.mtimeMs };
+      }
+      if (best) {
+        const text = readFileSync(best.file, "utf8");
+        if (text.trim()) return text;
+      }
+    } catch {
+      /* no plans folder */
+    }
+  }
+  if (at.lastText?.trim()) return at.lastText;
+  return PLAN_FALLBACK;
+}
+
+/** What a turn's plan card tells Claude while the user reads it. */
+export const PLAN_DENY = "Shown to the user in React App Explorer. Wait for their next message.";
 
 /** Reads the open snapshot's project again (the host's way: in-process, or the scanner CLI). */
 export type Refresher = (types: boolean) => Promise<RefreshResult & { diff?: Snapshot["diff"] }>;
@@ -156,7 +239,7 @@ interface Session {
 let current: Session | undefined;
 
 export function agentStatus(): AgentStatus {
-  return { ...findClaude(), ...(current ? { running: current.dir } : {}) };
+  return { ...findClaude(), ...(current ? { running: current.dir } : {}), ...(fakeAgentOn() ? { fake: true } : {}) };
 }
 
 /** The folder a session is running in, if one is (a second one is refused). */
@@ -217,6 +300,19 @@ export function summarize(dir: string, tool: string, input: unknown): string {
   }
 }
 
+/** A TodoWrite call's list. */
+export function todosOf(input: unknown): AgentTodo[] {
+  const list = (input && typeof input === "object" ? (input as { todos?: unknown }).todos : undefined) ?? [];
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, 100).flatMap((t): AgentTodo[] => {
+    const o = (t && typeof t === "object" ? t : {}) as Record<string, unknown>;
+    const text = typeof o.content === "string" ? o.content : typeof o.text === "string" ? o.text : "";
+    if (!text) return [];
+    const status = o.status === "completed" || o.status === "in_progress" ? o.status : "pending";
+    return [{ text: clip(text, 300), status }];
+  });
+}
+
 /** Turns one SDK message into the events the viewer gets (the main agent's only). */
 export function toEvents(dir: string, m: SDKMessage): AgentEvent[] {
   if (m.type === "system" && m.subtype === "init") return [{ type: "session", sessionId: m.session_id, model: m.model, cwd: m.cwd, permissionMode: m.permissionMode }];
@@ -230,6 +326,9 @@ export function toEvents(dir: string, m: SDKMessage): AgentEvent[] {
     const out: AgentEvent[] = [];
     for (const b of m.message.content) {
       if (b.type === "text" && b.text) out.push({ type: "text", text: b.text });
+      else if (b.type === "tool_use" && b.name === "TodoWrite") out.push({ type: "todos", items: todosOf(b.input) });
+      // the plan card says it (canUseTool)
+      else if (b.type === "tool_use" && b.name === "ExitPlanMode") continue;
       else if (b.type === "tool_use") out.push({ type: "tool", id: b.id, name: b.name, summary: summarize(dir, b.name, b.input) });
     }
     return out;
@@ -288,8 +387,22 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
   opts.signal?.addEventListener("abort", onOuterAbort);
   if (opts.signal?.aborted) session.abort.abort();
 
-  // Questions the permission mode leaves to the user: asked in the viewer, answered over HTTP.
-  const canUseTool: CanUseTool = (toolName, input, { signal, toolUseID, blockedPath, title }) =>
+  const turnStart = Date.now();
+  /** The turn's last text (a plan's fallback). */
+  let lastText: string | undefined;
+  /** A plan was shown: the turn ends as "Plan ready", whatever follows. */
+  let planned = false;
+  // Questions the permission mode leaves to the user: asked in the viewer, answered over HTTP. Plan
+  // mode's ExitPlanMode isn't one: its plan becomes a card, and the turn stops there.
+  const canUseTool: CanUseTool = async (toolName, input, ctx) => {
+    if (toolName === "ExitPlanMode") {
+      planned = true;
+      emit({ type: "plan", id: ctx.toolUseID || randomUUID(), text: resolvePlanText(input, { plansDir: plansDirectoryFor(dir), turnStart, lastText }) });
+      return { behavior: "deny", message: PLAN_DENY, interrupt: true };
+    }
+    return ask(toolName, input, ctx);
+  };
+  const ask: CanUseTool = (toolName, input, { signal, toolUseID, blockedPath, title }) =>
     new Promise((ok) => {
       const id = toolUseID || randomUUID();
       const settle = (allowed: boolean, message?: string) => {
@@ -407,15 +520,14 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
 
   const options: Options = {
     cwd: dir,
-    pathToClaudeCodeExecutable: claude,
+    ...(claude !== "fake" ? { pathToClaudeCodeExecutable: claude } : {}),
     abortController: session.abort,
-    permissionMode: "acceptEdits",
     canUseTool,
     hooks: { PostToolUse: [{ matcher: [...EDIT_TOOLS].join("|"), hooks: [onEdited] }] },
     includePartialMessages: true,
     systemPrompt: { type: "preset", preset: "claude_code", append: APPEND_PROMPT },
-    // Claude's questions need a UI of their own (not there yet): it asks in its reply instead.
-    disallowedTools: ["AskUserQuestion"],
+    // mode, agent, skills (Claude's questions are always disallowed: it asks in its reply instead)
+    ...modeOptions(req, dir),
     ...(req.resume ? { resume: req.resume } : {}),
     ...(req.model ? { model: req.model } : {}),
     stderr: (line: string) => log(`agent stderr: ${line.trimEnd()}`),
@@ -425,15 +537,30 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
   const t0 = Date.now();
   let resulted = false;
   try {
-    for await (const m of (opts.query ?? sdkQuery)({ prompt: req.prompt, options })) {
+    const query = opts.query ?? (claude === "fake" ? fakeQuery : sdkQuery);
+    for await (const m of query({ prompt: req.prompt, options })) {
       for (const e of toEvents(dir, m)) {
-        if (e.type === "result") resulted = true;
-        emit(e);
+        if (e.type === "text") lastText = e.text;
+        if (e.type === "result") {
+          if (resulted) continue;
+          resulted = true;
+          // after a plan, the interrupting deny may end the turn as an error: it's a plan ready, not a failure
+          if (planned && !e.ok) {
+            emit({ ...e, ok: true, text: "Plan ready" });
+            continue;
+          }
+        }
+        if (e.type === "session" && req.agent) emit({ ...e, agent: req.agent });
+        else emit(e);
       }
     }
-    if (session.abort.signal.aborted) emit({ type: "cancelled" });
+    if (planned && !resulted) emit({ type: "result", ok: true, text: "Plan ready", sessionId: "", turns: 0, costUsd: 0, ms: Date.now() - t0 });
+    else if (session.abort.signal.aborted) emit({ type: "cancelled" });
   } catch (e) {
-    if (session.abort.signal.aborted) emit({ type: "cancelled" });
+    if (planned) {
+      if (!resulted) emit({ type: "result", ok: true, text: "Plan ready", sessionId: "", turns: 0, costUsd: 0, ms: Date.now() - t0 });
+      log(`agent: ended after the plan: ${(e as Error).message}`);
+    } else if (session.abort.signal.aborted) emit({ type: "cancelled" });
     // after an error result the SDK throws too: the result already said why
     else if (resulted) log(`agent: ended with an error result: ${(e as Error).message}`);
     else {
@@ -470,6 +597,9 @@ export function parseAgentRequest(body: unknown): AgentRequest | { error: string
   if (b.model !== undefined && (typeof b.model !== "string" || !/^\w[\w.[\]-]{0,99}$/.test(b.model))) return { error: "model must be a model name" };
   if (b.snapshot !== undefined && (typeof b.snapshot !== "string" || !/^[\w.-]+\.json$/.test(b.snapshot) || b.snapshot === "index.json")) return { error: "snapshot must be a snapshot file name" };
   if (b.baseline !== undefined && (typeof b.baseline !== "string" || !/^[0-9a-f-]{36}$/.test(b.baseline))) return { error: "baseline must be a baseline id" };
+  if (b.mode !== undefined && b.mode !== "ask" && b.mode !== "plan" && b.mode !== "edit") return { error: "mode must be ask, plan or edit" };
+  if (b.agent !== undefined && (typeof b.agent !== "string" || !ENTRY_NAME.test(b.agent))) return { error: "agent must be an agent name" };
+  if (b.skillsOff !== undefined && (!Array.isArray(b.skillsOff) || b.skillsOff.length > 100 || !b.skillsOff.every((n) => typeof n === "string" && ENTRY_NAME.test(n)))) return { error: "skillsOff must be up to 100 skill names" };
   return {
     path: b.path,
     prompt: b.prompt,
@@ -477,5 +607,11 @@ export function parseAgentRequest(body: unknown): AgentRequest | { error: string
     ...(b.model ? { model: b.model as string } : {}),
     ...(b.snapshot ? { snapshot: b.snapshot as string } : {}),
     ...(b.baseline ? { baseline: b.baseline as string } : {}),
+    ...(b.mode ? { mode: b.mode as AgentMode } : {}),
+    ...(b.agent ? { agent: b.agent as string } : {}),
+    ...((b.skillsOff as string[] | undefined)?.length ? { skillsOff: b.skillsOff as string[] } : {}),
   };
 }
+
+/** An agent's or skill's name in a request (`plugin:name` too): never an option, never a path. */
+const ENTRY_NAME = /^[a-z0-9][a-z0-9:_-]{0,63}$/;

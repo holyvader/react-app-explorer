@@ -23,9 +23,10 @@ import { refreshSnapshot } from "@rae/scanner/refresh";
 import { startPreview } from "@rae/scanner/preview";
 import { freePort, portListeners } from "@rae/scanner/ports";
 import { SCAN_VERSION } from "@rae/scanner/version";
-import { discardChanges, getBaseline } from "@rae/scanner/session-diff";
+import { discardChanges, getBaseline, parseDiscardFiles } from "@rae/scanner/session-diff";
 import { projectChanges, revertProject } from "@rae/scanner/revert";
 import { parseHistory, readHistory, writeHistory } from "@rae/scanner/agent-history";
+import { libraryRequest } from "@rae/scanner/agent-library";
 
 const { values } = parseArgs({
   options: {
@@ -547,18 +548,26 @@ async function api(req: Request, url: URL): Promise<Response> {
       return json({ error: (e as Error).message }, 413);
     }
   }
+  // The agents and skills Claude Code reads for a project (scanner/src/agentLibrary.ts): list, save, delete
+  if (path === "/api/agent/library" || path.startsWith("/api/agent/library/")) {
+    const body = req.method === "POST" ? await req.json().catch(() => undefined) : undefined;
+    const r = libraryRequest(path.slice("/api/agent/library".length), req.method, url.searchParams, req.headers.get("content-type") ?? "", body, { running: agentRunning() });
+    return json(r.body, r.status);
+  }
   // Discard: the files Claude changed in a conversation put back as they were (its baseline, in this server's memory)
   if (path === "/api/agent/discard") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
-    const body = (await req.json().catch(() => ({}))) as { path?: unknown; baseline?: unknown };
+    const body = (await req.json().catch(() => ({}))) as { path?: unknown; baseline?: unknown; files?: unknown };
     if (typeof body.path !== "string" || typeof body.baseline !== "string") return json({ error: "path and baseline are required" }, 400);
+    const files = parseDiscardFiles(body.files);
+    if (files && "error" in files) return json(files, 400);
     if (agentRunning()) return json({ error: "Claude is still working: stop it first" }, 409);
     if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
     const baseline = getBaseline(body.baseline, resolve(body.path));
     if (!baseline) return json({ error: "That conversation's starting point is gone (the app restarted): nothing to discard against" }, 404);
     try {
-      const restored = await discardChanges(baseline);
+      const restored = await discardChanges(baseline, files);
       log(`agent: discarded ${restored.length} file(s) in ${baseline.dir}`);
       return json({ restored });
     } catch (e) {

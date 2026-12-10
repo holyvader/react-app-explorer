@@ -10,7 +10,8 @@ import { startPreview } from "../scanner/src/preview/proxy.ts";
 import { freePort, portListeners } from "../scanner/src/ports.ts";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent } from "../scanner/src/agent.ts";
 import type { RefreshResult } from "../scanner/src/refresh.ts";
-import { discardChanges, getBaseline } from "../scanner/src/sessionDiff.ts";
+import { discardChanges, getBaseline, parseDiscardFiles } from "../scanner/src/sessionDiff.ts";
+import { libraryRequest } from "../scanner/src/agentLibrary.ts";
 import { projectChanges, revertProject } from "../scanner/src/revert.ts";
 import { parseHistory, readHistory, writeHistory } from "../scanner/src/agentHistory.ts";
 import { upgradeIndex } from "../scanner/src/snapshotIndex.ts";
@@ -75,7 +76,8 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   POST /api/scripts/run {path, script} / stop {id} / dismiss {id} (a finished run forgotten); GET /api/scripts/log?id=…&from=… → output (NDJSON)
  *   GET /api/agent → AgentStatus; POST /api/agent {path, prompt, resume?, model?, snapshot?} → Claude Code (NDJSON
  *                    AgentEvents; `snapshot` is read again as files change: `bun cli.ts --refresh`)
- *   POST /api/agent/permission {id, allow, message?} / stop {} / discard {path, baseline} → { restored }
+ *   POST /api/agent/permission {id, allow, message?} / stop {} / discard {path, baseline, files?} → { restored }
+ *   GET /api/agent/library?path= → AgentLibrary; POST /api/agent/library/save | delete (agentLibrary.ts)
  *   GET /api/agent/history?path= / PUT {path, history}: the Claude panel's conversations, per project
  * Directory comes from RAE_SNAPSHOTS (absolute, or relative to the repo root).
  * Dev-only and local: it exposes the filesystem to the page, so never deploy this server.
@@ -388,6 +390,19 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
             return json(res, 413, { error: (e as Error).message });
           }
         }
+        // the agents and skills Claude Code reads (scanner/src/agentLibrary.ts): routed before the POST-only check (its GET lists)
+        if (url.pathname === "/library" || url.pathname.startsWith("/library/")) {
+          let body: unknown;
+          if (req.method === "POST") {
+            try {
+              body = JSON.parse(await readBody(req));
+            } catch {
+              body = undefined;
+            }
+          }
+          const r = libraryRequest(url.pathname.slice("/library".length), req.method, url.searchParams, req.headers["content-type"] ?? "", body, { running: agentRunning() });
+          return json(res, r.status, r.body);
+        }
         if (top && req.method === "GET") {
           if (url.searchParams.has("refresh")) findClaude(true);
           return json(res, 200, agentStatus());
@@ -403,12 +418,14 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
         if (url.pathname === "/stop") return json(res, 200, { stopped: stopAgent() });
         if (url.pathname === "/discard") {
           if (typeof body.path !== "string" || typeof body.baseline !== "string") return json(res, 400, { error: "path and baseline are required" });
+          const files = parseDiscardFiles(body.files);
+          if (files && "error" in files) return json(res, 400, files);
           if (agentRunning()) return json(res, 409, { error: "Claude is still working: stop it first" });
           if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
           const baseline = getBaseline(body.baseline, resolve(body.path));
           if (!baseline) return json(res, 404, { error: "That conversation's starting point is gone (the server restarted): nothing to discard against" });
           try {
-            return json(res, 200, { restored: await discardChanges(baseline) });
+            return json(res, 200, { restored: await discardChanges(baseline, files) });
           } catch (e) {
             return json(res, 400, { error: (e as Error).message });
           }

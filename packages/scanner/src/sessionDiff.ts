@@ -175,8 +175,11 @@ async function rawChanges(root: string, a: string, b: string): Promise<RawChange
  * (the baseline commit against the working tree), never taken from the page. Nothing is written or
  * removed through a symlinked folder or outside the project: such a path is refused and listed in the
  * error. Needs a git baseline. Returns the paths put back (relative to the project).
+ *
+ * `only`: just these files (project-relative paths, either side of a rename). A path asked for is only
+ * ever compared with what changed, never joined into a path: unknown ones put nothing back.
  */
-export async function discardChanges(b: Baseline): Promise<string[]> {
+export async function discardChanges(b: Baseline, only?: readonly string[]): Promise<string[]> {
   if (!b.sha || !b.repoRoot) throw new Error("Discarding needs a git repository: this project isn't in one");
   const root = b.repoRoot;
   const projectReal = real(b.dir);
@@ -253,9 +256,11 @@ export async function discardChanges(b: Baseline): Promise<string[]> {
 
   const done: string[] = [];
   const short = (p: string) => p.slice(prefix.length);
+  const wanted = only ? new Set(only) : undefined;
   for (const f of await rawChanges(root, b.sha, now)) {
     const touched = [f.path, ...(f.from ? [f.from] : [])].filter(inside);
     if (!touched.length) continue;
+    if (wanted && !touched.some((p) => wanted.has(short(p)))) continue;
     // submodules are other repositories: never touched here
     if (f.baseMode === "160000" || f.headMode === "160000") {
       refused.push(...touched.map(short));
@@ -276,4 +281,11 @@ export async function discardChanges(b: Baseline): Promise<string[]> {
   }
   if (refused.length) throw new Error(`Put back ${done.length} ${done.length === 1 ? "file" : "files"}, but not these: a symbolic link, a folder or a submodule is in the way, or they're outside the project (${refused.join(", ")}). Check them by hand.`);
   return done;
+}
+
+/** A discard request's `files` (optional): project-relative paths, compared only. */
+export function parseDiscardFiles(files: unknown): string[] | undefined | { error: string } {
+  if (files === undefined) return undefined;
+  if (!Array.isArray(files) || files.length > 5000 || !files.every((f) => typeof f === "string" && f.length < 4096)) return { error: "files must be a list of paths" };
+  return files as string[];
 }

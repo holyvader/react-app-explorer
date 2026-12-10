@@ -493,7 +493,7 @@ export type ScanEvent =
  */
 export type AgentEvent =
   /** The session started (or resumed): its id continues it later (`resume`). */
-  | { type: "session"; sessionId: string; model: string; cwd: string; permissionMode: string }
+  | { type: "session"; sessionId: string; model: string; cwd: string; permissionMode: string; agent?: string }
   | { type: "delta"; text: string }
   | { type: "text"; text: string }
   /** A tool call: `summary` is a short, readable form of its input (a path, a command). */
@@ -526,7 +526,51 @@ export type AgentEvent =
   | { type: "result"; ok: boolean; text: string; sessionId: string; turns: number; costUsd: number; ms: number }
   | { type: "error"; message: string }
   | { type: "cancelled" }
+  /** Claude finished planning (plan mode's ExitPlanMode): the plan, shown as a card; the turn then ends as "Plan ready". */
+  | { type: "plan"; id: string; text: string }
+  /** Claude's task list (TodoWrite), whole each time. */
+  | { type: "todos"; items: AgentTodo[] }
   | { type: "done" };
+
+/** How a turn may act: Ask (read only), Plan (plan mode), Edit (edits in the project go ahead). */
+export type AgentMode = "ask" | "plan" | "edit";
+
+/** A subagent Claude Code can run: a built-in of the app, or a `.claude/agents/<name>.md` file (project or user). */
+export interface AgentDef {
+  name: string;
+  description: string;
+  source: "builtin" | "project" | "user";
+  model?: string;
+  tools?: string[];
+  prompt: string;
+  /** The file it was read from (project and user ones). */
+  file?: string;
+  /** Frontmatter keys kept as written (not a single-line value the form can edit): shown read-only, never rewritten. */
+  locked?: string[];
+}
+
+/** A skill (`.claude/skills/<name>/SKILL.md`, project or user). */
+export interface SkillDef {
+  name: string;
+  description: string;
+  source: "project" | "user";
+  file: string;
+  body?: string;
+}
+
+/** GET /api/agent/library: the agents and skills Claude Code reads for a project. */
+export interface AgentLibrary {
+  agents: AgentDef[];
+  skills: SkillDef[];
+  /** Some entries were left out (over 200 of a kind, or a file over 256 KB). */
+  truncated?: boolean;
+}
+
+/** One entry of Claude's task list. */
+export interface AgentTodo {
+  text: string;
+  status: "pending" | "in_progress" | "completed";
+}
 
 /**
  * One conversation with Claude about a project, as kept with the project (GET / PUT
@@ -543,6 +587,8 @@ export interface AgentConversationRecord {
   sessionId?: string;
   baseline?: { id: string; at: string; sha?: string };
   changed?: string[];
+  /** Claude's last task list. */
+  todos?: AgentTodo[];
 }
 
 /** A project's conversations: the one going on, and the ones before it (newest first). */
@@ -558,6 +604,8 @@ export interface AgentStatus {
   error?: string;
   /** The project a session is running in, if one is. */
   running?: string;
+  /** The fake agent answers (RAE_FAKE_AGENT=1, for tests): no Claude Code is started. */
+  fake?: boolean;
 }
 
 /** An uncommitted change in a project folder (GET /api/git/changes): what "Revert all changes" would undo. */
@@ -786,6 +834,7 @@ export type PreviewToPage =
   | { rae: "preview"; type: "marks"; marks: PreviewMark[]; inspect: boolean; labels: "changed" | "all" | "none" }
   /** The address bar's Back / Forward: the page's own history. */
   | { rae: "preview"; type: "history"; go: -1 | 1 }
-  | { rae: "preview"; type: "highlight"; ids: number[] }
+  /** Flashes instances: `tone: "change"` in the diff colour (Claude's edits), `scroll: false` leaves the page where it is. */
+  | { rae: "preview"; type: "highlight"; ids: number[]; tone?: "change"; scroll?: boolean }
   /** The element shown in the details: its instances outlined until another (none: `[]`). */
   | { rae: "preview"; type: "select"; ids: number[] };
