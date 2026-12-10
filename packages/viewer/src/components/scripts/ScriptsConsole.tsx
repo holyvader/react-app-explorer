@@ -1,14 +1,14 @@
 import { ActionIconButton, Box, chakra, Flex, Link, Text, textPx } from "@rae/design-system";
-import { IconChevronDown, IconClose, IconOpen, IconPlay, IconRestart, IconStop } from "@rae/design-system/icons";
+import { IconClose, IconOpen, IconPlay, IconRestart, IconStop } from "@rae/design-system/icons";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { firstScript, isInstall, portOf, type RunView, runWords, scriptLabel, scriptPort, useScripts } from "../../lib/scripts.ts";
 import { FreePortButton } from "./FreePort.tsx";
 import "./scripts.css";
 
 /*
- * The Scripts console: a sheet rising from the canvas's status bar, over the diagram. The folder's
+ * The Scripts console: the bottom panel's Scripts tab (components/panel/BottomPanel.tsx). The folder's
  * package.json scripts on the left (state, run / stop), the chosen one's output on the right. Opened
- * from the status bar's Scripts button or a run's chip, or by running a script from ⌘K (`>`).
+ * from the status bar's Scripts button or a run's chip, by running a script from ⌘K (`>`), or the tab.
  */
 
 
@@ -148,7 +148,6 @@ export function ScriptsConsole() {
               </>
             ))}
           {current && !isInstall(current) && port !== undefined && <FreePortButton port={port} />}
-          <ActionIconButton size="xs" label="Close the console (Esc)" icon={<IconChevronDown />} onClick={close} />
         </Flex>
         <RunLog view={view} script={current} />
       </Flex>

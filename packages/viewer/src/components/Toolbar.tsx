@@ -1,3 +1,4 @@
+import { keyHint } from "../lib/keymap.ts";
 import { ActionIconButton, Box, BrandMark, Flex, Kbd, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
 import { GitControls } from "./git/GitControls.tsx";
@@ -106,7 +107,7 @@ function AgentButton() {
   return (
     <Box position="relative">
       <ActionIconButton
-        label={running ? "Claude (⌘J) · working" : "Claude (⌘J)"}
+        label={running ? `Claude (${keyHint("claude")}) · working` : `Claude (${keyHint("claude")})`}
         icon={<IconAgent />}
         size="xs"
         w="26px"

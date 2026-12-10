@@ -92,7 +92,6 @@ export function CodeView() {
   const active = useCodeEditor((s) => s.active);
   const split = useCodeEditor((s) => !!s.other);
   const side = useCodeEditor((s) => s.side);
-  const results = useCodeEditor((s) => s.results);
 
   // the view's own keys (VS Code's): ⌘⇧T the tab closed last, ⌘\ split, ⌘⇧F, ⌘S, ⌘F
   useEffect(() => {
@@ -128,7 +127,6 @@ export function CodeView() {
             </div>
             <RenameBox />
           </div>
-          {results && <ResultsPanel results={results} />}
         </>
       ) : (
         <>
@@ -518,8 +516,11 @@ function SearchBar({ results }: { results: CodeResults }) {
   );
 }
 
-/** Usages (or several declarations) of a name, by file, under the code: a row opens it there. */
-function ResultsPanel({ results }: { results: CodeResults }) {
+/**
+ * Usages (or several declarations, problems, find in files) by file, in the bottom panel
+ * (components/panel/BottomPanel.tsx): a row opens it in the Code view, from any view.
+ */
+export function ResultsPanel({ results }: { results: CodeResults }) {
   const busy = useCodeEditor((s) => s.busy);
   const groups = useMemo(() => {
     const m = new Map<string, NonNullable<CodeResults["locations"]>>();
@@ -543,7 +544,7 @@ function ResultsPanel({ results }: { results: CodeResults }) {
       const l = m.hit;
       return menuGroups(
         [
-          { type: "item", value: "open", label: "Open", disabled: l.outside, onSelect: () => openCode(posOf(l)) },
+          { type: "item", value: "open", label: "Open", disabled: l.outside, onSelect: () => reach(posOf(l)) },
           {
             type: "item",
             value: "side",
@@ -554,7 +555,7 @@ function ResultsPanel({ results }: { results: CodeResults }) {
               const st = useCodeEditor.getState();
               if (st.other) focusGroup(st.side === "left" ? "right" : "left");
               else splitEditor(l.file);
-              openCode(posOf(l));
+              reach(posOf(l));
             },
           },
         ],
@@ -589,8 +590,6 @@ function ResultsPanel({ results }: { results: CodeResults }) {
           </span>
         )}
         {busy && <Spinner size="xs" />}
-        <span className="rae-rtree__tools-gap" />
-        <ActionIconButton label="Close (Esc)" icon={<IconClose />} size="2xs" onClick={closeResults} />
       </header>
       {results.kind === "search" && <SearchBar results={results} />}
       <div className="rae-codev__results-list">
@@ -618,7 +617,7 @@ function ResultsPanel({ results }: { results: CodeResults }) {
                 className="rae-codev__hit"
                 disabled={l.outside}
                 title={l.outside ? "In a library: its code isn't shown here" : `${file}:${l.line}`}
-                onClick={() => openCode({ file: l.file, line: l.line, col: l.endCol > l.col ? l.col : undefined, endCol: l.endCol > l.col ? l.endCol : undefined, name: l.endCol > l.col ? results.name : undefined })}
+                onClick={() => reach(posOf(l))}
               >
                 <span className="rae-codev__hit-no">{l.line}</span>
                 <span className="rae-codev__hit-text">
@@ -677,4 +676,10 @@ function PathCrumbs({ snapshot, file }: { snapshot: Snapshot; file: string }) {
       )}
     </>
   );
+}
+
+/** Opens a result in the Code view, switching to it from another view (the bottom panel is every view's). */
+function reach(pos: Parameters<typeof openCode>[0]) {
+  openCode(pos);
+  if (useExplorer.getState().viewMode !== "code") useExplorer.getState().setViewMode("code");
 }
