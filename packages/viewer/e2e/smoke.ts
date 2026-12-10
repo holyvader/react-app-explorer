@@ -279,7 +279,8 @@ const pickView = async (name: string) => {
 };
 await pickView("Call tree");
 if ((await page.evaluate(() => localStorage.getItem("rae.viewMode"))) !== '"calls"') fail("the view should be kept in localStorage");
-// a component selected (here: from the store, as a tree click would) starts the call tree there; who calls it below
+// a component selected (here: from the store, as a tree click would) starts the call tree there; the
+// Callers toggle shows who calls it instead
 await page.evaluate(() => {
   const st = (window as any).__rae.getState();
   const app = Object.values(st.snapshot.nodes).find((n: any) => n.kind === "component" && n.name === "App") as { id: string };
@@ -287,8 +288,11 @@ await page.evaluate(() => {
   st.inspect(app.id);
 });
 await page.getByRole("tree", { name: "What App calls" }).waitFor();
-if ((await page.locator(".rae-calls__callers").count()) !== 1) fail("the call tree should show who calls it");
 if ((await page.locator(".rae-calls__title .rae-calls__name").textContent()) !== "<App />") fail("the call tree should start from the selected component");
+await page.getByText("Callers", { exact: true }).click();
+await page.locator(".rae-calls__callers").waitFor({ timeout: 3000 }).catch(() => fail("the Callers toggle should show who calls it"));
+await page.getByText("Callees", { exact: true }).click();
+await page.getByRole("tree", { name: "What App calls" }).waitFor();
 // the render tree: the same entry points, as a tree; a row shows its details
 await pickView("Render tree");
 const rtree = page.getByRole("tree", { name: "Render tree" });

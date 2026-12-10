@@ -1,7 +1,10 @@
 import { ContextMenu, type MenuEntry, Switch } from "@rae/design-system";
+import { IconFilter, IconLocate } from "@rae/design-system/icons";
+import { OPEN_FIND } from "../../lib/findText.ts";
+import { isMac } from "../../lib/keymap.ts";
 import { IconBack, IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconExternal, IconFile, IconForward, IconRenderTree, IconWarning } from "@rae/design-system/icons";
 import type { ChangeKind, GraphNode } from "@rae/schema";
-import { type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type KeyboardEvent, type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { badgesOf, type FileChanges, pinnedTree, renderForest, STACK_LIMIT, type StackBadge, type StackNode, treeFileChanges } from "../../graph/renderStack.ts";
 import { boundaryOf } from "../../lib/boundary.ts";
 import { formatCondition } from "../../lib/conditions.ts";
@@ -371,6 +374,17 @@ export function RenderTreeView() {
     e.stopPropagation();
     setMenu({ at: { x: e.clientX, y: e.clientY }, entries: usesMenuEntries(ids), title: `${KIND_META[kind].label}s it uses` });
   };
+  // the first row marked (the element shown) and the rows it sits under: the breadcrumb's trail
+  const trail = (() => {
+    const at = rows.find((r): r is ElRow => r.kind === "el" && marks(r));
+    if (!at) return [] as ElRow[];
+    return rows.filter((x): x is ElRow => x.kind === "el" && (at.key.startsWith(`${x.key}.`) || x.key === at.key));
+  })();
+  const locate = () => {
+    const row = list.current?.querySelector<HTMLElement>("[aria-current]");
+    if (row) row.scrollIntoView({ block: "center" });
+    else if (selectedId) useExplorer.getState().focusInView(selectedId);
+  };
   const guides = (depth: number) => Array.from({ length: depth }, (_, i) => <span key={i} className="rae-rtree__guide" style={{ left: 16 + i * 18 }} aria-hidden />);
 
   return (
@@ -397,11 +411,29 @@ export function RenderTreeView() {
             </Switch>
           )}
           {/* everything open is a lot across every entry point: only within a tab */}
+          <ToolIcon label="Locate the element shown" icon={<IconLocate />} disabled={!selectedId} onClick={locate} />
+          <ToolIcon label={`Filter (${isMac ? "⌥⌘F" : "Ctrl+Alt+F"})`} icon={<IconFilter />} onClick={() => window.dispatchEvent(new Event(OPEN_FIND))} />
           <ToolIcon label={pinned ? "Expand all" : "Expand all: open a start in a tab first"} icon={<IconExpandAll />} disabled={!pinned} onClick={() => (setKeys(new Set(branches)), setFolded(NONE))} />
           <ToolIcon label="Collapse all" icon={<IconCollapseAll />} onClick={() => setKeys(new Set(pinned ? ["p"] : []))} />
           </>
         }
       />
+
+      {/* where the element shown sits, from its entry point (VS Code's sticky scroll, as a breadcrumb row) */}
+      <nav className="rae-crumbs" aria-label="Path to the element shown">
+        {trail.length ? (
+          trail.map((x, i) => (
+            <Fragment key={x.key}>
+              {i > 0 && <span className="rae-crumbs__sep">›</span>}
+              <button type="button" className="rae-crumbs__seg" data-last={i === trail.length - 1 || undefined} onClick={() => openRow(x)}>
+                {nameOf(x.el, x.node.id, x.depth === 0)}
+              </button>
+            </Fragment>
+          ))
+        ) : (
+          <span className="rae-crumbs__note">{selectedId ? "Not in this tree" : "Nothing selected"}</span>
+        )}
+      </nav>
 
       <div className="rae-view__scroll">
         <div className="rae-rtree__list" role="tree" aria-label="Render tree" ref={list}>
@@ -443,7 +475,7 @@ export function RenderTreeView() {
                   <span className="rae-rtree__line">
                     <span className="rae-rtree__pill">
                       {isOpen ? <IconChevronDown size={12} aria-hidden /> : <IconChevronRight size={12} aria-hidden />}
-                      when {clip(r.text)}
+                      <span aria-hidden>◇</span> when {clip(r.text)}
                     </span>
                     {r.own && <span className="rae-rtree__own">own</span>}
                     {!isOpen && <span className="rae-rtree__count">{r.count} inside</span>}

@@ -1,7 +1,8 @@
-import { ContextMenu, type MenuEntry } from "@rae/design-system";
+import { ContextMenu, type MenuEntry, SegmentedControl } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconFocus } from "@rae/design-system/icons";
 import type { GraphNode, Snapshot } from "@rae/schema";
 import { type MouseEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { usePersistentState } from "../../lib/settings.ts";
 import { type CallRow, callersOf, callTree, signatureOf } from "../../graph/callTree.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
@@ -39,7 +40,7 @@ function Mark({ n, badge }: { n: GraphNode | undefined; badge: { text: string; t
 const CALL_KEYS = [
   { keys: ["Click"], does: "Show its details" },
   { keys: [":line"], does: "Open the call in the code" },
-  { keys: ["Double-click"], does: "Start the tree here" },
+  { keys: ["Double-click", "⌥↵"], does: "Start the tree here" },
 ];
 
 /** What a call tree starts from: something that calls (not a type, a file, a library). */
@@ -79,6 +80,8 @@ export function CallTreeView() {
     showDetails(t.id);
   };
   const [menu, setMenu] = useState<{ at: { x: number; y: number }; entries: MenuEntry[]; title?: ReactNode }>();
+  // JetBrains' Call Hierarchy toggle: what it calls (callees), or who calls / renders it (callers)
+  const [direction, setDirection] = usePersistentState<"callees" | "callers">("rae.callsDirection", "callees");
   // the tabs, shared with the Render tree: a tab's call tree starts at it (a route: its page), and
   // whatever its render tree draws is looked at inside it
   const allPins = useExplorer((s) => s.treePins);
@@ -228,6 +231,8 @@ export function CallTreeView() {
     return line;
   };
   const callers = byRender ? rendered : called;
+  // a file has no callers of its own (its declarations each have theirs)
+  const dir = isFile ? "callees" : direction;
   const label = (n: GraphNode | undefined, id: string) => {
     if (!n) return id;
     const name = displayName(n);
@@ -298,8 +303,19 @@ export function CallTreeView() {
         allLabel="Selection"
         tools={
           <>
-            <ToolIcon label="Expand all" icon={<IconExpandAll />} onClick={() => setKeys(new Set(all.filter(branchable).map((f) => f.key)))} />
-            <ToolIcon label="Collapse all" icon={<IconCollapseAll />} onClick={() => setKeys(new Set())} />
+            {!isFile && (
+              <SegmentedControl
+                label="Call hierarchy"
+                value={dir}
+                onValueChange={(v) => setDirection(v as "callees" | "callers")}
+                options={[
+                  { value: "callees", label: "Callees", title: "What it calls, down to its API calls" },
+                  { value: "callers", label: "Callers", title: byRender ? "Who renders it" : "Who calls it: what a change to it reaches" },
+                ]}
+              />
+            )}
+            {dir === "callees" && <ToolIcon label="Expand all" icon={<IconExpandAll />} onClick={() => setKeys(new Set(all.filter(branchable).map((f) => f.key)))} />}
+            {dir === "callees" && <ToolIcon label="Collapse all" icon={<IconCollapseAll />} onClick={() => setKeys(new Set())} />}
           </>
         }
       />
@@ -308,11 +324,12 @@ export function CallTreeView() {
         <span className="rae-calls__title">
           <KindIcon n={rootNode} />
           {nameEl(rootNode.id)}
-          <span className="rae-calls__what">{isFile ? `· ${tree?.rows.filter((r) => r.kind === "el" && r.id !== rootNode.id).length ?? 0} of ${tree?.decls ?? 0} declarations call something` : "calls"}</span>
+          <span className="rae-calls__what">{isFile ? `· ${tree?.rows.filter((r) => r.kind === "el" && r.id !== rootNode.id).length ?? 0} of ${tree?.decls ?? 0} declarations call something` : dir === "callers" ? (byRender ? "is rendered by" : "is called by") : "calls"}</span>
         </span>
       </div>
 
       <div className="rae-view__scroll">
+        {dir === "callees" && (
         <div className="rae-rtree__list" role="tree" aria-label={`What ${displayName(rootNode)} calls`}>
           {rows.length === 0 && (
             <p className="rae-view__note rae-rtree__empty">
@@ -419,9 +436,16 @@ export function CallTreeView() {
                 className="rae-rtree__row rae-calls__row"
                 data-change={diffOverlay ? changeOf(snapshot, row.id) : undefined}
                 style={pad}
-                title={`${n?.filePath ?? row.id} · double-click: start here`}
+                title={`${n?.filePath ?? row.id} · double-click or ⌥↵: start here`}
                 onClick={() => showDetails(row.id)}
                 onDoubleClick={() => setRoot(row.id)}
+                onKeyDown={(e) => {
+                  // ⌥↵: start the tree here (the double-click, from the keyboard)
+                  if (e.key === "Enter" && e.altKey) {
+                    e.preventDefault();
+                    setRoot(row.id);
+                  } else if (e.key === "Enter") showDetails(row.id);
+                }}
                 onContextMenu={(e) => rowMenu(e, row.id)}
               >
                 {guides(f.depth)}
@@ -436,8 +460,9 @@ export function CallTreeView() {
             );
           })}
         </div>
+        )}
         {/* the other way: who calls it — what a change to it reaches (a file: its declarations each have theirs) */}
-        {!isFile && (
+        {dir === "callers" && (
         <div className="rae-calls__callers" aria-label={byRender ? "Rendered by" : "Called by"}>
           <div className="rae-calls__callers-head">
             {byRender ? "Rendered by" : "Called by"} <b>{label(rootNode, rootNode.id)}</b>

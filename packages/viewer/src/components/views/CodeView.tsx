@@ -1,5 +1,5 @@
 import { ActionIconButton, ContextMenu, type MenuEntry, Spinner } from "@rae/design-system";
-import { IconBack, IconClose, IconCopy, IconForward, IconPin, IconRevealFile, IconSplit } from "@rae/design-system/icons";
+import { IconBack, IconClose, IconCopy, IconFile, IconFolder, IconForward, IconPin, IconRevealFile, IconSplit } from "@rae/design-system/icons";
 import { keyHint } from "../../lib/keymap.ts";
 import { canRevealFiles, REVEAL_LABEL, revealFile } from "../../lib/revealFile.ts";
 import { copySubmenu, copyText, groups as menuGroups, showInSubmenu } from "../menus/elementMenu.tsx";
@@ -37,6 +37,8 @@ import {
 } from "../../lib/codeEditor.ts";
 import { changeOf, sourceOf } from "../../lib/diff.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
+import { hasCode } from "../../lib/nodeDiff.ts";
+import { opensInCode } from "../../lib/codeFiles.ts";
 import { useExplorer } from "../../store.ts";
 import { findInCurrent, saveCurrent } from "../../lib/codeEditorSession.ts";
 import { StatusKeys, StatusSlot, StatusText } from "../StatusBar.tsx";
@@ -246,7 +248,6 @@ function Group({ snapshot, side, focused, split }: { snapshot: Snapshot; side: G
               <PathCrumbs snapshot={snapshot} file={active} />
             </span>
             <ContextMenu at={pathMenu ?? null} onClose={() => setPathMenu(undefined)} title={active} entries={pathMenu ? pathMenuEntries(snapshot, active) : []} />
-            <span className="rae-codev__source">{source.label}</span>
             {!exact && <ReadOnlyBadge why={readOnlyWhy(snapshot, source.label)} />}
             <ProblemsCount file={active} />
             {dirty[active] && <span className="rae-codev__unsaved">unsaved · {MOD}S</span>}
@@ -362,11 +363,13 @@ function CodeStatus({ snapshot }: { snapshot: Snapshot }) {
   const allowed = isAllowed(snapshot.rootDir, info);
   return (
     <>
-      {!exact && (
-        <StatusSlot side="left">
+      <StatusSlot side="left">
+        {exact ? (
+          <StatusText title="What the Code view shows: the files on disk">{sourceOf(snapshot).label}</StatusText>
+        ) : (
           <StatusText title="This snapshot isn't the files on disk: declarations and usages come from its relations">Approximate: not the working tree</StatusText>
-        </StatusSlot>
-      )}
+        )}
+      </StatusSlot>
       <StatusSlot side="right">
         <StatusKeys title="Code keys" shortcuts={CODE_KEYS} />
       </StatusSlot>
@@ -660,27 +663,71 @@ function PathCrumbs({ snapshot, file }: { snapshot: Snapshot; file: string }) {
   // The file itself (a module at line 1) is already the last folder segment.
   const el = found && found.kind !== "module" ? found : undefined;
   const Icon = el ? KIND_META[el.kind].icon : undefined;
+  // a segment's picker (VS Code's breadcrumbs): its siblings, a folder's contents one level down
+  const [pick, setPick] = useState<{ at: { x: number; y: number }; entries: MenuEntry[]; title: string }>();
+  const files = useMemo(() => Object.values(snapshot.nodes).filter((n) => n.kind === "module" && opensInCode(n)).map((n) => n.filePath), [snapshot]);
+  const openAt = (e: { currentTarget: HTMLElement }, entries: MenuEntry[], title: string) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setPick({ at: { x: r.left, y: r.bottom + 2 }, entries, title });
+  };
+  const decls = () =>
+    Object.values(snapshot.nodes)
+      .filter((n) => n.filePath === file && n.kind !== "module" && n.loc && hasCode(n))
+      .sort((a, b) => a.loc!.line - b.loc!.line)
+      .map((n): MenuEntry => {
+        const I = KIND_META[n.kind].icon;
+        return { type: "item", value: n.id, label: n.name, icon: <I size={14} />, hint: `:${n.loc!.line}`, onSelect: () => openCode({ file, line: n.loc!.line, col: n.loc!.col - 1 }) };
+      });
   return (
     <>
       {parts.map((p, i) => (
         <Fragment key={i}>
           {i > 0 && <span className="rae-crumbs__sep">›</span>}
-          <span className="rae-crumbs__seg" data-last={(i === parts.length - 1 && !el) || undefined}>
+          <button
+            type="button"
+            className="rae-crumbs__seg"
+            data-last={(i === parts.length - 1 && !el) || undefined}
+            title={i === parts.length - 1 ? "Its declarations, and the files beside it" : "The folders and files beside it"}
+            onClick={(e) => openAt(e, [...(i === parts.length - 1 ? [...decls(), ...(decls().length ? [{ type: "separator" } as MenuEntry] : [])] : []), ...folderEntries(files, parts.slice(0, i).join("/"), 1)], parts.slice(0, i).join("/") || "Project")}
+          >
             {p}
-          </span>
+          </button>
         </Fragment>
       ))}
       {el && el.loc && Icon && (
         <>
           <span className="rae-crumbs__sep">›</span>
-          <button type="button" className="rae-crumbs__seg" data-last="" title="Go to its declaration" onClick={() => openCode({ file, line: el.loc!.line, col: el.loc!.col - 1 })}>
+          <button type="button" className="rae-crumbs__seg" data-last="" title="Its file's declarations" onClick={(e) => openAt(e, decls(), file.split("/").pop()!)}>
             <Icon size={12} aria-hidden />
             {el.name}
           </button>
         </>
       )}
+      <ContextMenu at={pick?.at ?? null} onClose={() => setPick(undefined)} title={pick?.title} entries={pick?.entries ?? []} />
     </>
   );
+}
+
+/** A folder's contents as menu entries: its folders (each a submenu, `depth` levels down) then its files, which open in Code. */
+function folderEntries(files: string[], dir: string, depth: number): MenuEntry[] {
+  const prefix = dir ? `${dir}/` : "";
+  const folders = new Set<string>();
+  const own: string[] = [];
+  for (const f of files) {
+    if (!f.startsWith(prefix)) continue;
+    const rest = f.slice(prefix.length);
+    const slash = rest.indexOf("/");
+    if (slash < 0) own.push(f);
+    else folders.add(rest.slice(0, slash));
+  }
+  const out: MenuEntry[] = [...folders].sort().map((name) => {
+    const sub = `${prefix}${name}`;
+    return depth > 0
+      ? { type: "submenu", value: `dir:${sub}`, label: name, icon: <IconFolder size={14} />, entries: folderEntries(files, sub, depth - 1) }
+      : { type: "item", value: `dir:${sub}`, label: `${name}/`, icon: <IconFolder size={14} />, onSelect: () => {}, disabled: true };
+  });
+  for (const f of own.sort()) out.push({ type: "item", value: f, label: f.slice(prefix.length), icon: <IconFile size={14} />, onSelect: () => openCode({ file: f, line: 1 }) });
+  return out;
 }
 
 /** Opens a result in the Code view, switching to it from another view (the bottom panel is every view's). */

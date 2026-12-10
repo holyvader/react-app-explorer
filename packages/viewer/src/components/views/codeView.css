@@ -131,3 +131,8 @@
 .rae-codev__empty-area { position: relative; flex: 1; min-height: 0; }
 .rae-codev__palette-label b { color: var(--chakra-colors-selection-fg, var(--sel)); font-weight: 700; }
 .rae-codev__palette-hint { margin-left: auto; flex-shrink: 0; padding: 0 6px; border-radius: 4px; background: var(--chakra-colors-bg-muted); color: var(--chakra-colors-fg-muted); font: 500 calc(11px * var(--rae-text-scale, 1))/18px var(--chakra-fonts-mono); }
+/* sticky scroll (CodeEditor's StickyScroll): the enclosing declaration's first line, pinned */
+.rae-codev__sticky { all: unset; box-sizing: border-box; position: absolute; top: 0; left: 0; right: 0; z-index: 5; display: flex; gap: 0; height: 22px; align-items: center; cursor: pointer; background: var(--chakra-colors-syntax-bg); border-bottom: 1px solid var(--chakra-colors-border-muted); box-shadow: 0 3px 6px -4px rgba(0, 0, 0, 0.5); font: calc(13px * var(--rae-text-scale, 1))/22px var(--chakra-fonts-mono); color: var(--fg); white-space: pre; overflow: hidden; }
+.rae-codev__sticky:hover { background: var(--chakra-colors-bg-subtle); }
+.rae-codev__sticky-no { flex-shrink: 0; width: 42px; padding-right: 14px; text-align: right; color: var(--fg-subtle); box-sizing: border-box; }
+.rae-codev__sticky-text { overflow: hidden; text-overflow: ellipsis; }
