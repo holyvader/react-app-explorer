@@ -15,6 +15,7 @@ import { routesEntry, treeMenuEntries } from "./treeMenu.tsx";
 import { CompareSideView } from "./git/GitControls.tsx";
 import { ExplorerSection } from "./explorer/ExplorerSection.tsx";
 import { Outline } from "./explorer/Outline.tsx";
+import { OUTLINE_SECTION } from "../lib/features.ts";
 import { SearchView } from "./explorer/SearchView.tsx";
 
 /**
@@ -210,9 +211,11 @@ export function FileTree() {
                 <ElementTree mode="browse" section="libraries" onActivate={activate} drawn={drawn} selectedId={selectedId} onRowMenu={onRowMenu} picked={diagramView ? picked : undefined} onPick={diagramView ? onPick : undefined} canAdd={diagramView} inactive={noCalls} inputRef={librariesInput} hideFilter emptyText="No libraries used." />
               </ExplorerSection>
             )}
-            <ExplorerSection id="outline" title="Outline" grow={1}>
-              <Outline selectedId={selection} onActivate={(id) => activate({ key: id, id, kind: "decl", name: id, path: "", children: [] })} />
-            </ExplorerSection>
+            {OUTLINE_SECTION && (
+              <ExplorerSection id="outline" title="Outline" grow={1}>
+                <Outline selectedId={selection} onActivate={(id) => activate({ key: id, id, kind: "decl", name: id, path: "", children: [] })} />
+              </ExplorerSection>
+            )}
           </div>
         )}
       </Flex>
