@@ -70,3 +70,10 @@ test("remote label: https, scp-like ssh and ssh URLs as host/path", async () => 
   expect(remoteLabel("git@github.com:owner/repo.git")).toBe("github.com/owner/repo");
   expect(remoteLabel("https://user@gitlab.example.com/group/sub/repo")).toBe("gitlab.example.com/group/sub/repo");
 });
+
+describe("files outside the project", () => {
+  test("a monorepo sibling the scan followed (../..) isn't listed in the Project tree", () => {
+    const s = snap([mod("src/a.ts"), mod("../../packages/analytics/src/ClickstreamBaseEvent.ts"), mod("../shared/x.ts")]);
+    expect(names(buildTree(s, filter))).toEqual([{ src: ["a.ts"] }]);
+  });
+});

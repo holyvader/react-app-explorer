@@ -14,6 +14,13 @@ export const isStyleFile = (file: string) => /\.(?:css|scss|sass|less)$/i.test(f
 export const opensInCode = (n: GraphNode) => hasCode(n) || (!!n.asset && !n.missing && n.kind === "module" && (isJsonFile(n.filePath) || isStyleFile(n.filePath)));
 
 /**
+ * A snapshot path inside the scanned folder: the scanner writes files it followed out of it (a
+ * monorepo's sibling package, `../../packages/x/src/a.ts`) relative too, climbing out with `..`.
+ * Those aren't the project's files: the Project panel and quick open leave them out.
+ */
+export const insideProject = (filePath: string) => !!filePath && !filePath.startsWith("../") && filePath !== ".." && !filePath.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(filePath);
+
+/**
  * A file as the Code view keeps it: a path inside the project, relative to its root, with `/`.
  * An absolute path inside the project is made relative; one outside it, or one that climbs out
  * (`..`), is undefined: the server answers those with an error and the view can't show them.
