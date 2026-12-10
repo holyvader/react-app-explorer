@@ -95,10 +95,13 @@ export function CodeView() {
   const split = useCodeEditor((s) => !!s.other);
   const side = useCodeEditor((s) => s.side);
 
-  // the view's own keys (VS Code's): ⌘⇧T the tab closed last, ⌘\ split, ⌘⇧F, ⌘S, ⌘F
+  const root = useRef<HTMLDivElement>(null);
+  // the view's own keys (VS Code's): ⌘⇧T the tab closed last, ⌘\ split, ⌘⇧F, ⌘S, ⌘F; beside another
+  // view (store `beside`) only while the focus is in it
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || typingElsewhere(e.target) || useExplorer.getState().codeView) return;
+      if (useExplorer.getState().viewMode !== "code" && !root.current?.contains(document.activeElement)) return;
       const mod = e.metaKey || e.ctrlKey;
       const k = e.key.toLowerCase();
       // (⌘P, ⌘T, ⌘⇧O, ⌃G are the window's: QuickOpen.tsx)
@@ -118,7 +121,7 @@ export function CodeView() {
 
   if (!snapshot) return null;
   return (
-    <div className="rae-view rae-codev">
+    <div ref={root} className="rae-view rae-codev">
       <CodeStatus snapshot={snapshot} />
       {active ? (
         <>

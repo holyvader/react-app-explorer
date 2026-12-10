@@ -81,6 +81,9 @@ export type DiffMode = "off" | "overlay" | "code";
 export type TreeView = "project" | "diff" | "search";
 /** What fills the middle: the diagram, or one entry point's render tree — as a stack (an icicle) or as a tree. */
 export type ViewMode = "diagram" | "calls" | "tree" | "code" | "preview";
+/** The views that can sit beside the main one. */
+export type BesideView = "code" | "preview";
+export const isBesideView = (v: ViewMode): v is BesideView => v === "code" || v === "preview";
 /** The views of an entry point's render tree: they share its places (Back / Forward, the details kept with each). */
 /** The render tree: it keeps places (`stackPlace`: Back / Forward, tree-following), once shared with the render stack. */
 export const isStackView = (mode: ViewMode) => mode === "tree";
@@ -153,6 +156,8 @@ interface ExplorerState {
   treeView: TreeView;
   /** The main view (the toolbar's View menu): the diagram or the render stack. */
   viewMode: ViewMode;
+  /** A second view shown beside the main one (VS Code's editor groups across views): Code or the live preview. */
+  beside?: BesideView;
   /** Where the render stack is (kept per session), and the places Back / Forward lead to while it's shown. */
   stackPlace: StackPlace;
   /** Comparing: the render tree lists only the entry points whose tree holds a changed file (remembered; on by default). */
@@ -279,6 +284,8 @@ interface ExplorerState {
   /** Shows that view on the left (opening the panel); the diff view turns the diagram's diff overlay on. */
   setTreeView: (view: TreeView) => void;
   setViewMode: (mode: ViewMode) => void;
+  /** Shows a view beside the main one (`undefined` closes it); the main view moves off it when it's the same. */
+  setBeside: (view: BesideView | undefined) => void;
   /** Goes to a place in the render stack (an entry point, a block zoomed into): a step Back returns from. */
   stackGo: (place: StackPlace) => void;
   /** Back (-1) / Forward (1) in the render stack's places; `details: false` leaves the details for `showPlaceDetails`. */
@@ -306,7 +313,7 @@ interface ExplorerState {
   consumeFocus: () => void;
 }
 
-const KEYS = { layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", viewMode: "rae.viewMode", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups", treeChangedOnly: "rae.treeChangedOnly", watchFiles: "rae.watchFiles", treePins: "rae.treePins" };
+const KEYS = { layoutMode: "rae.layoutMode", excluded: "rae.excludedLibraries", hideAll: "rae.hideAllLibraries", folders: "rae.folders", routes: "rae.routes", assets: "rae.showAssets", animateEdges: "rae.animateEdges", confirmAbove: "rae.confirmAbove", addWithFile: "rae.addWithFile", bigFile: "rae.bigFile", diffOverlay: "rae.diffOverlay", diffCode: "rae.diffCode", sidebar: "rae.sidebarWidth", treeOpen: "rae.treeOpen", viewMode: "rae.viewMode", beside: "rae.beside", treeWidth: "rae.treeWidth", detailsOpen: "rae.detailsOpen", enabled: "rae.relationGroups", treeChangedOnly: "rae.treeChangedOnly", watchFiles: "rae.watchFiles", treePins: "rae.treePins" };
 
 export const relationFilterOf = (s: Pick<ExplorerState, "enabled" | "excluded" | "hideAllLibraries" | "showAssets"> & Partial<Pick<ExplorerState, "diffOverlay">>): RelationFilter => ({
   enabled: s.enabled,
@@ -406,6 +413,7 @@ export const useExplorer = create<ExplorerState>((set, get) => {
     treeView: "project",
     // a view no longer offered (the ledger, 0.1.38) reads as the diagram
     // the render stack (until 0.1.41) became the call tree; a view no longer offered reads as the diagram
+    beside: ((b) => (b === "code" || b === "preview" ? b : undefined))(readSetting<string | null>(KEYS.beside, null)),
     viewMode: ((m) => (m === "calls" || m === "stack" ? "calls" : m === "tree" ? "tree" : m === "code" ? "code" : m === "preview" ? "preview" : "diagram"))(readSetting<string>(KEYS.viewMode, "diagram")),
     stackPlace: { path: [] },
     treeChangedOnly: readSetting(KEYS.treeChangedOnly, true),
@@ -732,6 +740,12 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       const from = get().viewMode;
       writeSetting(KEYS.viewMode, mode);
       set({ viewMode: mode });
+      // the view beside picked as the main one: the two swap (or the side closes, for a view that can't sit there)
+      if (get().beside === mode) {
+        const beside = from !== mode && isBesideView(from) ? from : undefined;
+        writeSetting(KEYS.beside, beside ?? null);
+        set({ beside });
+      }
       // from the live preview into a tree: the route on screen opens as a tab (its entry point), and the
       // element shown there is gone to in it (the Call tree starts at it)
       if (from === "preview" && (mode === "tree" || mode === "calls")) {
@@ -744,6 +758,13 @@ export const useExplorer = create<ExplorerState>((set, get) => {
       }
       // the stack's place now has the details open when it was opened
       if (isStackView(mode)) set((s) => ({ stackPlace: { ...s.stackPlace, shown: s.inspectedId ?? s.selectedId } }));
+    },
+    setBeside: (view) => {
+      const { viewMode } = get();
+      writeSetting(KEYS.beside, view ?? null);
+      set({ beside: view });
+      // the main view can't be the one beside: it becomes the other one (Code ⇄ live preview)
+      if (view && viewMode === view) get().setViewMode(view === "code" ? "preview" : "code");
     },
     stackGo: (place) => {
       const { stackPlace: at, stackPast } = get();

@@ -18,3 +18,5 @@
   .rae-viewtabs__tab:not([data-on]) { padding: 0 8px; }
   .rae-viewtabs__tab:not([data-on]) .rae-viewtabs__label { display: none; }
 }
+/* the view shown beside the main one (store `beside`): marked under its icon; a click swaps the two */
+.rae-viewtabs--strip .rae-viewtabs__tab[data-beside] { color: var(--chakra-colors-fg-muted); box-shadow: inset 0 -2px 0 var(--chakra-colors-border-emphasized); }

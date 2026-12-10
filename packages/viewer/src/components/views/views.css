@@ -259,3 +259,12 @@ button.rae-crumbs__seg:hover { color: var(--fg); background: var(--chakra-colors
 .rae-calls__icon[data-kind="function"] { color: var(--chakra-colors-kind-function-fg); }
 .rae-calls__icon[data-kind="serverAction"] { color: var(--chakra-colors-kind-server-action-fg); }
 .rae-crumbs .rae-calls__title { display: inline-flex; align-items: center; gap: 6px; }
+
+/* two views side by side (ViewPane / PaneSash, store `beside`) */
+.rae-pane { overflow: hidden; }
+.rae-pane[data-pane="beside"] { border-left: 1px solid var(--chakra-colors-border); }
+.rae-pane-sash { position: absolute; top: 0; bottom: 0; width: 6px; z-index: 7; cursor: col-resize; touch-action: none; }
+.rae-pane-sash::after { content: ""; position: absolute; top: 0; bottom: 0; left: 2px; width: 2px; background: transparent; transition: background var(--rae-dur-hover) var(--rae-ease); }
+.rae-pane-sash:hover::after, .rae-pane-sash[data-dragging]::after, .rae-pane-sash:focus-visible::after { background: var(--chakra-colors-selection-solid); }
+.rae-pane-sash:focus-visible { outline: none; }
+body.rae-sashing iframe { pointer-events: none; }
