@@ -50,6 +50,8 @@ interface Session {
   queue: Promise<unknown>;
   /** Completion requests made: one overtaken by a newer before its turn isn't run (the editor dropped it). */
   asked?: number;
+  /** Parameter hint requests made: the same. */
+  hinted?: number;
   /** Unsaved buffers (absolute path → text), as the Code view's editor has them. */
   buffers: Map<string, string>;
   /** Every path ever given a buffer: the checker keeps a layer over them, so it's always given all
@@ -516,8 +518,26 @@ async function attrStyle(project: Awaited<ReturnType<typeof prepare>>["project"]
   return "expr";
 }
 
-/** The files of a program, by snapshot (to find the file a module to import names). */
-const programFiles = new WeakMap<object, Promise<readonly string[]>>();
+/** A program's files by their path without extension (and `/index`), by their last part: per file list. */
+let fileIndex: { key: string; byLast: Map<string, { bare: string; file: string }[]> } | undefined;
+async function filesByLastPart(project: Awaited<ReturnType<typeof prepare>>["project"]) {
+  const all = await project.program.getSourceFileNames();
+  // (the program changes with each edit; its files rarely: known by their count and ends)
+  const key = `${all.length}\u0000${all[0]}\u0000${all[all.length - 1]}`;
+  if (fileIndex?.key !== key) {
+    const byLast = new Map<string, { bare: string; file: string }[]>();
+    for (const file of all) {
+      const bare = file.replace(/\.(?:d\.)?[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
+      // (lower-cased: the checker's paths are, on a case-insensitive disk)
+      const last = bare.slice(bare.lastIndexOf("/") + 1).toLowerCase();
+      let list = byLast.get(last);
+      if (!list) byLast.set(last, (list = []));
+      list.push({ bare, file });
+    }
+    fileIndex = { key, byLast };
+  }
+  return fileIndex.byLast;
+}
 
 /**
  * Names to import that are their module's default export (`export default function FancyButton`):
@@ -526,33 +546,30 @@ const programFiles = new WeakMap<object, Promise<readonly string[]>>();
 async function markDefaultImports(project: Awaited<ReturnType<typeof prepare>>["project"], path: string, rows: CodeCompletion[]) {
   const wanted = rows.filter((r) => r.import && r.group === "project");
   if (!wanted.length) return;
-  let files = programFiles.get(project.program);
-  if (!files) programFiles.set(project.program, (files = project.program.getSourceFileNames()));
-  const all = await files;
+  const byLast = await filesByLastPart(project);
   const exportsOf = new Map<string, Promise<ReadonlyMap<string, unknown> | undefined>>();
-  for (const r of wanted) {
-    const mod = r.import!;
-    let p = exportsOf.get(mod);
-    if (!p) {
-      p = (async () => {
+  for (const mod of new Set(wanted.map((r) => r.import!))) {
+    exportsOf.set(
+      mod,
+      (async () => {
         // `./btn` from this file's folder; an alias (`@/x`, `#/x`, `~/x`): its path after the alias
         const tail = mod.startsWith(".") ? join(dirname(path), mod).split(sep).join("/") : `/${mod.replace(/^(?:@|#|~)\//, "")}`;
-        const file = all.find((f) => {
-          const bare = f.replace(/\.(?:d\.)?[cm]?[jt]sx?$/, "").replace(/\/index$/, "");
-          return mod.startsWith(".") ? bare === tail || onDisk(bare) === tail : bare.endsWith(tail);
-        });
-        if (!file) return undefined;
-        const sym = await project.checker.getSymbolOfSourceFile(file);
+        const found = (byLast.get(tail.slice(tail.lastIndexOf("/") + 1).toLowerCase()) ?? []).find(({ bare }) => (mod.startsWith(".") ? bare === tail || onDisk(bare) === tail : bare.endsWith(tail)));
+        if (!found) return undefined;
+        const sym = await project.checker.getSymbolOfSourceFile(found.file);
         return sym ? ((await sym.getExports()) as ReadonlyMap<string, unknown>) : undefined;
-      })();
-      exportsOf.set(mod, p);
-    }
-    const ex = await p;
+      })().catch(() => undefined),
+    );
+  }
+  for (const r of wanted) {
+    const ex = await exportsOf.get(r.import!);
     if (ex && !ex.has(r.label) && ex.has("default")) r.importDefault = true;
   }
 }
 
-export function completionsAt(root: string, file: string, line: number, col: number, rev?: string, word = "", more = false): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; error?: string }> {
+const JSX_TAGS = new Set<number>([SyntaxKind.JsxOpeningElement, SyntaxKind.JsxSelfClosingElement, SyntaxKind.JsxElement, SyntaxKind.JsxOpeningFragment]);
+
+export function completionsAt(root: string, file: string, line: number, col: number, rev?: string, word = "", more = false): Promise<{ items: CodeCompletion[]; owner?: string; incomplete?: boolean; tag?: boolean; error?: string }> {
   const s = sessionFor(root);
   const ticket = (s.asked = (s.asked ?? 0) + 1);
   return serial(root, async () => {
@@ -584,7 +601,12 @@ export function completionsAt(root: string, file: string, line: number, col: num
         await withImports();
         info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
       }
-      const entries = info?.entries ?? [];
+      // a JSX tag's name (`<|`, `<Tod|`): components and HTML elements only, no keywords or plain values
+      const lt = offset - word.length - 1;
+      let tagAt: TsNode | undefined = !inString && /\.[jt]sx$/i.test(path) && fileText(path).text[lt] === "<" ? nodeAt(sf, lt) : undefined;
+      for (let up = 0; tagAt && up < 3 && !JSX_TAGS.has(tagAt.kind); up++) tagAt = tagAt.parent;
+      const tag = !!tagAt && JSX_TAGS.has(tagAt.kind);
+      const entries = (info?.entries ?? []).filter((e) => !tag || (e.kind !== 14 && (/^[A-Z_$]/.test(e.name) || COMPLETION_KINDS[e.kind as number] === "property")));
       const receiver = member ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
       // a member list (after `.`) or nothing typed yet with no names to import: everything; else
       // names to import only once something is typed (thousands of them)
@@ -601,7 +623,7 @@ export function completionsAt(root: string, file: string, line: number, col: num
         let symbol = e.symbol;
         if (symbol && symbol.flags & SymbolFlags.Alias) symbol = (await project.checker.getAliasedSymbol(symbol).catch(() => undefined)) ?? symbol;
         // (a module path's folders and files keep their kind)
-        const kind = inString && e.kind !== 17 && e.kind !== 19 ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
+        const kind = tag && !/^[A-Z_$]/.test(e.name) ? "tag" : inString && e.kind !== 17 && e.kind !== 19 ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
         const decl = symbol?.declarations?.[0];
         let where: { source?: string; group: CompletionGroup };
         if (toImport) {
@@ -612,6 +634,8 @@ export function completionsAt(root: string, file: string, line: number, col: num
         else where = { group: e.sortText && e.sortText < "15" ? "project" : "global" };
         // a global is a global wherever it's declared (`process` in @types/node)
         if (!toImport && e.sortText && e.sortText.replace(/^z/, "") >= "15") where.group = "global";
+        // a tag's name: a global (`Map`, `URL`, lib.dom's `Attr`) is no component
+        if (tag && where.group === "global" && kind !== "tag") continue;
         candidates.push({
           label: e.name,
           ...(kind ? { kind } : {}),
@@ -676,6 +700,7 @@ export function completionsAt(root: string, file: string, line: number, col: num
           return row;
         }),
         ...(receiver?.name ? { owner: receiver.name } : {}),
+        ...(tag ? { tag: true } : {}),
         // cut here, or TypeScript's own answer was partial (names to import come over several requests)
         // (nothing typed: the names to import come once something is)
         ...(ranked.length > max || info?.isIncomplete || (!inString && !member && !word && !more) ? { incomplete: true } : {}),
@@ -851,8 +876,12 @@ function callAt(sf: TsNode, text: string, offset: number, explicit = false): (Ts
  * the function's JSDoc and its `@param` tags, and which argument the caret is in.
  */
 export function signatureHelp(root: string, file: string, line: number, col: number, rev?: string, explicit = false): Promise<CodeSignatureHelp> {
+  const s = sessionFor(root);
+  const ticket = (s.hinted = (s.hinted ?? 0) + 1);
   return serial(root, async () => {
     try {
+      // overtaken before its turn: the editor asked again (it dropped this one)
+      if (ticket !== s.hinted) return {};
       const { project, sf, offset, path } = await prepare(root, file, line, col, rev);
       const { text, starts } = fileText(path);
       const call = callAt(sf, text, offset, explicit);
@@ -899,9 +928,14 @@ export function signatureHelp(root: string, file: string, line: number, col: num
         sigs.map(async (sig): Promise<CodeSignature> => {
           const ps = await sig.getParameters();
           const types = ps.length ? await checker.getTypeOfSymbol([...ps]) : [];
+          // `?` and `...` from the signature as TypeScript would write it (resolving each parameter's
+          // own declaration pulls a whole lib.dom.d.ts across: a second for `addEventListener(`)
+          type ParamNode = TsNode & { questionToken?: unknown; initializer?: unknown; dotDotDotToken?: unknown; name?: TsNode };
+          const written = (await checker.signatureToSignatureDeclaration(sig, SyntaxKind.MethodSignature).catch(() => undefined)) as unknown as { parameters?: readonly ParamNode[] } | undefined;
           const params = await Promise.all(
             ps.map(async (p, i) => {
-              const decl = p.valueDeclaration && ((await p.valueDeclaration.resolve(project).catch(() => undefined)) as unknown as (TsNode & { questionToken?: unknown; initializer?: unknown; dotDotDotToken?: unknown }) | undefined);
+              // a destructured one (`__0`): its own declaration, for the pattern as written
+              const decl: ParamNode | undefined = !written?.parameters || p.name.startsWith("__") ? (p.valueDeclaration && ((await p.valueDeclaration.resolve(project).catch(() => undefined)) as unknown as ParamNode | undefined)) : written.parameters[i];
               const rest = !!decl?.dotDotDotToken || (sig.hasRestParameter && i === ps.length - 1);
               const optional = !!decl?.questionToken || !!decl?.initializer;
               // a destructured parameter by its pattern (`{ key, enabled }`), not TypeScript's `__0`

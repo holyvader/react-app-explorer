@@ -286,7 +286,13 @@ describe("code navigation (tsgo)", () => {
     try {
       const r = await completionsAt(root, "components/ZzTag.tsx", 4, 5, "t1", "");
       expect(r.error).toBeUndefined();
-      expect(r.items.map((i) => i.label)).toContain("TodoList");
+      expect(r.tag).toBe(true);
+      const labels = r.items.map((i) => i.label);
+      expect(labels).toContain("TodoList");
+      // components and HTML elements only: no keywords, no plain values (`arguments`, `Z`'s locals)
+      expect(labels).not.toContain("arguments");
+      expect(labels).not.toContain("const");
+      expect(r.items.find((i) => i.label === "div")?.kind).toBe("tag");
       // typing on asks again: names to import come once something is typed
       expect(r.incomplete).toBe(true);
     } finally {

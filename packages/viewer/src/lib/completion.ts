@@ -12,7 +12,7 @@ import type { EditorView } from "@codemirror/view";
 import { rankCompletions, SECTIONS, sectionOf } from "@rae/schema/match";
 import type { CodeCompletion } from "./api.ts";
 
-export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string; /** A string value (inside quotes). */ value?: boolean; /** Its string's quote. */ quote?: string; /** A module path's part. */ path?: boolean; /** A JSX attribute's name. */ attr?: boolean };
+export type RaeCompletion = Completion & { item: CodeCompletion; ranges: number[]; owner?: string; /** A string value (inside quotes). */ value?: boolean; /** Its string's quote. */ quote?: string; /** A module path's part. */ path?: boolean; /** A JSX attribute's name. */ attr?: boolean; /** Its source is the row above's. */ sameSource?: boolean };
 
 /**
  * How much a name is used, for the list's order: each pick counts (kept, per the object's type
@@ -59,9 +59,11 @@ export function usesOf(doc: Text | undefined, owner: string | undefined, label: 
 const SECTION_OBJECTS: CompletionSection[] = SECTIONS.map((name, rank) => ({ name, rank }));
 const MEMBERS: CompletionSection = { name: "Members", rank: 0 };
 const VALUES: CompletionSection = { name: "Values", rank: 0 };
+/** A JSX tag's name: components (in scope, to import), then HTML elements. */
+const TAG_SECTIONS: CompletionSection[] = [{ name: "Components", rank: 0 }, { name: "Import a component", rank: 1 }, { name: "HTML elements", rank: 2 }];
 
 /** The letter on a row's square. */
-const LETTERS: Record<string, string> = { string: "s", function: "f", method: "m", class: "c", interface: "I", type: "T", variable: "v", constant: "v", property: "p", enum: "E", namespace: "n", keyword: "k" };
+const LETTERS: Record<string, string> = { tag: "<", string: "s", function: "f", method: "m", class: "c", interface: "I", type: "T", variable: "v", constant: "v", property: "p", enum: "E", namespace: "n", keyword: "k" };
 
 /** How the next pick is applied: ⇥ replaces the rest of the word too (set by the key, read by `apply`). */
 export const picking = { replaceWord: false };
@@ -70,15 +72,20 @@ export const picking = { replaceWord: false };
  * The rows for what was typed, best first. One section after a `.` (`members`: the members) and
  * inside quotes (`values`: the strings the type allows, `home.title`, `"sm"`).
  */
-export function toOptions(items: readonly CodeCompletion[], word: string, more: boolean, mode?: "members" | "values", doc?: Text, owner?: string): RaeCompletion[] {
+export function toOptions(items: readonly CodeCompletion[], word: string, more: boolean, mode?: "members" | "values" | "tags", doc?: Text, owner?: string): RaeCompletion[] {
   const members = mode === "members";
   const values = mode === "values";
+  const tags = mode === "tags";
   const at = members ? owner : undefined;
-  const rows = items.map((i) => ({ ...i, ...(members || values ? { group: "project" as const, scope: true } : {}), uses: values ? 0 : usesOf(doc, at, i.label, members) }));
-  return rankCompletions(rows, word, more).map(({ item, match }) => ({
+  // (at a tag: HTML elements after the components, whichever library declares them)
+  const rows = items.map((i) => ({ ...i, ...(members || values ? { group: "project" as const, scope: true } : tags && i.kind === "tag" ? { group: "global" as const } : {}), uses: values ? 0 : usesOf(doc, at, i.label, members) }));
+  const ranked = rankCompletions(rows, word, more);
+  return ranked.map(({ item, match }, n) => ({
     label: item.label,
     type: item.kind,
-    section: members ? MEMBERS : values ? VALUES : SECTION_OBJECTS[sectionOf(item)],
+    section: members ? MEMBERS : values ? VALUES : tags ? TAG_SECTIONS[item.kind === "tag" ? 2 : item.import ? 1 : 0] : SECTION_OBJECTS[sectionOf(item)],
+    // the same source as the row above (a member list): shown on the selected row only
+    ...(n && item.source && ranked[n - 1]!.item.source === item.source ? { sameSource: true } : {}),
     item,
     ranges: match.ranges,
     owner: at,
@@ -208,6 +215,7 @@ export const completionParts = [
       if (!item?.source) return null;
       const el = span("cm-raeSource", shortSource(item.source), item.import ? `Picking it adds: import { ${item.label} } from "${item.import}"` : item.source);
       if (item.import) el.dataset.import = "";
+      if ((c as RaeCompletion).sameSource) el.dataset.same = "";
       return el;
     },
   },

@@ -149,3 +149,36 @@ describe("iteration 2: paths, escaping, default imports, the matcher's worst cas
     expect(performance.now() - t0).toBeLessThan(500);
   });
 });
+
+describe("round 2: JSX tags, repeated sources", () => {
+  test("at a tag: components, components to import, then HTML elements", () => {
+    const rows = toOptions(
+      [
+        { label: "div", kind: "tag", group: "library", scope: true },
+        { label: "TodoList", kind: "function", group: "project", scope: true },
+        { label: "Chart", kind: "function", group: "project", scope: false, import: "./Chart" },
+      ],
+      "",
+      false,
+      "tags",
+    );
+    expect(rows.map((r) => [r.label, (r.section as { name: string }).name])).toEqual([
+      ["TodoList", "Components"],
+      ["Chart", "Import a component"],
+      ["div", "HTML elements"],
+    ]);
+  });
+  test("a source the same as the row above's is marked (shown on the selected row only)", () => {
+    const rows = toOptions(
+      [
+        { label: "a", kind: "property", group: "project", scope: true, source: "../lib/data.ts" },
+        { label: "b", kind: "property", group: "project", scope: true, source: "../lib/data.ts" },
+        { label: "c", kind: "property", group: "project", scope: true, source: "./x.ts" },
+      ],
+      "",
+      false,
+      "members",
+    );
+    expect(rows.map((r) => !!r.sameSource)).toEqual([false, true, false]);
+  });
+});

@@ -228,7 +228,7 @@ export const editorHooks: CodeHooks = {
     if (!st.snapshot) return { items: [] };
     await flushBuffers();
     const r = await fetchCompletions(st.snapshot.rootDir, file, line, col, word, more, st.snapshotName, signal);
-    return { items: r.items ?? [], owner: r.owner, incomplete: r.incomplete };
+    return { items: r.items ?? [], owner: r.owner, incomplete: r.incomplete, tag: r.tag };
   },
   signature: async (file, line, col, signal, explicit) => {
     const st = useExplorer.getState();
