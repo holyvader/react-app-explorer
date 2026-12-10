@@ -624,7 +624,8 @@ export function completionsAt(root: string, file: string, line: number, col: num
         if (symbol && symbol.flags & SymbolFlags.Alias) symbol = (await project.checker.getAliasedSymbol(symbol).catch(() => undefined)) ?? symbol;
         // (a module path's folders and files keep their kind)
         // (`</` + `section>`: the closing tag's name)
-        const kind = (tag && !/^[A-Z_$]/.test(e.name)) || e.name.endsWith(">") ? "tag" : inString && e.kind !== 17 && e.kind !== 19 ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
+        // (an HTML element is a property of JSX.IntrinsicElements; `motion` is a value)
+        const kind = (tag && !/^[A-Z_$]/.test(e.name) && COMPLETION_KINDS[e.kind as number] === "property" && !(e.symbol && e.symbol.flags & SymbolFlags.Alias)) || e.name.endsWith(">") ? "tag" : inString && e.kind !== 17 && e.kind !== 19 ? "string" : (symbol && kindOfSymbol(symbol.flags)) ?? (e.kind !== undefined ? COMPLETION_KINDS[e.kind as number] : undefined);
         const decl = symbol?.declarations?.[0];
         let where: { source?: string; group: CompletionGroup };
         if (toImport) {
@@ -1123,6 +1124,8 @@ export interface CodeProblem {
 
 type TsDiagnostic = { startPosition?: { line: number; character: number }; endPosition?: { line: number; character: number }; code: number; category: number; text: string; messageChain?: TsDiagnostic[]; reportsUnnecessary?: boolean; reportsDeprecated?: boolean };
 
+const HINTS_MAX = 300;
+
 /** Code TypeScript only hints at: unused (faded), deprecated (struck through). Not a problem. */
 export interface CodeHint {
   line: number;
@@ -1161,6 +1164,8 @@ export function fileProblems(root: string, file: string, rev?: string): Promise<
       const hints: CodeHint[] = [];
       for (const d of ((await project.program.getSuggestionDiagnostics(path).catch(() => [])) as unknown as TsDiagnostic[])) {
         if (!d.startPosition || (!d.reportsUnnecessary && !d.reportsDeprecated)) continue;
+        // (a generated file can have thousands: the first are enough)
+        if (hints.length >= HINTS_MAX) break;
         const end = d.endPosition ?? d.startPosition;
         hints.push({ line: d.startPosition.line + 1, col: d.startPosition.character, endLine: end.line + 1, endCol: end.character, message: chainText(d), code: d.code, tag: d.reportsDeprecated ? "deprecated" : "unused" });
       }

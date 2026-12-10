@@ -36,3 +36,18 @@ describe("paired JSX tags rename together", () => {
     expect(s.doc.toString()).toContain("</divx>");
   });
 });
+
+describe("paired rename: a name emptied, a name typed at its start", () => {
+  test("deleting a whole name, then typing a new one, keeps the pair", () => {
+    const src = "const x = <div>hi</div>;";
+    const emptied = edit(src, 11, 14, "", "delete.backward");
+    expect(emptied).toBe("const x = <>hi</>;");
+    expect(edit(emptied, 11, 11, "s")).toBe("const x = <s>hi</s>;");
+    expect(edit(emptied, 16, 16, "p")).toBe("const x = <p>hi</p>;");
+  });
+  test("typing before the first letter", () => {
+    const src = "const x = <div>hi</div>;";
+    expect(edit(src, 11, 11, "X")).toBe("const x = <Xdiv>hi</Xdiv>;");
+    expect(edit(src, 19, 19, "motion.")).toBe("const x = <motion.div>hi</motion.div>;");
+  });
+});

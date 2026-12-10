@@ -194,6 +194,9 @@ const theme = EditorView.theme({
   // the keys, under the list
   // a tag's rows: their type (`Element`, `DetailedHTMLProps<…>`) says nothing
   ".cm-raeTagRow .cm-raeType": { display: "none" },
+  // a filled-in prop's value to type (Tab to the next): visible in both themes
+  ".cm-snippetField": { backgroundColor: "color-mix(in srgb, var(--chakra-colors-selection-solid, #3b82f6) 15%, transparent)", outline: "1px solid color-mix(in srgb, var(--chakra-colors-selection-solid, #3b82f6) 55%, transparent)", borderRadius: "2px" },
+  ".cm-snippetFieldPosition": { borderLeft: "2px solid var(--chakra-colors-selection-solid, #3b82f6)", marginLeft: "-1px" },
   ".cm-raeEmpty .cm-completionLabel": { fontStyle: "italic", color: "var(--chakra-colors-fg-subtle)", fontFamily: "var(--chakra-fonts-body)" },
   ".cm-raeEmpty .cm-raeKind": { display: "none" },
   // hints: unused code faded, deprecated struck through (no underline)
@@ -472,20 +475,23 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
   };
   /** After `<Comp` was picked (nothing else in the tag yet): ` required="" other={}` with tab stops. */
   const fillRequiredProps = async (view: EditorView, at: number) => {
-    if (!/^[^\S\n]*(?:\/?>|\n|$)/.test(view.state.sliceDoc(at, at + 40))) return;
+    const after = view.state.sliceDoc(at, at + 40);
+    if (!/^[^\S\n]*(?:\/?>|\n|$)/.test(after)) return;
+    // nothing after it on the line: the tag closed too (` />`), the last stop past it
+    const open = /^[^\S\n]*(?:\n|$)/.test(after);
     view.dispatch({ changes: { from: at, insert: " " }, selection: { anchor: at + 1 }, userEvent: "input.complete" });
     const doc = view.state.doc;
     const { line, col } = lineCol(doc, at + 1);
     const r = await hooks.completions(file, line, col, "", true, new AbortController().signal).catch(() => undefined);
     if (view.state.doc !== doc) return;
-    const required = (r?.items ?? []).filter((i) => i.kind === "property" && !i.label.endsWith("?") && i.label !== "children" && i.label !== "key");
+    const required = (r?.items ?? []).filter((i) => (i.kind === "property" || i.kind === "method") && !i.label.endsWith("?") && i.label !== "children" && i.label !== "key");
     if (!required.length) {
       // none required: as picked
       view.dispatch({ changes: { from: at, to: at + 1 }, selection: { anchor: at }, userEvent: "input.complete" });
       return;
     }
     const tail = (i: CodeCompletion) => (i.attr === "bare" ? "" : i.attr === "string" || (!i.attr && attributeValue(i.type) === '=""') ? '="${}"' : "={${}}");
-    snippet(required.map((i) => `${i.insert ?? i.label}${tail(i)}`).join(" ") + "${}")(view, null, at + 1, at + 1);
+    snippet(required.map((i) => `${i.insert ?? i.label}${tail(i)}`).join(" ") + (open ? " />${}" : "${}"))(view, null, at + 1, at + 1);
   };
   // a string the checker had no values for: not asked again as you type in it (⌃Space still asks);
   // known by where it starts and the line's text before it (an edit above or before it: another)
@@ -522,10 +528,13 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     // (nothing typed yet: the caret in the tag after its name, `<Comp |`)
     const inTag = (node.name === "JSXIdentifier" && node.parent?.name === "JSXAttribute" && node.parent.from === node.from) || (word.from === word.to && (node.name === "JSXSelfClosingTag" || node.name === "JSXOpenTag") && /\s$/.test(ctx.state.sliceDoc(word.from - 1, word.from)));
     const attr = !str && inTag && !/^[\w$-]*\s*=/.test(ctx.state.sliceDoc(word.to, word.to + 80));
+    const fixing = !!importFix;
     const options = toOptions(at.items, typed, more, at.tag ? "tags" : mode, ctx.state.doc, at.owner).map((o) => ({
       ...o,
       // a component picked at a tag: its required props filled in, as tab stops
-      ...(at.tag && o.item.kind !== "tag" && !o.item.label.endsWith(">") ? { afterPick: fillRequiredProps } : {}),
+      // (a component: a function or class, not an object like `motion`; not the import quick fix's pick)
+      // (`const Card = () => …` too: a variable with a call signature; `Dialog` as an object isn't)
+      ...(at.tag && !fixing && /^[A-Z]/.test(o.item.label) && (o.item.kind === "function" || o.item.kind === "class" || !!o.item.params) ? { afterPick: fillRequiredProps } : {}),
       ...(attr ? { attr: true } : {}),
       ...(str ? { quote: str.quote, path: str.path } : {}),
       // docs beside the list: the name as resolved at the caret; one to import has only its module
