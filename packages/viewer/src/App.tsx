@@ -38,6 +38,8 @@ import { readSetting, writeSetting } from "./lib/settings.ts";
 import { useAgent } from "./lib/agent.ts";
 import { onMenuKey } from "./lib/menuKey.ts";
 import { ElementMenuHost } from "./components/menus/ElementMenuHost.tsx";
+import { ErrorBoundary } from "./components/errors/ErrorBoundary.tsx";
+import { RECOVERY } from "./components/errors/recovery.ts";
 
 const LAST_SNAPSHOT_KEY = "rae.lastSnapshot";
 /** The open project was read again once since the page loaded. */
@@ -203,7 +205,9 @@ export function App() {
         {/* docked side by side, flush: file tree, canvas, details */}
         <Flex flex="1" minH="0">
           <ActivityBar />
-          <FileTree />
+          <ErrorBoundary area="Project tree" kind="panel" resetKeys={[snapshot]} recovery={RECOVERY.files}>
+            <FileTree />
+          </ErrorBoundary>
           <Box flex="1" position="relative" minW="0" bg="canvas.bg" overflow="hidden">
             <ScanProgress />
             <Notice />
@@ -227,14 +231,32 @@ export function App() {
               <>
                 {/* under the render stack the diagram stays as it is, out of reach (focus, screen readers) */}
                 <div style={{ height: "100%" }} inert={viewMode !== "diagram"}>
-                  <Canvas />
+                  <ErrorBoundary area="Diagram" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.diagram}>
+                    <Canvas />
+                  </ErrorBoundary>
                 </div>
                 {/* the toolbar's View menu: the render stack over the diagram (which stays as it is) */}
-                {viewMode === "calls" && <CallTreeView />}
-                {viewMode === "tree" && <RenderTreeView />}
-                {viewMode === "code" && <CodeView />}
+                {viewMode === "calls" && (
+                  <ErrorBoundary area="Call tree" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.calls}>
+                    <CallTreeView />
+                  </ErrorBoundary>
+                )}
+                {viewMode === "tree" && (
+                  <ErrorBoundary area="Render tree" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.tree}>
+                    <RenderTreeView />
+                  </ErrorBoundary>
+                )}
+                {viewMode === "code" && (
+                  <ErrorBoundary area="Code view" kind="view" resetKeys={[snapshot]} recovery={RECOVERY.code}>
+                    <CodeView />
+                  </ErrorBoundary>
+                )}
                 {/* once opened, the live preview stays mounted (hidden) so its page keeps its state */}
-                {previewOpened && <PreviewView active={viewMode === "preview"} />}
+                {previewOpened && (
+                  <ErrorBoundary area="Live preview" kind="view" resetKeys={[previewRoot]} recovery={RECOVERY.preview}>
+                    <PreviewView active={viewMode === "preview"} />
+                  </ErrorBoundary>
+                )}
                 {/* ⌘F: find an element in the view shown */}
                 <ViewFind />
                 {/* the Scripts console, over every view: inside the canvas it would be inert outside the diagram */}
@@ -270,8 +292,12 @@ export function App() {
               </>
             )}
           </Box>
-          <AgentPanel />
-          <DetailsPanel />
+          <ErrorBoundary area="Claude panel" kind="panel" recovery={RECOVERY.agent}>
+            <AgentPanel />
+          </ErrorBoundary>
+          <ErrorBoundary area="Details" kind="panel" resetKeys={[snapshot]} recovery={RECOVERY.details}>
+            <DetailsPanel />
+          </ErrorBoundary>
         </Flex>
         {/* the window's foot, whatever the view: scripts, then the view's information and tools */}
         <StatusBar />

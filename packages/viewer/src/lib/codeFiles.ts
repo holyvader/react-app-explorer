@@ -12,3 +12,22 @@ export const isStyleFile = (file: string) => /\.(?:css|scss|sass|less)$/i.test(f
 
 /** A tree row that opens in the Code view: code, or a JSON / stylesheet file the project uses. */
 export const opensInCode = (n: GraphNode) => hasCode(n) || (!!n.asset && !n.missing && n.kind === "module" && (isJsonFile(n.filePath) || isStyleFile(n.filePath)));
+
+/**
+ * A file as the Code view keeps it: a path inside the project, relative to its root, with `/`.
+ * An absolute path inside the project is made relative; one outside it, or one that climbs out
+ * (`..`), is undefined: the server answers those with an error and the view can't show them.
+ */
+export function projectFile(root: string | undefined, file: unknown): string | undefined {
+  if (typeof file !== "string" || !file) return undefined;
+  let f = file.replace(/\\/g, "/");
+  const abs = f.startsWith("/") || /^[A-Za-z]:\//.test(f);
+  if (abs) {
+    const r = root?.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!r || !f.startsWith(`${r}/`)) return undefined;
+    f = f.slice(r.length + 1);
+  }
+  f = f.replace(/^(?:\.\/)+/, "");
+  if (!f || f.split("/").some((part) => part === "..")) return undefined;
+  return f;
+}

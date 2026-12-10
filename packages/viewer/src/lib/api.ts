@@ -343,7 +343,10 @@ export interface FormatterInfo {
 
 export async function fetchFormatter(dir: string, file: string): Promise<FormatterInfo> {
   const res = await fetch(`/api/code/formatter?${new URLSearchParams({ path: dir, file })}`);
-  return (await res.json()) as FormatterInfo;
+  const body = (await res.json().catch(() => undefined)) as (Partial<FormatterInfo> & { error?: string }) | undefined;
+  // an error answer ({error}) has no indentation: the caller falls back to the editor's
+  if (!res.ok || !body || typeof body.indent?.tabs !== "boolean" || typeof body.indent.width !== "number") throw new Error(body?.error ?? `formatter: HTTP ${res.status}`);
+  return body as FormatterInfo;
 }
 
 /** A text formatted with the project's formatter (the file's path picks its config and parser). */
