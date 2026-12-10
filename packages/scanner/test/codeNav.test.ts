@@ -280,6 +280,20 @@ describe("code navigation (tsgo)", () => {
     closeCodeNav();
   }, 60_000);
 
+  test("⌃Space right after `<` (a JSX tag): the components, though nothing is typed (auto-import data prepared when TypeScript wants it)", async () => {
+    const lines = ['import { TodoList } from "@/components/TodoList";', "export function Z() {", "  return (<div>", "    <", "  </div>);", "}", ""];
+    setBuffer(root, "components/ZzTag.tsx", lines.join("\n"));
+    try {
+      const r = await completionsAt(root, "components/ZzTag.tsx", 4, 5, "t1", "");
+      expect(r.error).toBeUndefined();
+      expect(r.items.map((i) => i.label)).toContain("TodoList");
+      // typing on asks again: names to import come once something is typed
+      expect(r.incomplete).toBe(true);
+    } finally {
+      setBuffer(root, "components/ZzTag.tsx", null);
+    }
+  }, 60_000);
+
   test("the editor's hash is the server's", () => {
     expect(textHash("")).toBe("0-811c9dc5");
     expect(textHash("héllo")).toBe(textHash("héllo"));

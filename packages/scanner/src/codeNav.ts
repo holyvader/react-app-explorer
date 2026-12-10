@@ -567,13 +567,23 @@ export function completionsAt(root: string, file: string, line: number, col: num
       const inString = (lit.kind === SyntaxKind.StringLiteral || lit.kind === SyntaxKind.NoSubstitutionTemplateLiteral) && lit.getStart(sf) < offset;
       const member = !inString && fileText(path).text[dot] === ".";
       // names to import (prepared after an edit, the slow part): only where they're listed
-      const imports = !inString && !member && (!!word || more);
-      if (imports) {
+      let imports = !inString && !member && (!!word || more);
+      const withImports = async () => {
         prepared.s.snapshot = await prepared.s.snapshot!.update({ prepareAutoImports: path });
         project = (await prepared.s.snapshot.getDefaultProjectForFile(path)) ?? project;
         sf = ((await project.program.getSourceFile(path)) as unknown as TsNode | undefined) ?? sf;
+      };
+      if (imports) await withImports();
+      let info;
+      try {
+        info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
+      } catch (e) {
+        // some places list names to import with nothing typed (a JSX tag after `<`): prepared, asked again
+        if (imports || !/not prepared for auto-imports/.test((e as Error).message)) throw e;
+        imports = true;
+        await withImports();
+        info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
       }
-      const info = await project.languageService.getCompletionsAtPosition(path, offset, { includeSymbol: true });
       const entries = info?.entries ?? [];
       const receiver = member ? await receiverOf(project, sf, path, dot).catch(() => undefined) : undefined;
       // a member list (after `.`) or nothing typed yet with no names to import: everything; else
@@ -668,7 +678,7 @@ export function completionsAt(root: string, file: string, line: number, col: num
         ...(receiver?.name ? { owner: receiver.name } : {}),
         // cut here, or TypeScript's own answer was partial (names to import come over several requests)
         // (nothing typed: the names to import come once something is)
-        ...(ranked.length > max || info?.isIncomplete || (!imports && !inString && !member) ? { incomplete: true } : {}),
+        ...(ranked.length > max || info?.isIncomplete || (!inString && !member && !word && !more) ? { incomplete: true } : {}),
       };
     } catch (e) {
       return { items: [], error: (e as Error).message };
