@@ -54,7 +54,7 @@ await page
   .catch(() => {
     throw new Error("the snapshot merged single-declaration files: scan with `--no-merge`");
   });
-await page.getByText("Empty diagram").waitFor();
+await page.getByText("Drag from the Project tree").waitFor();
 // Adding goes through the Project tree (the canvas's own picker is off: CANVAS_ADD in lib/features.ts).
 // The left activity bar: Project and Diff.
 await page.getByRole("tab", { name: "Project" }).waitFor();

@@ -7,6 +7,7 @@ import { CHANGE_WORD } from "../lib/diff.ts";
 import { KIND_META, fileNote, routeCaption } from "../lib/kinds.tsx";
 import { SIDEBAR_WIDTH, useExplorer, useRelationFilter } from "../store.ts";
 import { isFolder } from "../graph/drawn.ts";
+import { SidebarTabs } from "./SidebarTabs.tsx";
 import { DetailsStrip } from "./DetailsStrip.tsx";
 import { FolderDetails } from "./FolderDetails.tsx";
 import { EmptyDetails } from "./details/EmptyDetails.tsx";
@@ -138,7 +139,7 @@ export function DetailsPanel() {
         ),
       }}
     >
-      <PanelBar label="Details" sticky>
+      <PanelBar label={<SidebarTabs />} sticky>
         <DetailsViewActions id={node.id} />
         <ActionIconButton label="Minimize the details" icon={<IconDetailsClose />} size="2xs" color="fg.subtle" onClick={() => useExplorer.getState().setDetailsOpen(false)} />
         <ActionIconButton label="Close" icon={<IconClose />} size="2xs" color="fg.subtle" onClick={closeDetails} />

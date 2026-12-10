@@ -19,7 +19,36 @@ import "./statusBar.css";
 /** The height of a button, chip or field in the status bar. */
 export const STATUS_CONTROL = "20px";
 
-const useSlots = create<{ left: HTMLElement | null; right: HTMLElement | null }>(() => ({ left: null, right: null }));
+const useSlots = create<{ left: HTMLElement | null; right: HTMLElement | null; tools: HTMLElement | null }>(() => ({ left: null, right: null, tools: null }));
+
+/**
+ * Where a view's tools go when its editor tab strip is drawn elsewhere (the diagram's:
+ * `DiagramHeader`): the strip draws `ToolsBox`, the view portals into it with `ToolsSlot`.
+ */
+export function ToolsBox() {
+  return <div className="rae-rtree__tools" ref={(el) => void useSlots.setState({ tools: el })} />;
+}
+export function ToolsSlot({ children }: { children: ReactNode }) {
+  const el = useSlots((s) => s.tools);
+  return el ? createPortal(children, el) : null;
+}
+
+/** A tool's icon button in an editor tab strip (24px). */
+export function ToolIcon({ pressed, ...props }: { label: string; icon: ReactNode; onClick?: () => void; disabled?: boolean; pressed?: boolean }) {
+  return (
+    <ActionIconButton
+      size="xs"
+      w="24px"
+      h="24px"
+      minW="24px"
+      color="kind.module.fg"
+      bg={pressed ? "bg.muted" : undefined}
+      aria-pressed={pressed}
+      css={{ "& svg": { width: "15px", height: "15px" } }}
+      {...props}
+    />
+  );
+}
 
 export function StatusBar() {
   return (

@@ -43,6 +43,8 @@ const KEYS = {
   remove: DEL,
   undo: `${MOD}Z`,
   redo: `${MOD}${SHIFT}Z`,
+  panel: `${MOD}J`,
+  claude: isMac ? "⌃⌘I" : "Ctrl+Alt+I",
 } as const;
 export type KeyAction = keyof typeof KEYS;
 

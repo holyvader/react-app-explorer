@@ -782,7 +782,10 @@ export type PreviewFromPage =
   | { rae: "preview"; type: "hover"; id?: number; rect?: { left: number; top: number; width: number; bottom: number } };
 
 export type PreviewToPage =
-  | { rae: "preview"; type: "marks"; marks: PreviewMark[]; inspect: boolean; labels: "changed" | "all" }
+  /** `labels`: names on changed components only, on every one, or on none (hover still names one). */
+  | { rae: "preview"; type: "marks"; marks: PreviewMark[]; inspect: boolean; labels: "changed" | "all" | "none" }
+  /** The address bar's Back / Forward: the page's own history. */
+  | { rae: "preview"; type: "history"; go: -1 | 1 }
   | { rae: "preview"; type: "highlight"; ids: number[] }
   /** The element shown in the details: its instances outlined until another (none: `[]`). */
   | { rae: "preview"; type: "select"; ids: number[] };

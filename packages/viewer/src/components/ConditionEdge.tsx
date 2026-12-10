@@ -4,7 +4,7 @@ import { type CSSProperties, memo } from "react";
 import { type EdgeEnd, floatingEdgeParams } from "../graph/floating.ts";
 import { formatCondition, summarize } from "../lib/conditions.ts";
 import { relationWord } from "../lib/relationWords.ts";
-import { useLod } from "./lod.ts";
+import { useLod, useZoomLabels } from "./lod.ts";
 import { EdgeLabel } from "./canvas/edgeLabels.tsx";
 
 /** `lane` (px) and `step` (its position among them): relations between the same two nodes, side by side. */
@@ -60,6 +60,8 @@ function ConditionEdgeImpl({ source, target, markerEnd, data }: EdgeProps<Condit
   const targetNode = useInternalNode(target);
   // zoomed out, labels are unreadable: none at all (each is an HTML element of its own)
   const labelled = useLod() === "full";
+  // and under 70% only the selection's relations keep their label: the rest overlap
+  const zoomLabels = useZoomLabels();
   if (!sourceNode || !targetNode || !data) return null;
   const { sx, sy, tx, ty, sourcePos, targetPos, sourceEnd, targetEnd } = floatingEdgeParams(sourceNode, targetNode, data.lane);
   const edge = data.edge;
@@ -85,7 +87,7 @@ function ConditionEdgeImpl({ source, target, markerEnd, data }: EdgeProps<Condit
       <BaseEdge path={path} markerEnd={labelled ? markerEnd : undefined} style={strokeStyle(length, data.bundle?.length)} />
       {labelled && <Port x={sx} y={sy} end={sourceEnd} />}
       {labelled && <Port x={tx} y={ty} end={targetEnd} />}
-      {labelled && (
+      {labelled && (zoomLabels || data.related) && (
         <EdgeLabel>
           <div
             className="rae-edge-label nodrag nopan"

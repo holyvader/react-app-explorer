@@ -1,3 +1,4 @@
+import { DiagramHeader } from "./components/canvas/DiagramHeader.tsx";
 import { QuickOpen } from "./components/views/QuickOpen.tsx";
 import { CANVAS_ADD } from "./lib/features.ts";
 import { Box, BrandMark, Button, EmptyState, Flex, Spinner, Text } from "@rae/design-system";
@@ -15,7 +16,12 @@ import { CallTreeView } from "./components/views/CallTreeView.tsx";
 import { RenderTreeView } from "./components/views/RenderTreeView.tsx";
 import { CodeView } from "./components/views/CodeView.tsx";
 import { PreviewView } from "./components/views/PreviewView.tsx";
-import { ScriptsConsole } from "./components/scripts/ScriptsConsole.tsx";
+import { BottomPanel } from "./components/panel/BottomPanel.tsx";
+import { togglePanel } from "./lib/panel.ts";
+import { isMac, keyHint } from "./lib/keymap.ts";
+import { Watermark } from "./components/views/Watermark.tsx";
+
+const MOD = isMac ? "⌘" : "Ctrl+";
 import { StatusBar } from "./components/StatusBar.tsx";
 import { viewByKey } from "./lib/views.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
@@ -49,6 +55,7 @@ export function App() {
   const snapshot = useExplorer((s) => s.snapshot);
   const visible = useExplorer((s) => s.visible);
   const viewMode = useExplorer((s) => s.viewMode);
+  const agentOpen = useAgent((s) => s.open);
   // the live preview, once shown, is kept (hidden under the other views) while the same project is open
   const previewRoot = useExplorer((s) => s.snapshot?.rootDir);
   const [previewOpenedIn, setPreviewOpenedIn] = useState<string>();
@@ -176,8 +183,14 @@ export function App() {
         useExplorer.getState().setViewMode(view);
         return;
       }
-      // ⌘J opens and closes the Claude panel
+      // ⌘J shows and hides the bottom panel (VS Code's)
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "j" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (useExplorer.getState().snapshot) togglePanel();
+        return;
+      }
+      // ⌃⌘I (Ctrl+Alt+I off the Mac) opens and closes Claude, the sidebar's tab beside Details (VS Code's chat)
+      if (e.code === "KeyI" && e.ctrlKey && (isMac ? e.metaKey && !e.altKey : e.altKey && !e.metaKey) && !e.shiftKey) {
         e.preventDefault();
         const a = useAgent.getState();
         a.setOpen(!a.open);
@@ -208,7 +221,10 @@ export function App() {
           <ErrorBoundary area="Project tree" kind="panel" resetKeys={[snapshot]} recovery={RECOVERY.files}>
             <FileTree />
           </ErrorBoundary>
-          <Box flex="1" position="relative" minW="0" bg="canvas.bg" overflow="hidden">
+          <Flex flex="1" direction="column" minW="0">
+          {/* the diagram's editor tab strip and breadcrumb (the other views draw their own, over the canvas) */}
+          {snapshot && !loading && viewMode === "diagram" && <DiagramHeader />}
+          <Box flex="1" position="relative" minW="0" minH="0" bg="canvas.bg" overflow="hidden">
             <ScanProgress />
             <Notice />
             {loading ? (
@@ -259,9 +275,19 @@ export function App() {
                 )}
                 {/* ⌘F: find an element in the view shown */}
                 <ViewFind />
-                {/* the Scripts console, over every view: inside the canvas it would be inert outside the diagram */}
-                <ScriptsConsole />
-                {viewMode === "diagram" && visible.length === 0 && (
+                {/* the empty diagram: a watermark, as an empty editor's (adding is from the tree) */}
+                {!CANVAS_ADD && viewMode === "diagram" && visible.length === 0 && (
+                  <Watermark
+                    rows={[
+                      ["Drag from the Project tree"],
+                      ["Find an element", `${MOD}P`],
+                      ["Switch views", `${MOD}1…5`],
+                      ["Show the panel", keyHint("panel")],
+                      ["Ask Claude", keyHint("claude")],
+                    ]}
+                  />
+                )}
+                {CANVAS_ADD && viewMode === "diagram" && visible.length === 0 && (
                   <Flex position="absolute" inset="0" align="center" justify="center" pointerEvents="none">
                     <Box pointerEvents="all">
                       <EmptyState
@@ -292,12 +318,23 @@ export function App() {
               </>
             )}
           </Box>
-          <ErrorBoundary area="Claude panel" kind="panel" recovery={RECOVERY.agent}>
-            <AgentPanel />
-          </ErrorBoundary>
-          <ErrorBoundary area="Details" kind="panel" resetKeys={[snapshot]} recovery={RECOVERY.details}>
-            <DetailsPanel />
-          </ErrorBoundary>
+          {/* ⌘J: Problems · Usages · Search · Scripts, under whichever view */}
+          {snapshot && !loading && (
+            <ErrorBoundary area="Panel" kind="panel" resetKeys={[snapshot]} recovery={RECOVERY.panel}>
+              <BottomPanel />
+            </ErrorBoundary>
+          )}
+          </Flex>
+          {/* the secondary sidebar: Details, or Claude in its place (its tabs, SidebarTabs) */}
+          {agentOpen ? (
+            <ErrorBoundary area="Claude panel" kind="panel" recovery={RECOVERY.agent}>
+              <AgentPanel />
+            </ErrorBoundary>
+          ) : (
+            <ErrorBoundary area="Details" kind="panel" resetKeys={[snapshot]} recovery={RECOVERY.details}>
+              <DetailsPanel />
+            </ErrorBoundary>
+          )}
         </Flex>
         {/* the window's foot, whatever the view: scripts, then the view's information and tools */}
         <StatusBar />

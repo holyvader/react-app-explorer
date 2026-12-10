@@ -1,10 +1,10 @@
+import { keyHint } from "../lib/keymap.ts";
 import { ActionIconButton, Box, BrandMark, Flex, Kbd, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
 import { GitControls } from "./git/GitControls.tsx";
 import { IconAgent, IconSearch, IconViewOptions } from "@rae/design-system/icons";
 import { openPalette } from "../lib/codeEditor.ts";
 import { MOD } from "../lib/views.tsx";
-import { ViewTabs } from "./ViewTabs.tsx";
 import type { SnapshotList } from "../lib/api.ts";
 import { useAgent } from "../lib/agent.ts";
 import { useExplorer } from "../store.ts";
@@ -20,7 +20,8 @@ export interface ToolbarProps {
 
 /**
  * The title bar, as an IDE's: on the left the mark, the project switcher and git; in the middle the
- * command center (quick open, ⌘P: QuickOpen.tsx); on the right the views, Claude and the settings.
+ * command center (quick open, ⌘P: QuickOpen.tsx); on the right Claude and the settings. The views
+ * are the first tabs of every view's editor tab strip (views/ViewStrip.tsx).
  * Undo / redo are the diagram's own (its part of the status bar). A comparison adds the `DiffBar` under it.
  */
 export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: ToolbarProps) {
@@ -54,7 +55,6 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
       {hasProject && <CommandCenter />}
 
       <Flex flex="1 1 0" minW="0" justify="flex-end" align="center" gap="2">
-        <ViewTabs />
         <ToolGroup>
           <AgentButton />
           <SettingsButton />
@@ -107,7 +107,7 @@ function AgentButton() {
   return (
     <Box position="relative">
       <ActionIconButton
-        label={running ? "Claude (⌘J) · working" : "Claude (⌘J)"}
+        label={running ? `Claude (${keyHint("claude")}) · working` : `Claude (${keyHint("claude")})`}
         icon={<IconAgent />}
         size="xs"
         w="26px"

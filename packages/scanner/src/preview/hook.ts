@@ -33,7 +33,7 @@ export function raePreviewHook(viewers: string[]): void {
   const siteCache = new Map<string, unknown>();
   let marks = new Map<number, { label: string; change?: string }>();
   let inspect = true;
-  let labelsAll = false;
+  let labels: "changed" | "all" | "none" = "changed";
   let hover: number | undefined;
   let flash: { ids: number[]; until: number } | undefined;
   /** The element shown in the viewer's details: each of its instances outlined, until another is. */
@@ -245,7 +245,7 @@ export function raePreviewHook(viewers: string[]): void {
       painting = false;
       mount();
       const drawn: { id: number; mark?: { label: string; change?: string }; kind: "mark" | "hover" | "flash" | "selected" }[] = [];
-      for (const [id, mark] of marks) if (insts.has(id) && !selected.has(id) && (mark.change || labelsAll)) drawn.push({ id, mark, kind: "mark" });
+      for (const [id, mark] of marks) if (insts.has(id) && !selected.has(id) && (labels === "all" || (labels === "changed" && mark.change))) drawn.push({ id, mark, kind: "mark" });
       for (const id of selected) if (insts.has(id) && id !== hover) drawn.push({ id, mark: marks.get(id), kind: "selected" });
       if (flash && flash.until > Date.now()) for (const id of flash.ids) if (insts.has(id)) drawn.push({ id, mark: marks.get(id), kind: "flash" });
       if (hover !== undefined && insts.has(hover)) drawn.push({ id: hover, mark: marks.get(hover), kind: "hover" });
@@ -407,9 +407,11 @@ export function raePreviewHook(viewers: string[]): void {
           .map((x) => [x.id as number, { label: String(x.label ?? ""), change: x.change === "added" || x.change === "changed" ? x.change : undefined }]),
       );
       inspect = !!m.inspect;
-      labelsAll = m.labels === "all";
+      labels = m.labels === "all" || m.labels === "none" ? m.labels : "changed";
       if (!inspect) hover = undefined;
       paint();
+    } else if (m.type === "history") {
+      history.go(m.go === -1 ? -1 : 1);
     } else if (m.type === "select") {
       selected = new Set((Array.isArray(m.ids) ? m.ids : []).filter((id: unknown): id is number => typeof id === "number"));
       paint();

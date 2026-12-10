@@ -5,6 +5,7 @@ import { copySubmenu, groups, showInSubmenu } from "../menus/elementMenu.tsx";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
 import { useExplorer } from "../../store.ts";
+import { ViewStrip } from "./ViewStrip.tsx";
 
 /** A start's tab label: `<Name />` for a component, a route's URL, an entry file by its path. */
 function startLabel(el: GraphNode): string {
@@ -33,8 +34,7 @@ export function StartTabs({ snapshot, pins, active, allLabel = "All", tools }: {
       [copySubmenu([id]), showInSubmenu(id)].filter((x): x is MenuEntry => !!x),
     );
   return (
-    <div className="rae-rtree__tabs">
-      <div className="rae-rtree__tablist" role="tablist" aria-label="Starts">
+    <ViewStrip label="Starts" tools={tools}>
         <button type="button" role="tab" aria-selected={!active} className="rae-rtree__tab" onClick={() => useExplorer.getState().setTreeTab(undefined)}>
           {allLabel}
         </button>
@@ -71,9 +71,7 @@ export function StartTabs({ snapshot, pins, active, allLabel = "All", tools }: {
             </span>
           );
         })}
-      </div>
-      {tools && <div className="rae-rtree__tools">{tools}</div>}
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu ? menuEntries(menu.id) : []} />
-    </div>
+    </ViewStrip>
   );
 }

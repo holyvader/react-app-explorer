@@ -4,15 +4,16 @@ import { useExplorer } from "../store.ts";
 import "./viewTabs.css";
 
 /*
- * The main views as tabs in the toolbar's middle: icon and name each, the current one on a raised
+ * The main views as tabs: the first tabs of every view's editor tab strip (`strip`, the views are
+ * editor tabs), formerly in the toolbar's middle: icon and name each, the current one on a raised
  * background (eased in). Narrower than 1600px only the current one keeps its name (the others: icon,
  * name in the tooltip). ⌘1 – ⌘5 switch from anywhere (App.tsx, `viewByKey` in lib/views.tsx).
  */
 
-export function ViewTabs() {
+export function ViewTabs({ strip }: { strip?: boolean }) {
   const mode = useExplorer((s) => s.viewMode);
   return (
-    <div className="rae-viewtabs" role="tablist" aria-label="View">
+    <div className={strip ? "rae-viewtabs rae-viewtabs--strip" : "rae-viewtabs"} role="tablist" aria-label="View">
       {VIEWS.map((v, i) => {
         const on = v.value === mode;
         return (
@@ -37,7 +38,7 @@ export function ViewTabs() {
               onClick={() => useExplorer.getState().setViewMode(v.value)}
             >
               {v.icon}
-              <span className="rae-viewtabs__label">{v.label}</span>
+              <span className="rae-viewtabs__label rae-narrow-hide">{v.label}</span>
             </button>
           </Tooltip>
         );
