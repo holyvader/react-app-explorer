@@ -359,7 +359,7 @@ export async function changedFiles(root: string, base: string, head?: string, op
  * `checkout-index` into a cache folder per commit, reused while it exists. The repo's own
  * node_modules folders are linked in, so packages resolve (and types load) as in the checkout.
  */
-export async function exportCommit(root: string, sha: string, cacheDir = join(tmpdir(), "rae-trees")): Promise<string> {
+export async function exportCommit(root: string, sha: string, cacheDir = defaultTreesDir()): Promise<string> {
   if (!/^[0-9a-f]{40,64}$/.test(sha)) throw new GitError(`Not a commit sha: ${sha}`);
   const dir = join(cacheDir, sha);
   if (existsSync(join(dir, ".rae-tree"))) {
@@ -393,6 +393,25 @@ export const TREES_MAX_AGE_MS = 7 * 24 * 3600_000;
  * Removes exported commits not used for a week, the oldest past the most recent `keep`, and
  * exports left half-done (a temporary folder older than an hour). Never touches anything else.
  */
+/**
+ * Deletes the exported trees of these commits (a comparison closed: Exit compare). Only folders of
+ * the cache holding an export of ours; one in use comes back on the next read.
+ */
+export function removeTrees(shas: readonly string[], cacheDir = defaultTreesDir()): string[] {
+  const gone: string[] = [];
+  for (const sha of new Set(shas)) {
+    if (!/^[0-9a-f]{40,64}$/.test(sha)) continue;
+    const dir = join(cacheDir, sha);
+    if (!existsSync(join(dir, ".rae-tree"))) continue;
+    rmSync(dir, { recursive: true, force: true });
+    gone.push(sha);
+  }
+  return gone;
+}
+
+/** Where commits are exported unless a host says otherwise. */
+export const defaultTreesDir = () => join(tmpdir(), "rae-trees");
+
 export function pruneTrees(cacheDir: string, keep = TREES_KEPT, maxAgeMs = TREES_MAX_AGE_MS, now = Date.now()): string[] {
   let entries: string[];
   try {

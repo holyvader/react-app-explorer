@@ -17,7 +17,7 @@ import { dismissRun, followRun, listRuns, listScripts, runScript, stopAllRuns, s
 import { runScanJob, type ScanEvent } from "@rae/scanner/job";
 import { upgradeIndex } from "@rae/scanner/snapshot-index";
 import { followProject } from "@rae/scanner/watch";
-import { isBranchName } from "@rae/scanner/git";
+import { isBranchName, removeTrees } from "@rae/scanner/git";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent, type AgentEvent } from "@rae/scanner/agent";
 import { refreshSnapshot } from "@rae/scanner/refresh";
 import { startPreview } from "@rae/scanner/preview";
@@ -69,6 +69,8 @@ const storageFile = join(dirname(snapshotsDir), "viewer-storage.json");
 const agentHistoryDir = join(dirname(snapshotsDir), "agent-history");
 // "Run this branch": throwaway clones of compared commits, in the app's data (scanner/src/branchRun.ts)
 const branchRunsDir = join(dirname(snapshotsDir), "branch-runs");
+// commits a comparison reads, exported (scanner/src/git.ts exportCommit): in the app's data too
+const treesDir = join(dirname(snapshotsDir), "trees");
 const STORAGE_MAX = 32 * 1024 * 1024;
 
 {
@@ -323,6 +325,16 @@ async function api(req: Request, url: URL): Promise<Response> {
 
   // Run this branch: the compared commit in a clone of the app's own (POST {path, sha} → BranchRun),
   // and that clone stopped and removed (POST {dir})
+  // a closed comparison's exported commits deleted (POST {shas})
+  if (path === "/api/git/trees/remove") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const body = (await req.json().catch(() => ({}))) as { shas?: unknown };
+    if (!Array.isArray(body.shas) || !body.shas.every((x) => typeof x === "string")) return json({ error: "shas is required" }, 400);
+    const removed = removeTrees(body.shas as string[], treesDir);
+    if (removed.length) log(`trees removed: ${removed.map((x) => x.slice(0, 8)).join(", ")}`);
+    return json({ removed });
+  }
   if (path === "/api/git/run-branch" || path === "/api/git/run-branch/remove") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
@@ -657,6 +669,7 @@ async function api(req: Request, url: URL): Promise<Response> {
           target,
           {
             outDir: snapshotsDir,
+            treesDir,
             types: body.types !== false,
             mergeSingleExport: body.merge !== false,
             diff,
