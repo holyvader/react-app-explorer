@@ -251,6 +251,21 @@ if ((await settings.getByText("1 hidden", { exact: true }).count()) !== 1) fail(
 // searching lists matches from every section
 await settings.getByRole("textbox", { name: "Search settings" }).fill("editor");
 if ((await settings.getByText("Format on save").count()) !== 1) fail("search should find the editor setting");
+await settings.getByRole("textbox", { name: "Search settings" }).fill("");
+// themes: a tile applies a theme; a language picks its own editor colours (its preview shows them)
+const rootVar = (name: string) => page.evaluate((n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim().toLowerCase(), name);
+await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Appearance", exact: true }).click();
+await settings.getByRole("radio", { name: /Midnight/ }).click();
+if ((await rootVar("--chakra-colors-bg")) !== "#151b27") fail(`Midnight should set the panels' colour, got ${await rootVar("--chakra-colors-bg")}`);
+if (outDir) await page.screenshot({ path: `${outDir}/themes.png` });
+await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Editor colours", exact: true }).click();
+await settings.getByLabel("CSS colours").selectOption("sepia");
+const cssPreviewBg = await settings.locator('.rae-editor-preview[data-rae-lang="css"]').evaluate((el) => getComputedStyle(el).backgroundColor);
+if (cssPreviewBg !== "rgb(248, 241, 228)") fail(`CSS in Sepia should show in its preview, got ${cssPreviewBg}`);
+await settings.getByRole("button", { name: "Reset", exact: true }).click();
+await settings.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Appearance", exact: true }).click();
+await settings.getByRole("radio", { name: /Graphite/ }).click();
+if (await page.evaluate(() => document.documentElement.hasAttribute("data-theme"))) fail("Graphite should drop the theme's overrides");
 // ⌘, closes it
 await page.keyboard.press("Meta+Comma");
 await page.waitForTimeout(300);

@@ -434,14 +434,21 @@ const STYLE_ID = "rae-app-theme";
 /** What index.html's inline script paints before the app loads (no flash of the wrong ground). */
 const BOOT_KEY = "rae.themeBoot";
 
-function apply(theme: AppTheme) {
-  const root = document.documentElement;
+/** The boot hint: the theme in use, and following the system, each mode's (index.html picks by the OS). */
+function writeBoot(s: ThemeState) {
+  const all = allThemes(s.custom);
+  const bgOf = (id: string, mode: ThemeMode) => (all.find((t) => t.id === id && t.mode === mode) ?? all.find((t) => t.id === DEFAULT_THEME[mode])!).colors.sidebar;
+  const boot = JSON.stringify({ mode: s.active.mode, bg: s.active.colors.sidebar, ...(s.sync ? { light: bgOf(s.light, "light"), dark: bgOf(s.dark, "dark") } : {}) });
   try {
-    const boot = JSON.stringify({ mode: theme.mode, bg: theme.colors.sidebar });
     if (localStorage.getItem(BOOT_KEY) !== boot) localStorage.setItem(BOOT_KEY, boot);
   } catch {
     // no storage: the next load starts dark
   }
+}
+
+function apply(theme: AppTheme) {
+  const root = document.documentElement;
+
   root.classList.toggle("dark", theme.mode === "dark");
   root.classList.toggle("light", theme.mode === "light");
   if (root.style) root.style.backgroundColor = theme.colors.sidebar;
@@ -471,6 +478,7 @@ function commit(next: Omit<ThemeState, "active">) {
   const prev = state;
   state = { ...next, active: resolve(next) };
   apply(state.active);
+  writeBoot(state);
   if (prev) for (const l of listeners) l();
 }
 

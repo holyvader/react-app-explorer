@@ -216,6 +216,8 @@ describe("the chosen theme", () => {
     systemDark = false;
     themes.applyStoredAppTheme();
     expect(themes.getAppTheme().id).toBe("sepia");
+    // the first paint's hint carries both modes' grounds, for index.html to pick by the OS
+    expect(JSON.parse(store.get("rae.themeBoot")!)).toMatchObject({ mode: "light", light: "#f1e8d7", dark: "#10151f" });
   });
 
   test("following the system: each mode its theme; the one in use is kept when turned on", () => {

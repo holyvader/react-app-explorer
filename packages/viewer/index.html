@@ -9,6 +9,11 @@
     <script>
       try {
         var b = JSON.parse(localStorage.getItem("rae.themeBoot") || "null");
+        // following the system: the mode it's in now, with that mode's theme's ground
+        if (b && b.light && b.dark) {
+          var dark = matchMedia("(prefers-color-scheme: dark)").matches;
+          b = { mode: dark ? "dark" : "light", bg: dark ? b.dark : b.light };
+        }
         if (b && (b.mode === "light" || b.mode === "dark")) {
           document.documentElement.className = b.mode;
           if (/^#[0-9a-f]{6}$/i.test(b.bg)) document.documentElement.style.backgroundColor = b.bg;
