@@ -261,8 +261,17 @@ try {
     const back = await page.evaluate(() => (window as any).__raeScripts.getState().runs["rae-sleep"]?.summary);
     check(back?.id === id && back?.status === "running", `F1.4.a the console lists the same run, still running (${back?.id} ${back?.status})`);
   }
-  // F1.4.b a change on disk while away is read on return, quietly
+  // F1.4.b a change on disk while away is read on return, quietly; F1.1.a undo, redo, selection and
+  // the diagram survive that re-read
   {
+    await page.evaluate(() => {
+      const s = (window as any).__rae.getState();
+      s.addNodes(["components/TodoItem.tsx#TodoItem"], { select: "components/TodoItem.tsx#TodoItem" });
+      s.addNodes(["components/Header.tsx#Header"]);
+      s.undo();
+    });
+    const keptState = "({ visible: s.visible, past: s.past.length, future: s.future.length, sel: s.selectedId })";
+    const beforeAway = await store<{ past: number; future: number }>(keptState);
     await projTab("react-app").click();
     await page.waitForTimeout(300);
     writeFileSync(join(next, "components/LateAdded.tsx"), "export function LateAdded() { return <div />; }\n");
@@ -275,6 +284,11 @@ try {
     }, 8000);
     check(got, "F1.4.b the new component is in the snapshot after the switch back");
     check(quietSeen && (await page.locator("[data-loading-screen]").count()) === 0, "F1.4.b read quietly, no loading screen");
+    await settle();
+    const afterAway = await store<{ past: number; future: number }>(keptState);
+    check(beforeAway.past > 0 && beforeAway.future > 0 && JSON.stringify(afterAway) === JSON.stringify(beforeAway), `F1.1.a after more than 2 s away the quiet re-read keeps undo, redo, selection and the diagram (${JSON.stringify(beforeAway)} vs ${JSON.stringify(afterAway)})`);
+    await page.evaluate(() => (window as any).__rae.getState().undo());
+    check((await store<number>("s.past.length")) === beforeAway.past - 1, "F1.1.a …and Undo still undoes");
   }
   // F1.1.f a reload keeps both tabs and the active one
   await open();

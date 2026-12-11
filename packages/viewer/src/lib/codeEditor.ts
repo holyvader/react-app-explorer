@@ -795,6 +795,9 @@ useExplorer.subscribe((s, prev) => {
  */
 function followIntoCodeBeside(s: ReturnType<typeof useExplorer.getState>, prev: ReturnType<typeof useExplorer.getState>) {
   if (!s.snapshot || s.beside !== "code" || s.viewMode === "code" || s.viewMode !== prev.viewMode) return;
+  // another snapshot came on screen with its own selection (a project brought back from its tab, a
+  // workspace restored, a re-read): not a pick, and its Code tabs come back as they were left
+  if (s.snapshot !== prev.snapshot) return;
   const shown = s.inspectedId ?? s.selectedId;
   if (shown && shown !== (prev.inspectedId ?? prev.selectedId)) openInCodeBeside(shown, { quiet: true });
   const entry = s.codeView && s.codeView !== prev.codeView ? s.codeView.stack[s.codeView.at] : undefined;

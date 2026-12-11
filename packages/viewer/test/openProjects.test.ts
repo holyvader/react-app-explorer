@@ -1,10 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { EditorState } from "@codemirror/state";
 import type { GraphNode, Snapshot } from "@rae/schema";
 import { watchAway } from "../src/lib/awayCleanup.ts";
 import { useCodeEditor } from "../src/lib/codeEditor.ts";
 import { session } from "../src/lib/codeEditorSession.ts";
-import { acceptBackground, enter, isLive, keptSnapshots, nextProject, pickEviction, slotOf, switchTo, useOpenProjects } from "../src/lib/openProjects.ts";
+import { acceptBackground, enter, followReturnRead, isLive, RETURN_READ_MS, keptSnapshots, nextProject, pickEviction, slotOf, switchTo, useOpenProjects } from "../src/lib/openProjects.ts";
 import { beforeLoad, flipWorkspace, parkedSnapshot, useWorkspace } from "../src/lib/workspace.ts";
 import { useExplorer } from "../src/store.ts";
 
@@ -23,7 +23,18 @@ const putText = (root: string, file: string, text: string) => {
   session.bases.set(key, { base: "", baseDoc: EditorState.create({ doc: "" }).doc });
 };
 
+/** What App.tsx does with a quiet read it loaded (a background refresh). */
+const quietLoad = (s: Snapshot, name: string) => {
+  if (acceptBackground(s, name) || followReturnRead(s, name)) return;
+  load(s, name);
+};
+
 describe("project slots (F1.1)", () => {
+  // global store state other test files leave behind (Code beside, the view) must not leak in
+  beforeEach(() => {
+    useExplorer.setState({ beside: undefined, viewMode: "diagram" });
+  });
+
   test("F1.1.c / F1.1.g / A27: opening B through the load path keeps A's text, dirty flags and undo; back to A restores them", async () => {
     load(snap("/a", ["src/A.tsx", "src/B.tsx"]), "a.json");
     useExplorer.getState().addNodes(["src/A.tsx"]);
@@ -49,6 +60,41 @@ describe("project slots (F1.1)", () => {
     expect({ visible: st.visible, past: st.past.length, selected: st.selectedId }).toEqual(before);
     expect([...session.files.values()].find((f) => f.root === "/a")?.state.doc.toString()).toContain("// x");
     expect(useOpenProjects.getState().mru[0]).toBe("/a");
+  });
+
+  test("F1.1.a / F1.4: the quiet re-read after more than 2 s away keeps undo, redo, selection and the diagram", async () => {
+    await switchTo("/a");
+    useExplorer.getState().addNodes(["src/B.tsx"], { select: "src/B.tsx" });
+    useExplorer.getState().addNodes(["src/A.tsx"]);
+    useExplorer.getState().undo();
+    const keep = () => ({ visible: useExplorer.getState().visible, past: useExplorer.getState().past.length, future: useExplorer.getState().future.length, selected: useExplorer.getState().selectedId });
+    const before = keep();
+    expect(before.past).toBeGreaterThan(0);
+    expect(before.future).toBeGreaterThan(0);
+    await switchTo("/b");
+    slotOf("/a")!.lastShown -= RETURN_READ_MS + 1000;
+    await switchTo("/a");
+    // the re-read enter() started lands through App's quiet load path
+    quietLoad(snap("/a", ["src/A.tsx", "src/B.tsx", "src/C.tsx"]), "a-again.json");
+    expect(useExplorer.getState().snapshotName).toBe("a-again.json");
+    expect(useExplorer.getState().snapshot?.nodes["src/C.tsx"]).toBeDefined();
+    expect(keep()).toEqual(before);
+    // a later quiet read (not a return) is not taken by it
+    expect(followReturnRead(snap("/a", ["src/A.tsx"]), "a3.json")).toBe(false);
+  });
+
+  test("F1.1.a / A27: with Code beside on, coming back to a project opens no file (a restore is not a pick)", async () => {
+    await switchTo("/a");
+    useExplorer.setState({ beside: "code", viewMode: "diagram" });
+    useExplorer.getState().select("src/A.tsx");
+    // the user closes the file the pick opened
+    useCodeEditor.setState({ tabs: [], active: undefined });
+    await switchTo("/b");
+    await switchTo("/a");
+    expect(useExplorer.getState().beside).toBe("code");
+    expect(useExplorer.getState().selectedId).toBe("src/A.tsx");
+    expect(useCodeEditor.getState().tabs).toEqual([]);
+    expect(useCodeEditor.getState().active).toBeUndefined();
   });
 
   test("F1.1.i: a quiet read for a background slot is kept there, not shown; enter applies it", async () => {

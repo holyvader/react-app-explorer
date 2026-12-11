@@ -86,8 +86,27 @@ export function keptSnapshots(pairNow: (Snapshot | undefined)[]): (Snapshot | un
   return [...pairNow, ...[...slots.values()].flatMap((s) => [s.shown.explorer.snapshot, ...pairSnapshots(s.pair)])];
 }
 
+/** The project whose quiet re-read on return (F1.4) is on its way: it lands as `followSnapshot` does. */
+let returnRead: string | undefined;
+
+/**
+ * A quiet read that lands for the project just brought back (F1.4): applied the way a quiet read
+ * kept in the slot is (`fresh`, A4), so its undo history, selection and diagram stay (F1.1.a), never
+ * as a newly opened snapshot. True when it was taken (App.tsx's load path).
+ */
+export function followReturnRead(snap: Snapshot, name: string): boolean {
+  if (returnRead !== snap.rootDir) return false;
+  returnRead = undefined;
+  const cur = useExplorer.getState().snapshot;
+  if (!cur || cur.rootDir !== snap.rootDir || isAway(cur) || isAway(snap)) return false;
+  useExplorer.getState().followSnapshot(snap, name, [], false);
+  writeSetting(LAST_SNAPSHOT_KEY, name);
+  return true;
+}
+
 /** The project on screen goes into its slot (beforeLoad, or a switch): nothing of it is lost. */
 export function leave(rootDir: string) {
+  if (returnRead === rootDir) returnRead = undefined;
   void flushBuffers();
   const files = [...session.files].filter(([, f]) => f.root === rootDir);
   const keys = new Set(files.map(([, f]) => f.key));
@@ -129,6 +148,7 @@ export function enter(rootDir: string): boolean {
     useExplorer.setState({ snapshotName: slot.fresh.name });
     useExplorer.getState().followSnapshot(slot.fresh.snapshot, slot.fresh.name, []);
   } else if (Date.now() - slot.lastShown > RETURN_READ_MS && slot.shown.explorer.snapshot && !isAway(slot.shown.explorer.snapshot)) {
+    returnRead = rootDir;
     void import("./projects.ts").then(({ read }) => read(rootDir, {}, true));
   }
   useOpenProjects.setState((s) => {
