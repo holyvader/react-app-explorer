@@ -106,11 +106,11 @@ export function ProjectTabs({ switcher }: { switcher: React.ReactNode }) {
             <Tooltip key={root} content={<span style={{ whiteSpace: "pre-line" }}>{tip}</span>}>
               <div
                 role="tab"
-                className="rae-tab"
+                className="rae-ttab"
                 aria-selected={selected}
                 aria-label={label}
                 tabIndex={selected ? 0 : -1}
-                data-state={state}
+                data-claude={state}
                 data-unsaved={unsaved.length ? "true" : undefined}
                 onClick={() => void switchTo(root)}
                 onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), void switchTo(root))}
@@ -119,12 +119,12 @@ export function ProjectTabs({ switcher }: { switcher: React.ReactNode }) {
                 <Box as="span" color="fg.subtle" display="inline-flex">
                   {ws ? <IconBranch size={14} /> : <IconFolder size={14} />}
                 </Box>
-                {ws && <span className="rae-tab__muted">{ws.project}</span>}
-                <span className="rae-tab__name">{name}</span>
+                {ws && <span className="rae-ttab__muted">{ws.project}</span>}
+                <span className="rae-ttab__name">{name}</span>
                 {state && <StateDot state={state} size={6} />}
                 <button
                   type="button"
-                  className="rae-tab__end"
+                  className="rae-ttab__end"
                   tabIndex={-1}
                   aria-label={`Close ${name}`}
                   data-unsaved={unsaved.length ? "" : undefined}
@@ -133,8 +133,8 @@ export function ProjectTabs({ switcher }: { switcher: React.ReactNode }) {
                     askClose(root);
                   }}
                 >
-                  <span className="rae-tab__dot" />
-                  <IconClose size={12} className="rae-tab__x" />
+                  <span className="rae-ttab__dot" />
+                  <IconClose size={12} className="rae-ttab__x" />
                 </button>
               </div>
             </Tooltip>

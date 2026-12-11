@@ -100,6 +100,8 @@ page.on("console", (m) => {
 /** Every request the page made (F1.1.b, F1.1.d). */
 const requests: string[] = [];
 page.on("request", (r) => requests.push(`${r.method()} ${r.url().replace(url, "/")}`));
+// refusals are said in the output (a console error names no URL)
+page.on("response", (r) => r.status() >= 400 && console.log(`  (HTTP ${r.status()} ${r.request().method()} ${r.url().replace(url, "/")})`));
 page.on("dialog", (d) => void d.accept());
 let failures = 0;
 const fail = (msg: string) => {
@@ -241,7 +243,8 @@ try {
     check(parked, "F1.1.d parked is set after the round trip");
     check(!requests.slice(mark).some((r) => r.includes("/api/git/trees/remove")), "F1.1.d no trees/remove during the round trip");
     await page.keyboard.press("Control+Shift+G");
-    await until(async () => !!(await store<boolean>("!!s.snapshot?.diff")), 5000);
+    if (!(await until(() => store<boolean>("!!s.snapshot?.diff && Object.keys(s.snapshot.nodes).length > 0"), 5000)))
+      console.log("DEBUG", await page.evaluate(() => JSON.stringify({ ws: Object.entries((window as any).__raeWorkspace.getState()).map(([k, v]) => [k, typeof v === "object" ? !!v : v]), diff: !!(window as any).__rae.getState().snapshot?.diff, n: Object.keys((window as any).__rae.getState().snapshot?.nodes ?? {}).length, active: document.activeElement?.outerHTML.slice(0, 160) })));
     check(await store<boolean>("!!s.snapshot?.diff && Object.keys(s.snapshot.nodes).length > 0"), "F1.1.d ⌃⇧G shows the comparison again with its nodes");
     await page.keyboard.press("Control+Shift+G");
     await until(async () => !(await store<boolean>("!!s.snapshot?.diff")), 5000);
@@ -276,6 +279,197 @@ try {
   // F1.1.f a reload keeps both tabs and the active one
   await open();
   check((await tablist().getByRole("tab").count()) === 2 && (await root()) === next, `F1.1.f after a reload both tabs are back and next-app is active (${await root()})`);
+  // ── Area 2: Claude threads ──────────────────────────────────────────────────────────────────
+  const panel = () => page.getByRole("complementary", { name: "Claude" });
+  const box = () => panel().getByRole("textbox", { name: "Message to Claude" });
+  const threadTabs = () => page.getByRole("tablist", { name: "Claude threads" });
+  const threadTab = (title: string) => threadTabs().getByRole("tab", { name: new RegExp(`^${title}`) });
+  const stateOf = (title: string) => threadTab(title).getAttribute("data-claude");
+  const logText = () => panel().getByRole("log", { name: "Conversation with Claude" }).innerText();
+  const openPanel = async () => {
+    if (await box().isVisible().catch(() => false)) return;
+    await page.getByRole("button", { name: /^Claude \(/ }).click();
+    await box().waitFor({ timeout: 10000 });
+  };
+  const say = async (text: string) => {
+    await box().click();
+    await page.keyboard.type(text, { delay: 2 });
+    await page.keyboard.press("Enter");
+  };
+  type Rec = { id: string; title: string; dir?: string; branch?: string; archived?: string; isolated: boolean };
+  const threadsOf = async (dir: string) => (await api<{ threads: Rec[] }>(`api/threads?path=${encodeURIComponent(dir)}`)).threads ?? [];
+  const newThread = async (title: string) => {
+    await threadTabs().waitFor();
+    await panel().getByRole("button", { name: "New thread" }).click();
+    const dlg = page.getByRole("dialog", { name: /^New thread/ });
+    await dlg.getByRole("textbox", { name: /^Title/ }).fill(title);
+    await page.waitForTimeout(400); // the git line (isolated needs git)
+    await dlg.getByRole("button", { name: "Create thread" }).click();
+    await dlg.waitFor({ state: "hidden" });
+    await until(async () => (await threadTab(title).getAttribute("aria-selected")) === "true", 5000);
+  };
+
+  await openPanel();
+  check((await threadTab("Main").count()) === 1, "F2.3.a the Claude panel's thread strip lists Main");
+  await newThread("Fix header");
+  const fix = (await threadsOf(next)).find((t) => t.title === "Fix header");
+  check(!!fix?.isolated && !!fix.dir && existsSync(fix.dir) && /^rae\/fix-header-/.test(fix.branch ?? ""), `F2.3 "Fix header" is isolated, with its folder and branch (${fix?.branch} ${fix?.dir})`);
+  // F2.3.d the next message goes to that thread: [[where]] answers its branch
+  await say("[[where]]");
+  await until(async () => (await stateOf("Fix header")) === "done", 15000);
+  const where = await logText();
+  check(where.includes(fix?.branch ?? "??") && /worktree[^\n]*true/.test(where), `F2.3.d [[where]] in the thread answers its branch and a worktree (${where.split("\n").filter((l) => l.includes("fake-where") || l.includes("branch")).join(" | ").slice(0, 200)})`);
+  // F2.3.c two threads working at once
+  await say("[[sleep 6000]]");
+  await until(async () => (await stateOf("Fix header")) === "working", 5000);
+  await threadTab("Main").click();
+  await until(async () => (await threadTab("Main").getAttribute("aria-selected")) === "true", 3000);
+  check(!(await logText()).includes(fix?.branch ?? "??"), "F2.3.d Main's conversation is its own");
+  await say("[[sleep 6000]]");
+  await until(async () => (await stateOf("Main")) === "working", 5000);
+  const agentNow = await api<{ running?: { root: string; thread: string }[] }>("api/agent");
+  check((await stateOf("Fix header")) === "working" && (await stateOf("Main")) === "working" && agentNow.running?.length === 2, `F2.3.c both tabs say working, the server runs two (${JSON.stringify(agentNow.running)})`);
+  // the status bar: one Claude indicator with the summary, in every view, with the panel closed
+  await page.keyboard.press("Escape");
+  for (const v of ["diagram", "code", "tree", "preview"]) {
+    await page.evaluate((m) => (window as any).__rae.getState().setViewMode(m), v);
+    await page.waitForTimeout(150);
+    const groups = page.getByRole("group", { name: "Claude activity" });
+    const text = (await groups.first().innerText().catch(() => "")).replace(/\s+/g, " ");
+    check((await groups.count()) === 1 && /Claude · 2 working/.test(text), `F2.3.a ${v}: one Claude group in the status bar with the summary (${text})`);
+  }
+  await page.evaluate(() => (window as any).__rae.getState().setViewMode("diagram"));
+  await until(async () => (await api<{ running?: unknown[] }>("api/agent")).running?.length === 0, 15000);
+  await openPanel();
+  check((await stateOf("Fix header")) === "done" && (await stateOf("Main")) === "done", `F2.3.b both end done (${await stateOf("Fix header")}, ${await stateOf("Main")})`);
+  // F2.3.b needs input: [[bash ls]] in Ask before edits, Allow → done
+  await threadTab("Fix header").click();
+  const prevMode = await page.evaluate(() => (window as any).__raeAgent.getState().mode);
+  await page.evaluate(() => (window as any).__raeAgent.getState().setMode("default"));
+  await say("[[bash ls]]");
+  await until(async () => (await stateOf("Fix header")) === "needs-input", 8000);
+  check((await stateOf("Fix header")) === "needs-input", "F2.3.b [[bash ls]] in Ask before edits → needs-input");
+  const t0 = Date.now();
+  await panel().getByRole("button", { name: /^Allow/ }).first().click();
+  await until(async () => (await stateOf("Fix header")) === "done", 8000);
+  check((await stateOf("Fix header")) === "done", `F2.3.b Allow → done (${Date.now() - t0}ms)`);
+  await page.evaluate((m) => (window as any).__raeAgent.getState().setMode(m), prevMode);
+  // F2.2.c a turn goes on across a project switch
+  await say("[[sleep 3000]] [[write a.txt]]");
+  await until(async () => (await stateOf("Fix header")) === "working", 5000);
+  await projTab("react-app").click();
+  await until(async () => (await root()) === react, 5000);
+  await page.waitForTimeout(3500);
+  await projTab("next-app").click();
+  await until(async () => (await root()) === next, 5000);
+  await openPanel();
+  await until(async () => (await stateOf("Fix header")) === "done", 8000);
+  const conv = await logText();
+  check((await stateOf("Fix header")) === "done" && conv.includes("a.txt") && !/stopped/i.test(conv.split("[[sleep 3000]] [[write a.txt]]").pop() ?? ""), "F2.2.c the thread finished while away: done, with its edit, nothing aborted");
+  check(existsSync(join(fix!.dir!, "a.txt")) && !existsSync(join(next, "a.txt")), "F2.2.c the edit is in the thread's folder, not the project's");
+  // F2.5.a / F2.5.e Open workspace: the thread's own tab, scripts and preview
+  await panel().getByRole("group", { name: "Finish the thread" }).getByRole("button", { name: /Open workspace/ }).click();
+  await until(async () => (await root()) === fix!.dir, 15000);
+  await settle();
+  check((await root()) === fix!.dir && (await tablist().getByRole("tab").count()) === 3, `F2.5.a a third tab on the thread's folder (${await root()})`);
+  check((await tablist().getByRole("tab", { name: /^Fix header, thread of next-app/ }).count()) === 1, "F2.5.a the tab is named after the thread and its project");
+  check((await threadTab("Fix header").getAttribute("aria-selected")) === "true" || !(await box().isVisible()), "F2.5.d the workspace tab's panel shows its thread");
+  await page.evaluate((d) => (window as any).__raeScripts.getState().load(d), fix!.dir);
+  const info = await until(async () => !!(await page.evaluate(() => (window as any).__raeScripts.getState().info?.scripts?.["rae-serve"])), 8000);
+  check(info, "F2.5.a the Scripts console lists the thread's own rae-serve");
+  await page.evaluate(() => (window as any).__raeScripts.getState().run("rae-serve"));
+  await until(async () => !!(await page.evaluate(() => (window as any).__raeScripts.getState().runs["rae-serve"]?.summary.url)), 15000);
+  const run = await page.evaluate(() => (window as any).__raeScripts.getState().runs["rae-serve"]?.summary);
+  check(run?.dir === fix!.dir && /^http:\/\/(localhost|127\.0\.0\.1)/.test(run?.url ?? ""), `F2.5.e.1 the run's folder is the tree, with an address (${run?.dir} ${run?.url})`);
+  let mark2 = requests.length;
+  await page.evaluate(() => (window as any).__rae.getState().setViewMode("preview"));
+  await until(async () => requests.slice(mark2).some((r) => r.startsWith("POST /api/preview")), 8000);
+  check(requests.slice(mark2).some((r) => r.startsWith("POST /api/preview")), "F2.5.e.2 the thread's preview asked for a proxy");
+  const proxied = await (await fetch(run!.url)).text().catch(() => "");
+  check(proxied.includes(fix!.dir!), "F2.5.e.3 the thread's server runs from the tree");
+  await page.evaluate(() => (window as any).__rae.getState().setViewMode("diagram"));
+  await projTab("next-app").click();
+  await until(async () => (await root()) === next, 5000);
+  await page.waitForTimeout(500);
+  const own = await page.evaluate(() => (window as any).__raeScripts.getState().runs["rae-serve"]?.summary.status);
+  check(own !== "running", `F2.5.e.4 the project's own tab has no rae-serve run (${own})`);
+  // F2.5.b the worktree isn't under Recent
+  await page.keyboard.press("Control+o");
+  const sw2 = page.getByRole("dialog", { name: "Switch folder" });
+  await sw2.waitFor();
+  check((await sw2.getByText(fix!.dir!.split("/").at(-1)!, { exact: true }).count()) === 0 && (await sw2.getByText(/rae-ws-e2e.*threads/).count()) === 0, "F2.5.b the thread's folder isn't under Recent");
+  await page.keyboard.press("Escape");
+  // F2.4.b Discard: confirm, archived, the tree and the workspace tab gone (F2.5.c)
+  await openPanel();
+  await threadTab("Fix header").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Discard…" }).click();
+  await page.getByRole("dialog", { name: /^Discard Fix header/ }).getByRole("button", { name: "Discard" }).click();
+  await until(async () => (await threadsOf(next)).find((t) => t.id === fix!.id)?.archived === "discarded", 10000);
+  check(!existsSync(fix!.dir!), "F2.4.b discarded: the tree no longer exists");
+  await until(async () => (await tablist().getByRole("tab").count()) === 2, 5000);
+  check((await tablist().getByRole("tab").count()) === 2, "F2.5.c the workspace tab closed");
+  const treeSnaps = async () => (await api<{ snapshots: { rootDir?: string }[] }>("api/snapshots/")).snapshots.filter((s) => s.rootDir === fix!.dir);
+  await until(async () => (await treeSnaps()).length === 0, 8000);
+  const left = await treeSnaps();
+  check(left.length === 0, `F2.5.c its snapshots are gone (${left.length})`);
+  // F2.4.a Apply: a second thread writes src/t.txt, Apply puts it in the working tree
+  await newThread("Add note");
+  await say("[[write src/t.txt]]");
+  await until(async () => (await stateOf("Add note")) === "done", 10000);
+  await panel().getByRole("group", { name: "Finish the thread" }).getByRole("button", { name: "Apply to my working tree" }).click();
+  await until(async () => existsSync(join(next, "src/t.txt")), 8000);
+  check(existsSync(join(next, "src/t.txt")), "F2.4.a Apply put src/t.txt in the working tree");
+  await until(async () => (await threadTab("Add note").count()) === 0, 5000);
+  check((await threadTab("Add note").count()) === 0, "F2.4.a the applied thread leaves the strip");
+  // F2.3.e after a reload the threads are back, none working
+  await newThread("Later");
+  await open();
+  await openPanel();
+  check((await threadTab("Later").count()) === 1 && ["idle", "done", "failed", null].includes(await stateOf("Main")), `F2.3.e after a reload the thread tabs are back (${await stateOf("Main")})`);
+  // ── Area 3: AI settings, mine and the project's (reduced: Model and Default mode) ─────────────
+  const lastLine = async (prefix: string) => (await logText()).split("\n").filter((l) => l.startsWith(prefix)).at(-1) ?? "";
+  await threadTab("Main").click();
+  await say("[[settings]]");
+  await until(async () => (await lastLine("fake-settings")) !== "", 8000);
+  const plain = JSON.parse((await lastLine("fake-settings")).slice("fake-settings ".length) || "{}");
+  check(plain.model == null && plain.effort == null && !plain.instructions, `F3.1.e every field on default: no model, effort or instructions sent (${JSON.stringify(plain)})`);
+  const settingsDlg = page.getByRole("dialog", { name: "Settings" });
+  const openClaudeSettings = async () => {
+    await page.evaluate(() => (window as any).__rae.getState().setSettingsOpen(true));
+    await settingsDlg.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: /^Claude/ }).click();
+  };
+  await openClaudeSettings();
+  await settingsDlg.getByText("This project (next-app)").click();
+  await settingsDlg.getByRole("combobox", { name: "Model" }).selectOption("opus");
+  await settingsDlg.getByRole("combobox", { name: "Default mode" }).selectOption("plan");
+  await page.keyboard.press("Escape");
+  await settingsDlg.waitFor({ state: "hidden" });
+  check((await page.evaluate(() => (window as any).__raeAgent.getState().mode)) === "plan", "F3.1 the project's Default mode is the composer's mode");
+  await page.evaluate(() => (window as any).__raeAgent.getState().setMode("edit"));
+  await say("[[settings]]");
+  await until(async () => (await lastLine("fake-settings")).includes("opus"), 8000);
+  check((await lastLine("fake-settings")).includes('"model":"opus"'), `F3.1.d next-app's project Model is sent (${await lastLine("fake-settings")})`);
+  // F3.1.f an isolated thread of next-app gets next-app's settings
+  await newThread("Settings check");
+  await say("[[settings]]");
+  await until(async () => (await lastLine("fake-settings")) !== "", 8000);
+  check((await lastLine("fake-settings")).includes('"model":"opus"'), `F3.1.f the isolated thread runs with next-app's settings (${await lastLine("fake-settings")})`);
+  // react-app has no project settings: mine (none) apply
+  await projTab("react-app").click();
+  await until(async () => (await root()) === react, 5000);
+  await openPanel();
+  await say("[[settings]]");
+  await until(async () => (await lastLine("fake-settings")) !== "", 8000);
+  check(!(await lastLine("fake-settings")).includes("opus"), `F3.1.d react-app doesn't get next-app's model (${await lastLine("fake-settings")})`);
+  // mine: Model sonnet applies in react-app
+  await openClaudeSettings();
+  await settingsDlg.getByRole("combobox", { name: "Model" }).selectOption("sonnet");
+  await page.keyboard.press("Escape");
+  await say("[[settings]]");
+  await until(async () => (await lastLine("fake-settings")).includes("sonnet"), 8000);
+  check((await lastLine("fake-settings")).includes('"model":"sonnet"'), "F3.1.c my Model applies where the project sets none");
+  await projTab("next-app").click();
+  await until(async () => (await root()) === next, 5000);
   // @@SECTIONS@@
 } catch (e) {
   fail(`stopped: ${(e as Error).stack ?? e}`);

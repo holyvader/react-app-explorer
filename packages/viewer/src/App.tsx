@@ -29,7 +29,7 @@ import { viewByKey } from "./lib/views.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
 import { startGitStatus } from "./lib/gitStatus.ts";
-import { beforeLoad, flipWorkspace, homeSnapshot, isAway, LAST_SNAPSHOT_KEY, parkedSnapshot, useWorkspace } from "./lib/workspace.ts";
+import { beforeLoad, flipWorkspace, homeSnapshot, isAway, LAST_SNAPSHOT_KEY, markHomeStale, parkedSnapshot, useWorkspace } from "./lib/workspace.ts";
 import { acceptBackground, isLive, keptSnapshots, nextProject, switchTo, useOpenProjects } from "./lib/openProjects.ts";
 import { watchAway } from "./lib/awayCleanup.ts";
 import { onWorkspaceEscape } from "./lib/leaveWorkspace.ts";
@@ -50,6 +50,8 @@ import { ImpactModal } from "./components/ImpactModal.tsx";
 import { readSetting, writeSetting } from "./lib/settings.ts";
 import { useAgent } from "./lib/agent.ts";
 import "./lib/codeFollow.ts";
+import "./lib/threads.ts";
+import "./lib/aiSettings.ts";
 import { onMenuKey } from "./lib/menuKey.ts";
 import { ElementMenuHost } from "./components/menus/ElementMenuHost.tsx";
 import { ErrorBoundary } from "./components/errors/ErrorBoundary.tsx";
@@ -95,6 +97,9 @@ export function App() {
         if (seq !== loadSeq.current) return;
         // a quiet read of a project kept in the background: kept in its slot, not shown (lib/openProjects.ts)
         if (quiet && acceptBackground(snap, file)) return;
+        // a quiet read of the project that lands while its comparison is shown: the project is marked stale, the comparison stays (as watch.ts does)
+        const cur = useExplorer.getState().snapshot;
+        if (quiet && cur && isAway(cur) && !isAway(snap) && cur.rootDir === snap.rootDir) return void markHomeStale();
         // a project kept in a tab opened again from a menu: its slot comes back as it was left
         if (!quiet && isLive(snap.rootDir) && !isAway(snap) && useExplorer.getState().snapshot?.rootDir !== snap.rootDir) return void switchTo(snap.rootDir);
         // a comparison opens in a workspace of its own (the project kept as it is); the project's

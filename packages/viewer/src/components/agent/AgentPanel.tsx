@@ -18,6 +18,7 @@ import { type LinkOf, Markdown } from "./Markdown.tsx";
 import { Mention } from "./Mention.tsx";
 import { PlanCard } from "./PlanCard.tsx";
 import { TasksStrip } from "./TasksStrip.tsx";
+import { FinishBar, ThreadStrip } from "./Threads.tsx";
 
 /** Mentions of files as links to their elements on the diagram, for the open snapshot (none without one). */
 function useLinkOf(): LinkOf | undefined {
@@ -97,6 +98,7 @@ function AgentBody() {
     body = (
       <>
         <Conversation />
+        <FinishBar />
         <Composer />
       </>
     );
@@ -134,6 +136,7 @@ function AgentBody() {
         />
         <ActionIconButton label="Close (Esc)" icon={<IconClose />} size="2xs" color="fg.subtle" onClick={() => setOpen(false)} />
       </PanelBar>
+      {status?.claude && snapshot && <ThreadStrip />}
       {body}
     </>
   );

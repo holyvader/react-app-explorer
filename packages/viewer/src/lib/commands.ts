@@ -10,6 +10,7 @@ import { canFlip, flipWorkspace, isAway } from "./workspace.ts";
 import { useExplorer } from "../store.ts";
 import { closeProject, nextProject, switchTo, useOpenProjects } from "./openProjects.ts";
 import { projectName } from "./paths.ts";
+import { useThreads } from "./threads.ts";
 
 /**
  * The command palette's commands (⌘⇧P, or `>` in quick open; VS Code's): what the window can do,
@@ -51,6 +52,14 @@ export function listCommands(): Command[] {
     { id: "beside.preview", label: "View: Open Live Preview to the Side", run: () => useExplorer.getState().setBeside("preview") },
     ...(useExplorer.getState().beside ? [{ id: "beside.close", label: "View: Close the Side View", run: () => useExplorer.getState().setBeside(undefined) }] : []),
     { id: "claude", label: "Claude: Open Chat", keys: keyHint("claude"), run: () => useAgent.getState().setOpen(!useAgent.getState().open) },
+    {
+      id: "claude.thread",
+      label: "Claude: New Thread",
+      run: () => {
+        useAgent.getState().setOpen(true);
+        useThreads.setState({ creating: true });
+      },
+    },
     { id: "claude.follow", label: "Claude: Follow Claude edits", detail: useAgent.getState().follow ? "on" : "off", run: () => useAgent.getState().setFollow(!useAgent.getState().follow) },
     // the open projects (F1.3): the browser keeps ⌃Tab for itself, so the palette always switches
     ...(() => {

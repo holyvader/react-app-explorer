@@ -9,6 +9,8 @@ export interface SnapshotList {
   desktop?: boolean;
   /** How the server's scanner builds snapshots now (scanner/src/version.ts); absent from older servers. */
   scanVersion?: string;
+  /** Where thread worktrees live: their folders are left out of Recent (F2.5.b). */
+  threadsRoot?: string;
   snapshots: (Pick<SnapshotIndexEntry, "file" | "createdAt"> & Partial<SnapshotIndexEntry>)[];
 }
 
