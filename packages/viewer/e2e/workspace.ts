@@ -1,5 +1,5 @@
 /**
- * Headless end-to-end test of several projects, Claude threads, AI settings and preview comments,
+ * Headless end-to-end test of several projects, Claude threads and AI settings (areas 1–3),
  * against the fake agent (RAE_FAKE_AGENT=1): no login, no network.
  * It sets everything up itself: copies of packages/fixtures/next-app and react-app in a temp folder
  * (git repos; next-app gets `rae-sleep` and `rae-serve` scripts and a second commit, so a comparison
