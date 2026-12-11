@@ -213,6 +213,9 @@ useExplorer.subscribe((s, p) => {
   useOpenProjects.setState((st) => ({ active: root, order: st.order.includes(root) ? st.order : [...st.order, root], mru: [root, ...st.mru.filter((r) => r !== root)] }));
 });
 
+/** How a thread's workspace tab is named (lib/threads.ts sets it: tree folder → project and thread title). */
+export const workspaceLabels: { of: (root: string) => { project: string; title: string } | undefined } = { of: () => undefined };
+
 /** Claude's state per open project for its tab (lib/threads.ts writes it): needs you ▸ working. */
 export const useClaudeTabStates = create<Record<string, "needs-input" | "working" | undefined>>(() => ({}));
 

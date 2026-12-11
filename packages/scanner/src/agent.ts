@@ -5,7 +5,8 @@ import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { query as sdkQuery, type CanUseTool, type HookCallback, type Options, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { AGENT_MODES, type AgentEvent, type AgentMode, type AgentStatus, type AgentTodo, type Snapshot } from "@rae/schema";
 import { builtinFor, ENTRY_NAME } from "./agentLibrary.ts";
-import { fakeAgentOn, fakeQuery } from "./fakeAgent.ts";
+import { fakeAgentOn, fakeQuery, INSTRUCTIONS_MARK } from "./fakeAgent.ts";
+import { attachmentsDir, checkAttachments, findThread, resolveThread, THREAD_ID, type ThreadsCtx, updateTip } from "./threads.ts";
 import { pickSnapshot, type RefreshResult } from "./refresh.ts";
 import { createBaseline, getBaseline, sessionDiff, type Baseline } from "./sessionDiff.ts";
 import { watchTree } from "./watch.ts";
@@ -21,7 +22,8 @@ export type { AgentEvent, AgentStatus };
  *   elsewhere, web) becomes a `permission` event that the viewer answers (`answerPermission`).
  * - Every file Claude writes is reported (`file`, from a PostToolUse hook; edits made through Bash from a
  *   watcher), and with `snapshot` that snapshot is read again as they come (`refresh`): the diagram follows.
- * - One session at a time, like scans.
+ * - Several threads at once (MAX_RUNNING_TURNS across the app), one turn per thread and per folder: a
+ *   project's Main works in its folder, an isolated thread in its worktree (scanner/src/threads.ts).
  */
 
 /** Tools that write files, and where their input names the file. */
@@ -90,7 +92,21 @@ export interface AgentRequest {
   agent?: string;
   /** Skills switched off for this project (Settings.skillOverrides: "off"). */
   skillsOff?: string[];
+  /** The thread (default `main`; a path inside a thread's worktree names its own). */
+  thread?: string;
+  /** Claude Code's effort (AI settings). */
+  effort?: Effort;
+  /** The user's extra instructions (AI settings), appended to the system prompt. */
+  instructions?: string;
+  /** Screenshots saved for this thread (POST /api/threads/attachment): readable by the turn. */
+  attachments?: string[];
 }
+
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type Effort = (typeof EFFORTS)[number];
+export const INSTRUCTIONS_MAX = 4000;
+/** At most this many turns run at once, across projects and threads. */
+export const MAX_RUNNING_TURNS = 3;
 
 /** Tools Claude may never use from here: its questions need a UI of their own (not there yet), so it asks in its reply. */
 const ALWAYS_DISALLOWED = ["AskUserQuestion"];
@@ -249,33 +265,120 @@ interface Pending {
 }
 
 interface Session {
+  /** The project (real path) and thread: the session's identity. */
+  root: string;
+  thread: string;
+  /** Claude's cwd: the project, or the thread's folder in its worktree. */
   dir: string;
+  configRoot?: string;
   abort: AbortController;
   pending: Map<string, Pending>;
 }
 
-let current: Session | undefined;
+/** The running sessions, by `<root>\n<thread>`. */
+const sessions = new Map<string, Session>();
+const keyOf = (root: string, thread: string) => `${root}\n${thread}`;
 
 export function agentStatus(): AgentStatus {
-  return { ...findClaude(), ...(current ? { running: current.dir } : {}), ...(fakeAgentOn() ? { fake: true } : {}) };
+  return { ...findClaude(), running: [...sessions.values()].map((s) => ({ root: s.root, thread: s.thread })), limit: MAX_RUNNING_TURNS, ...(fakeAgentOn() ? { fake: true } : {}) };
 }
 
-/** The folder a session is running in, if one is (a second one is refused). */
-export const agentRunning = (): string | undefined => current?.dir;
+const within = (dir: string, p: string) => {
+  const r = relative(dir, p);
+  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
+};
+const realOr = (p: string) => {
+  try {
+    return realpathSync(p);
+  } catch {
+    return resolve(p);
+  }
+};
 
-/** Answers a `permission` event. False when no such question is waiting. */
+/**
+ * Whether Claude works in `dir` (a session's cwd is it or inside it; A2); with `config`, also when it
+ * is a session's config root (an isolated thread reads the project's `.claude`). Without `dir`: the
+ * folder of any running session.
+ */
+export function agentRunning(dir?: string, opts: { config?: boolean } = {}): string | undefined {
+  const all = [...sessions.values()];
+  if (dir === undefined) return all[0]?.dir;
+  const d = realOr(dir);
+  const hit = all.find((s) => within(d, s.dir) || within(s.dir, d) || (opts.config && s.configRoot === d));
+  return hit?.dir;
+}
+
+/** Whether that thread of that project has a turn running. */
+export const threadRunning = (root: string, thread: string) => sessions.has(keyOf(realOr(root), thread));
+
+/** Answers a `permission` event of any session. False when no such question is waiting. */
 export function answerPermission(id: string, allow: boolean, message?: string): boolean {
-  const p = current?.pending.get(id);
-  if (!p) return false;
-  p.settle(allow, message);
+  for (const s of sessions.values()) {
+    const p = s.pending.get(id);
+    if (p) {
+      p.settle(allow, message);
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Stops one thread's session (`path` its project or worktree), or every one (none given: quitting). False when none runs. */
+export function stopAgent(sel?: { path?: string; thread?: string }, ctx?: ThreadsCtx): boolean {
+  if (!sel?.path) {
+    const any = sessions.size > 0;
+    for (const s of sessions.values()) s.abort.abort();
+    return any;
+  }
+  const self = ctx ? resolveThread(ctx, sel.path) : undefined;
+  const s = sessions.get(keyOf(self?.rootDir ?? realOr(sel.path), self?.id ?? sel.thread ?? "main"));
+  if (!s) return false;
+  s.abort.abort();
   return true;
 }
 
-/** Stops the running session (it emits `cancelled`, then `done`). False when none runs. */
-export function stopAgent(): boolean {
-  if (!current) return false;
-  current.abort.abort();
-  return true;
+/** A turn's identity and folders, resolved and checked before it starts (both servers answer the status). */
+export interface ResolvedTurn {
+  root: string;
+  thread: string;
+  cwd: string;
+  configRoot?: string;
+  title?: string;
+  isolated: boolean;
+  attachDir?: string;
+}
+
+/**
+ * Who a turn is (A9): a path inside a thread's worktree is that thread (another `thread` → 400); an
+ * isolated thread's cwd comes from its record, never the request. Refuses a second turn of a thread or
+ * in a folder (409) and a turn past the limit (429).
+ */
+export function resolveTurn(req: AgentRequest, ctx?: ThreadsCtx): ResolvedTurn | { error: string; status: number } {
+  let dir: string;
+  try {
+    dir = realpathSync(req.path);
+    if (!statSync(dir).isDirectory()) throw new Error(`Not a folder: ${req.path}`);
+  } catch (e) {
+    return { error: (e as Error).message, status: 400 };
+  }
+  const self = ctx ? resolveThread(ctx, dir) : undefined;
+  if (self && req.thread && req.thread !== self.id) return { error: "This folder is a thread's own: it runs that thread only", status: 400 };
+  const root = self?.rootDir ?? dir;
+  const thread = self?.id ?? req.thread ?? "main";
+  let t: ResolvedTurn = { root, thread, cwd: dir, isolated: false };
+  if (thread !== "main") {
+    const rec = ctx ? findThread(ctx, root, thread) : undefined;
+    if (!rec || rec.archived) return { error: "No such thread in this project", status: 404 };
+    t = rec.isolated && rec.dir ? { root, thread, cwd: realOr(rec.dir), configRoot: root, title: rec.title, isolated: true } : { root, thread, cwd: root, title: rec.title, isolated: false };
+  }
+  const bad = checkAttachments(ctx, root, thread, req.attachments);
+  if (bad) return { error: bad, status: 400 };
+  if (req.attachments?.length && ctx) t.attachDir = attachmentsDir(ctx, root, thread);
+  if (sessions.has(keyOf(root, thread))) return { error: "This thread is already working: stop it first", status: 409 };
+  const busy = [...sessions.values()].find((s) => s.dir === t.cwd);
+  if (busy) return { error: `Claude is already working in ${busy.dir}: stop it first`, status: 409 };
+  if (sessions.size >= MAX_RUNNING_TURNS) return { error: `${MAX_RUNNING_TURNS} threads are working: wait for one or stop it`, status: 429 };
+  return t;
 }
 
 /** The most of a tool call's input a permission question carries (whole commands are far shorter). */
@@ -376,15 +479,13 @@ export interface AgentRunOptions {
   watch?: boolean;
   /** Where snapshots are: with it, a conversation gets a baseline and refreshes carry the diff since then. */
   snapshotsDir?: string;
+  /** Threads (worktrees, records, attachments): without it only Main runs. */
+  threads?: ThreadsCtx;
 }
 
 /** Runs one turn of a session (a new one, or `resume`d), emitting events; resolves after `done`. Never throws. */
 export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void, opts: AgentRunOptions = {}): Promise<void> {
   const log = opts.onLog ?? (() => {});
-  if (current) {
-    emit({ type: "error", message: `Claude is already working in ${current.dir}: stop it first` });
-    return emit({ type: "done" });
-  }
   const { claude, error } = findClaude();
   // the fake agent only with RAE_FAKE_AGENT=1, never because an executable is called "fake" (RAE_CLAUDE_PATH=fake)
   const fake = claude === "fake" && fakeAgentOn();
@@ -392,17 +493,18 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
     emit({ type: "error", message: error ?? "Claude Code not found" });
     return emit({ type: "done" });
   }
-  let dir: string;
-  try {
-    dir = realpathSync(req.path);
-    if (!statSync(dir).isDirectory()) throw new Error(`Not a folder: ${req.path}`);
-  } catch (e) {
-    emit({ type: "error", message: (e as Error).message });
+  const turn = resolveTurn(req, opts.threads);
+  if ("error" in turn) {
+    emit({ type: "error", message: turn.error });
     return emit({ type: "done" });
   }
+  const dir = turn.cwd;
+  // only Main follows the diagram (isolated threads' changes are seen in their own workspace tab)
+  if (turn.thread !== "main") opts = { ...opts, refresh: undefined };
 
-  const session: Session = { dir, abort: new AbortController(), pending: new Map() };
-  current = session;
+  const session: Session = { root: turn.root, thread: turn.thread, dir, configRoot: turn.configRoot, abort: new AbortController(), pending: new Map() };
+  const sessionKey = keyOf(turn.root, turn.thread);
+  sessions.set(sessionKey, session);
   const onOuterAbort = () => session.abort.abort();
   opts.signal?.addEventListener("abort", onOuterAbort);
   if (opts.signal?.aborted) session.abort.abort();
@@ -551,11 +653,16 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
     canUseTool,
     hooks: { PostToolUse: [{ matcher: [...EDIT_TOOLS].join("|"), hooks: [onEdited] }] },
     includePartialMessages: true,
-    systemPrompt: { type: "preset", preset: "claude_code", append: appendPrompt(req.mode) },
+    systemPrompt: { type: "preset", preset: "claude_code", append: appendPrompt(req.mode) + (req.instructions?.trim() ? `\n\n${INSTRUCTIONS_MARK}\n${req.instructions.trim()}` : "") },
     // mode, agent, skills (Claude's questions are always disallowed: it asks in its reply instead)
     ...modeOptions(req, dir),
     ...(req.resume ? { resume: req.resume } : {}),
     ...(req.model ? { model: req.model } : {}),
+    ...(req.effort ? { effort: req.effort } : {}),
+    // an isolated thread: the project's own settings, hooks, permissions and .mcp.json (the trusted checkout)
+    ...(turn.isolated ? { projectConfigRoot: turn.configRoot } : {}),
+    ...(turn.title && !req.resume ? { title: turn.title } : {}),
+    ...(turn.attachDir ? { additionalDirectories: [turn.attachDir] } : {}),
     stderr: (line: string) => log(`agent stderr: ${line.trimEnd()}`),
   };
 
@@ -607,7 +714,8 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
       else await follower.finish(!session.abort.signal.aborted);
     }
     opts.signal?.removeEventListener("abort", onOuterAbort);
-    current = undefined;
+    sessions.delete(sessionKey);
+    if (turn.isolated && opts.threads) await updateTip(opts.threads, turn.root, turn.thread).catch(() => {});
     log(`agent: ended after ${Date.now() - t0}ms`);
     emit({ type: "done" });
   }
@@ -625,6 +733,10 @@ export function parseAgentRequest(body: unknown): AgentRequest | { error: string
   if (b.baseline !== undefined && (typeof b.baseline !== "string" || !/^[0-9a-f-]{36}$/.test(b.baseline))) return { error: "baseline must be a baseline id" };
   if (b.mode !== undefined && !AGENT_MODES.includes(b.mode as AgentMode)) return { error: `mode must be one of ${AGENT_MODES.join(", ")}` };
   if (b.agent !== undefined && (typeof b.agent !== "string" || !ENTRY_NAME.test(b.agent))) return { error: "agent must be an agent name" };
+  if (b.thread !== undefined && (typeof b.thread !== "string" || !THREAD_ID.test(b.thread))) return { error: "thread must be a thread id" };
+  if (b.effort !== undefined && !EFFORTS.includes(b.effort as Effort)) return { error: `effort must be one of ${EFFORTS.join(", ")}` };
+  if (b.instructions !== undefined && (typeof b.instructions !== "string" || b.instructions.length > INSTRUCTIONS_MAX || b.instructions.includes("\u0000"))) return { error: `instructions must be text of at most ${INSTRUCTIONS_MAX} characters` };
+  if (b.attachments !== undefined && (!Array.isArray(b.attachments) || b.attachments.length > 10 || !b.attachments.every((f) => typeof f === "string" && isAbsolute(f)))) return { error: "attachments must be up to 10 absolute paths" };
   if (b.skillsOff !== undefined && (!Array.isArray(b.skillsOff) || b.skillsOff.length > 100 || !b.skillsOff.every((n) => typeof n === "string" && ENTRY_NAME.test(n)))) return { error: "skillsOff must be up to 100 skill names" };
   return {
     path: b.path,
@@ -636,6 +748,10 @@ export function parseAgentRequest(body: unknown): AgentRequest | { error: string
     ...(b.mode ? { mode: b.mode as AgentMode } : {}),
     ...(b.agent ? { agent: b.agent as string } : {}),
     ...((b.skillsOff as string[] | undefined)?.length ? { skillsOff: b.skillsOff as string[] } : {}),
+    ...(b.thread ? { thread: b.thread as string } : {}),
+    ...(b.effort ? { effort: b.effort as Effort } : {}),
+    ...(typeof b.instructions === "string" && b.instructions.trim() ? { instructions: b.instructions } : {}),
+    ...((b.attachments as string[] | undefined)?.length ? { attachments: b.attachments as string[] } : {}),
   };
 }
 

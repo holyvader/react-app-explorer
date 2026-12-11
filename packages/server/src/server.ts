@@ -18,7 +18,8 @@ import { runScanJob, type ScanEvent } from "@rae/scanner/job";
 import { upgradeIndex } from "@rae/scanner/snapshot-index";
 import { followProject } from "@rae/scanner/watch";
 import { isBranchName, removeTrees } from "@rae/scanner/git";
-import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent, type AgentEvent } from "@rae/scanner/agent";
+import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, resolveTurn, runAgent, stopAgent, threadRunning, type AgentEvent } from "@rae/scanner/agent";
+import { historyTarget, sweepThreads, threadsRequest, THREADS_BODY_MAX, threadsRootFor, type ThreadsCtx } from "@rae/scanner/threads";
 import { refreshSnapshot } from "@rae/scanner/refresh";
 import { startPreview } from "@rae/scanner/preview";
 import { freePort, portListeners } from "@rae/scanner/ports";
@@ -73,6 +74,29 @@ const branchRunsDir = join(dirname(snapshotsDir), "branch-runs");
 // commits a comparison reads, exported (scanner/src/git.ts exportCommit): in the app's data too
 const treesDir = join(dirname(snapshotsDir), "trees");
 const STORAGE_MAX = 32 * 1024 * 1024;
+// Claude threads: worktrees in the app's data, records and attachments next to the snapshots (scanner/src/threads.ts)
+const threadsCtx: ThreadsCtx = { threadsRoot: threadsRootFor(dirname(snapshotsDir), true), dataDir: dirname(snapshotsDir), running: threadRunning, workingIn: (d) => !!agentRunning(d) };
+void sweepThreads(threadsCtx).then((r) => (r.removed.length || r.lost.length) && log(`threads: swept ${r.removed.length}, lost ${r.lost.length}`)).catch((e) => log(`threads: sweep failed: ${(e as Error).message}`));
+
+/** A request's body as text, read with a cap (A23): null when it is larger. */
+async function readCapped(req: Request, max: number): Promise<string | null> {
+  if (Number(req.headers.get("content-length") ?? 0) > max) return null;
+  const reader = req.body?.getReader();
+  if (!reader) return "";
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > max) {
+      void reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
 
 {
   const tsgo = process.env.RAE_TSGO_PATH;
@@ -198,7 +222,7 @@ async function api(req: Request, url: URL): Promise<Response> {
     log(`deleted ${removed.length} snapshot(s): ${removed.join(", ")}`);
     return json({ removed });
   }
-  if (path === "/api/snapshots" || path === "/api/snapshots/") return json({ dir: snapshotsDir, snapshots: listIndex(), scanVersion: SCAN_VERSION, logFile, desktop: true });
+  if (path === "/api/snapshots" || path === "/api/snapshots/") return json({ dir: snapshotsDir, threadsRoot: threadsCtx.threadsRoot, snapshots: listIndex(), scanVersion: SCAN_VERSION, logFile, desktop: true });
 
   // The viewer's settings and diagrams (its localStorage). The app's server listens on a new port each
   // launch, a new origin for the web view, so its own localStorage would start empty every time.
@@ -315,7 +339,7 @@ async function api(req: Request, url: URL): Promise<Response> {
     if (body.files !== undefined && !many) return json({ error: "files must be a list of {file, from?}" }, 400);
     if (body.file !== undefined && (typeof body.file !== "string" || !body.file)) return json({ error: "file must be a path" }, 400);
     if (body.from !== undefined && typeof body.from !== "string") return json({ error: "from must be a path" }, 400);
-    if (agentRunning()) return json({ error: "Claude is working on the project: stop it first" }, 409);
+    if (agentRunning(body.path)) return json({ error: "Claude is working on the project: stop it first" }, 409);
     if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
     try {
       // one file (the Changes view), else the whole project folder
@@ -539,7 +563,8 @@ async function api(req: Request, url: URL): Promise<Response> {
     const parsed = parseAgentRequest(await req.json().catch(() => null));
     if ("error" in parsed) return json(parsed, 400);
     if (!existsSync(resolve(parsed.path))) return json({ error: `Path not found: ${parsed.path}` }, 400);
-    if (agentRunning()) return json({ error: `Claude is already working in ${agentRunning()}: stop it first` }, 409);
+    const turn = resolveTurn({ ...parsed, path: resolve(parsed.path) }, threadsCtx);
+    if ("error" in turn) return json({ error: turn.error }, turn.status);
     const abort = new AbortController();
     // the page went away (or stopped reading): the session stops
     req.signal.addEventListener("abort", () => abort.abort());
@@ -561,7 +586,7 @@ async function api(req: Request, url: URL): Promise<Response> {
           if (scanning) throw new Error("A project is opening: the diagram catches up after it");
           return refreshSnapshot(snapshotsDir, snapshot, { types, rootDir, onWarn: (m) => log(`warn: ${m}`) });
         };
-        void runAgent({ ...parsed, path: resolve(parsed.path) }, send, { signal: abort.signal, onLog: log, refresh, snapshotsDir }).finally(() => {
+        void runAgent({ ...parsed, path: resolve(parsed.path) }, send, { signal: abort.signal, onLog: log, refresh, snapshotsDir, threads: threadsCtx }).finally(() => {
           try {
             controller?.close();
           } catch {
@@ -581,25 +606,43 @@ async function api(req: Request, url: URL): Promise<Response> {
     if (req.method === "GET") {
       const q = url.searchParams.get("path");
       if (!q) return json({ error: "path is required" }, 400);
-      return json(readHistory(agentHistoryDir, resolve(q)));
+      const h = historyTarget(threadsCtx, resolve(q), url.searchParams.get("thread"));
+      return json(readHistory(agentHistoryDir, h.root, h.thread));
     }
     if (req.method !== "PUT") return json({ error: "GET or PUT only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
-    const body = (await req.json().catch(() => null)) as { path?: unknown; history?: unknown } | null;
+    const body = (await req.json().catch(() => null)) as { path?: unknown; history?: unknown; thread?: unknown } | null;
     if (typeof body?.path !== "string" || !body.path) return json({ error: "path is required" }, 400);
     const history = parseHistory(body.history);
     if ("error" in history) return json(history, 400);
     try {
-      writeHistory(agentHistoryDir, resolve(body.path), history);
+      const h = historyTarget(threadsCtx, resolve(body.path), typeof body.thread === "string" ? body.thread : undefined);
+      writeHistory(agentHistoryDir, h.root, history, h.thread);
       return json({ ok: true });
     } catch (e) {
       return json({ error: (e as Error).message }, 413);
     }
   }
+  // Claude threads (scanner/src/threads.ts): list, create, finish, attach a screenshot. Same routes as the Vite plugin.
+  if (path === "/api/threads" || path.startsWith("/api/threads/")) {
+    let body: unknown;
+    if (req.method === "POST") {
+      const text = await readCapped(req, THREADS_BODY_MAX);
+      if (text === null) return json({ error: "Request body too large" }, 413);
+      try {
+        body = JSON.parse(text);
+      } catch {
+        body = undefined;
+      }
+    }
+    const r = await threadsRequest(path.slice("/api/threads".length), req.method, url.searchParams, req.headers.get("content-type") ?? "", body, threadsCtx);
+    if (req.method === "POST") log(`threads ${path}: ${r.status}`);
+    return json(r.body, r.status);
+  }
   // The agents and skills Claude Code reads for a project (scanner/src/agentLibrary.ts): list, save, delete
   if (path === "/api/agent/library" || path.startsWith("/api/agent/library/")) {
     const body = req.method === "POST" ? await req.json().catch(() => undefined) : undefined;
-    const r = libraryRequest(path.slice("/api/agent/library".length), req.method, url.searchParams, req.headers.get("content-type") ?? "", body, { running: agentRunning() });
+    const r = libraryRequest(path.slice("/api/agent/library".length), req.method, url.searchParams, req.headers.get("content-type") ?? "", body, { running: libraryBusy(body) });
     return json(r.body, r.status);
   }
   // Discard: the files Claude changed in a conversation put back as they were (its baseline, in this server's memory)
@@ -612,7 +655,7 @@ async function api(req: Request, url: URL): Promise<Response> {
     if (files && "error" in files) return json(files, 400);
     const snapshot = parseDiscardSnapshot(body.snapshot);
     if (snapshot && typeof snapshot === "object") return json(snapshot, 400);
-    if (agentRunning()) return json({ error: "Claude is still working: stop it first" }, 409);
+    if (agentRunning(body.path)) return json({ error: "Claude is still working: stop it first" }, 409);
     if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
     const baseline = getBaseline(body.baseline, resolve(body.path));
     if (!baseline) return json({ error: "That conversation's starting point is gone (the app restarted): nothing to discard against" }, 404);
@@ -637,7 +680,7 @@ async function api(req: Request, url: URL): Promise<Response> {
     if (typeof body.path !== "string" || typeof body.baseline !== "string") return json({ error: "path and baseline are required" }, 400);
     const snapshot = parseDiscardSnapshot(body.snapshot);
     if (!snapshot || typeof snapshot === "object") return json(snapshot ?? { error: "snapshot is required" }, 400);
-    if (agentRunning()) return json({ error: "Claude is working: its own refreshes follow the project" }, 409);
+    if (agentRunning(body.path)) return json({ error: "Claude is working: its own refreshes follow the project" }, 409);
     if (scanning) return json({ error: "A project is opening: try again when it's open" }, 409);
     const baseline = getBaseline(body.baseline, resolve(body.path));
     if (!baseline) return json({ error: "That conversation's starting point is gone (the app restarted)" }, 404);
@@ -654,8 +697,8 @@ async function api(req: Request, url: URL): Promise<Response> {
   if (path === "/api/agent/permission" || path === "/api/agent/stop") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
-    const body = (await req.json().catch(() => ({}))) as { id?: unknown; allow?: unknown; message?: unknown };
-    if (path === "/api/agent/stop") return json({ stopped: stopAgent() });
+    const body = (await req.json().catch(() => ({}))) as { id?: unknown; allow?: unknown; message?: unknown; path?: unknown; thread?: unknown };
+    if (path === "/api/agent/stop") return json({ stopped: stopAgent(typeof body.path === "string" ? { path: body.path, thread: typeof body.thread === "string" ? body.thread : undefined } : undefined, threadsCtx) });
     if (typeof body.id !== "string" || typeof body.allow !== "boolean") return json({ error: "id and allow are required" }, 400);
     return answerPermission(body.id, body.allow, typeof body.message === "string" ? body.message : undefined) ? json({ ok: true }) : json({ error: "No such question is waiting" }, 404);
   }
@@ -772,6 +815,12 @@ process.stdin.on("end", () => {
   void stopAllRuns(150);
 });
 console.log(`RAE_SERVER_URL=http://127.0.0.1:${server.port}`);
+
+/** A library write is refused while Claude works in that project, or reads its `.claude` from a thread (A2). */
+function libraryBusy(body: unknown): string | undefined {
+  const p = (body as { path?: unknown } | undefined)?.path;
+  return typeof p === "string" ? agentRunning(p, { config: true }) : agentRunning();
+}
 
 /** A revert request's `files`, checked: [{file, from?}] of strings, or undefined. */
 function revertList(v: unknown): { file: string; from?: string }[] | undefined {

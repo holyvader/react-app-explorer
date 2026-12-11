@@ -1,6 +1,6 @@
 import { Box, Button, chakra, Flex, Kbd, Popover, Text, textPx } from "@rae/design-system";
 import { IconChevronDown, IconFolder, IconPlus, IconFolderOpen, IconRescan, IconSearch, IconSettings } from "@rae/design-system/icons";
-import { diffRequestOf, openView, read } from "../lib/projects.ts";
+import { diffRequestOf, read } from "../lib/projects.ts";
 import { switchTo } from "../lib/openProjects.ts";
 import type { Framework } from "@rae/schema";
 import { type ReactNode, useEffect, useRef, useState } from "react";

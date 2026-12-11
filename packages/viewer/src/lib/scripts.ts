@@ -117,7 +117,11 @@ export const useScripts = create<ScriptsState>((set, get) => {
     const { runs, selected, info } = get();
     // Run this branch's follower holds the one log stream (A28): the console polls meanwhile
     const pick = branchFollowing() ? undefined : runs[selected ?? ""] ?? runs[firstScript(info?.scripts) ?? ""] ?? Object.values(runs).find((r) => r.summary.status === "running");
-    for (const [id, a] of following) if (id !== pick?.summary.id) (a.abort(), following.delete(id));
+    for (const [id, a] of following) {
+      if (id === pick?.summary.id) continue;
+      a.abort();
+      following.delete(id);
+    }
     if (pick) void follow(pick.summary);
     schedulePoll();
   };

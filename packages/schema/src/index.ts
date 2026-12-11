@@ -616,8 +616,10 @@ export interface AgentStatus {
   /** The `claude` executable used, or null when none was found (see `error`). */
   claude: string | null;
   error?: string;
-  /** The project a session is running in, if one is. */
-  running?: string;
+  /** The turns running now: the project and the thread of each (several threads may work at once). */
+  running?: { root: string; thread: string }[];
+  /** The most turns that may run at once. */
+  limit?: number;
   /** The fake agent answers (RAE_FAKE_AGENT=1, for tests): no Claude Code is started. */
   fake?: boolean;
 }
@@ -906,3 +908,28 @@ export type PreviewToPage =
   | { rae: "preview"; type: "select"; ids: number[] }
   /** A screenshot's step (answered by a `shot` with the same `req`). */
   | ({ rae: "preview"; type: "shot"; req: number } & PreviewShotStep);
+
+/** A Claude thread's state, as the panel's tabs and the status bar's summary show it. */
+export type ThreadState = "idle" | "working" | "needs-input" | "done" | "failed";
+
+/**
+ * A Claude thread of a project (scanner/src/threads.ts). Main (`id: "main"`) works in the project's
+ * folder; an isolated one in its own linked git worktree on its own `rae/…` branch.
+ */
+export interface ThreadRecord {
+  id: string;
+  rootDir: string;
+  title: string;
+  createdAt: string;
+  isolated: boolean;
+  /** Claude's cwd inside the tree (the project's folder in it). */
+  dir?: string;
+  /** The worktree's root. */
+  tree?: string;
+  branch?: string;
+  /** The commit it started from. */
+  base?: string;
+  /** The branch's tip as the app last set it (compare-and-swap for Keep / Discard). */
+  tip?: string;
+  archived?: "applied" | "kept" | "discarded" | "lost";
+}

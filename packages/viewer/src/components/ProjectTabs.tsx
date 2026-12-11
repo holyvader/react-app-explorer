@@ -3,14 +3,12 @@ import { IconBranch, IconClose, IconFolder } from "@rae/design-system/icons";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { saveCode } from "../lib/api.ts";
 import { useCodeEditor } from "../lib/codeEditor.ts";
-import { closeProject, switchTo, unsavedTexts, useClaudeTabStates, useOpenProjects } from "../lib/openProjects.ts";
+import { closeProject, switchTo, unsavedTexts, useClaudeTabStates, useOpenProjects, workspaceLabels } from "../lib/openProjects.ts";
 import { projectName } from "../lib/paths.ts";
 import { textHash } from "../lib/textHash.ts";
 import { useExplorer } from "../store.ts";
 import "./tabs.css";
 
-/** How a thread's workspace tab is named (lib/threads.ts sets it: tree folder → project and thread title). */
-export const workspaceLabels: { of: (root: string) => { project: string; title: string } | undefined } = { of: () => undefined };
 
 /** Projects with a script running (A7: one GET per open project every 5 s, only while two or more are open). */
 function useScriptRoots(order: string[]): Set<string> {

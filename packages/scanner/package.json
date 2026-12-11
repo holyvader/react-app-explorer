@@ -32,6 +32,7 @@
     "./ports": "./src/ports.ts",
     "./agent-library": "./src/agentLibrary.ts",
     "./fake-agent": "./src/fakeAgent.ts",
-    "./branch-run": "./src/branchRun.ts"
+    "./branch-run": "./src/branchRun.ts",
+    "./threads": "./src/threads.ts"
   }
 }

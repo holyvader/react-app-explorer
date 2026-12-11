@@ -24,14 +24,15 @@ const real = (p: string) => {
   }
 };
 
-export const historyFile = (dir: string, rootDir: string) => join(dir, `${createHash("sha1").update(real(rootDir)).digest("hex").slice(0, 20)}.json`);
+/** A project's file; another thread than Main: `<hash>-<thread>.json` (Main keeps the file it always had). */
+export const historyFile = (dir: string, rootDir: string, thread = "main") => join(dir, `${createHash("sha1").update(real(rootDir)).digest("hex").slice(0, 20)}${thread === "main" ? "" : `-${thread}`}.json`);
 
 const EMPTY: AgentHistory = { past: [] };
 
 /** A project's conversations (none yet: an empty history). */
-export function readHistory(dir: string, rootDir: string): AgentHistory {
+export function readHistory(dir: string, rootDir: string, thread?: string): AgentHistory {
   try {
-    const data = JSON.parse(readFileSync(historyFile(dir, rootDir), "utf8")) as { rootDir?: string } & AgentHistory;
+    const data = JSON.parse(readFileSync(historyFile(dir, rootDir, thread), "utf8")) as { rootDir?: string } & AgentHistory;
     return { ...(data.current ? { current: data.current } : {}), past: Array.isArray(data.past) ? data.past : [] };
   } catch {
     return EMPTY;
@@ -50,11 +51,11 @@ export function parseHistory(body: unknown): AgentHistory | { error: string } {
 }
 
 /** Saves a project's conversations (written whole, then renamed into place: never half a file). */
-export function writeHistory(dir: string, rootDir: string, history: AgentHistory): void {
+export function writeHistory(dir: string, rootDir: string, history: AgentHistory, thread?: string): void {
   const text = JSON.stringify({ rootDir: real(rootDir), ...history });
   if (text.length > HISTORY_MAX_BYTES) throw new Error("The conversation history is too large to keep");
   mkdirSync(dir, { recursive: true });
-  const file = historyFile(dir, rootDir);
+  const file = historyFile(dir, rootDir, thread);
   writeFileSync(`${file}.tmp`, text);
   renameSync(`${file}.tmp`, file);
 }

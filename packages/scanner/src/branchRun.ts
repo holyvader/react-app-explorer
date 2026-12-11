@@ -15,7 +15,7 @@ import { listRuns, stopRun } from "./scripts.ts";
 export const defaultRunsDir = () => join(tmpdir(), "rae-runs");
 const MARK = "rae-run";
 /** The project's own files a dev server usually needs that git doesn't have (ignored): copied over when the clone has none. */
-const LOCAL_FILES = [".env", ".env.local", ".env.development", ".env.development.local", ".npmrc"];
+export const LOCAL_FILES = [".env", ".env.local", ".env.development", ".env.development.local", ".npmrc"];
 
 export interface BranchRun {
   /** The scanned folder inside the clone (where its package.json is). */
@@ -77,7 +77,7 @@ export async function removeBranchRun(dir: string, runsDir = defaultRunsDir()): 
 
 const busy = (clone: string) => listRuns().some((r) => r.status === "running" && (r.dir === clone || r.dir.startsWith(clone + sep)));
 
-async function stopRunsIn(clone: string) {
+export async function stopRunsIn(clone: string) {
   const mine = listRuns().filter((r) => r.status === "running" && (r.dir === clone || r.dir.startsWith(clone + sep)));
   for (const r of mine) stopRun(r.id);
   // give them a moment to let go of their files
