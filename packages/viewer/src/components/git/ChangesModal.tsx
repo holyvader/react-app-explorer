@@ -15,7 +15,7 @@ import { type ChangedElement, changedDeclarations, type ElementChange, fileNodeO
 import { formatCondition } from "../../lib/conditions.ts";
 import { displayName } from "../../lib/displayName.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
-import { openDiff, useGitStatus } from "../../lib/gitStatus.ts";
+import { useGitStatus } from "../../lib/gitStatus.ts";
 import { usePersistentState } from "../../lib/settings.ts";
 import { useExplorer, useRelationFilter } from "../../store.ts";
 import { useCanvasEdges } from "../canvas/edges.ts";
@@ -106,7 +106,7 @@ export function ChangesModal({ open, onOpenChange }: { open: boolean; onOpenChan
   return (
     // the whole window but for the dialog layer's 40px margin on each side (top and bottom alike)
     <Modal open={open} onOpenChange={onOpenChange} title="All changes" description={status?.compared ? `Working tree against ${status.compared.ref === "HEAD" ? "the last commit (HEAD)" : status.compared.ref} · read only` : "Read only"} size="cover" height="calc(100dvh - 80px)" flush>
-      <AllChanges snapshot={snapshot} index={index} status={status} onClose={() => onOpenChange(false)} />
+      <AllChanges snapshot={snapshot} index={index} status={status} />
     </Modal>
   );
 }
@@ -119,25 +119,25 @@ function useGitStatusSnapshot(): GitStatus | undefined {
   return dir === rootDir ? status : undefined;
 }
 
-function AllChanges({ snapshot, index, status, onClose }: { snapshot: Snapshot; index: GraphIndex; status: GitStatus | undefined; onClose: () => void }) {
+function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: GraphIndex; status: GitStatus | undefined }) {
   const { files, byFile, changes } = useAllChanges(snapshot, status, true);
-  // where each change starts: an added or changed element opens there, in its file's diff in Code
-  const where = useMemo(() => {
-    const m = new Map<string, { path: string; line: number }>();
+  const [scope, setScope] = useState<Scope>({ kind: "all" });
+  // the file of each change: a click on an added or changed element in a view goes to it here
+  // (picked in the left tree, the views narrowed to it), staying in the window
+  const fileOfChange = useMemo(() => {
+    const m = new Map<string, { path: string; isFile: boolean }>();
     for (const f of files) {
       const fileNode = fileNodeOf(snapshot, f.path);
-      if (fileNode) m.set(fileNode.id, { path: f.path, line: byFile?.get(f.path)?.[0]?.line ?? 1 });
-      for (const e of byFile?.get(f.path) ?? []) m.set(e.node.id, { path: f.path, line: e.line });
+      if (fileNode) m.set(fileNode.id, { path: f.path, isFile: true });
+      for (const e of byFile?.get(f.path) ?? []) m.set(e.node.id, { path: f.path, isFile: false });
     }
     return m;
   }, [files, byFile, snapshot]);
   const openChange = (id: string) => {
-    const at = where.get(id);
+    const at = fileOfChange.get(id);
     if (!at) return;
-    onClose();
-    openDiff(at.path, at.line);
+    setScope(at.isFile ? { kind: "file", path: at.path } : { kind: "el", id, path: at.path });
   };
-  const [scope, setScope] = useState<Scope>({ kind: "all" });
   const [view, setView] = usePersistentState<ViewKind>("rae.allChangesView", "diagram");
   // the ids the views are about: every change, a file's, or one element
   const scoped = useMemo(() => {
@@ -214,9 +214,14 @@ function ChangedFilesTree({ snapshot, files, byFile, scope, onScope }: { snapsho
     return [...m];
   }, [files]);
   const flip = (k: string) => setClosed((c) => (c.has(k) ? new Set([...c].filter((x) => x !== k)) : new Set([...c, k])));
+  // a change picked from a view: its row brought into sight
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    list.current?.querySelector("[data-on]")?.scrollIntoView({ block: "nearest" });
+  }, [scope]);
   const totals = files.reduce((t, f) => ({ add: t.add + f.additions, del: t.del + f.deletions }), { add: 0, del: 0 });
   return (
-    <div className="rae-tree rae-allch__tree" role="tree" aria-label="Changed files">
+    <div className="rae-tree rae-allch__tree" role="tree" aria-label="Changed files" ref={list}>
       <button type="button" role="treeitem" className="rae-tree__row rae-allch__row" aria-selected={scope.kind === "all"} data-on={scope.kind === "all" || undefined} onClick={() => onScope({ kind: "all" })}>
         <span className="rae-tree__icon">
           <IconFiles size={14} />
@@ -235,7 +240,7 @@ function ChangedFilesTree({ snapshot, files, byFile, scope, onScope }: { snapsho
           </div>
           {of.map((f) => {
             const els = byFile?.get(f.path) ?? [];
-            const isOpen = !closed.has(f.path);
+            const isOpen = !closed.has(f.path) || (scope.kind === "el" && scope.path === f.path);
             const gone = f.status === "deleted";
             const on = scope.kind === "file" && scope.path === f.path;
             return (
@@ -415,7 +420,7 @@ function ChangesDiagram({ snapshot, index, ids, changes, onOpen }: { snapshot: S
               edgeTypes={edgeTypes}
               nodesConnectable={false}
               onNodesChange={onNodesChange}
-              // an added or changed card opens its diff (a drag isn't a click)
+              // an added or changed card: go to it (a drag isn't a click)
               onNodeClick={(_, n) => n.type === "card" && changes.has(n.id) && onOpen(n.id)}
               nodesDraggable
               elementsSelectable={false}
@@ -517,7 +522,7 @@ function ChangesRenderTree({ snapshot, index, ids, changes, onOpen }: { snapshot
         data-change={change}
         data-dim={!ids.has(n.id) || undefined}
         style={{ paddingLeft: 8 + depth * 18 }}
-        title={[el ? displayName(el) : n.id, el?.filePath, change ? `${change}: click to open the diff` : undefined, conds?.length ? `rendered ${conds.map(formatCondition).join(" ∧ ")}` : undefined].filter(Boolean).join(" · ")}
+        title={[el ? displayName(el) : n.id, el?.filePath, change ? `${change}: click to go to it` : undefined, conds?.length ? `rendered ${conds.map(formatCondition).join(" ∧ ")}` : undefined].filter(Boolean).join(" · ")}
         data-opens={change ? "" : undefined}
         onClick={() => (change ? onOpen(n.id) : branch && flip(key))}
         onKeyDown={(e) => {
@@ -574,7 +579,7 @@ function ChangesCallTree({ snapshot, index, ids, changes, onOpen }: { snapshot: 
   const rows: ReactNode[] = [];
   const row = (key: string, depth: number, branch: boolean, body: ReactNode, extra?: { change?: ElementChange; title?: string; id?: string }) => {
     const open = isOpen(key, depth);
-    // an added or changed element opens its diff; anything else opens or closes its branch
+    // an added or changed element: go to it; anything else opens or closes its branch
     const opens = extra?.change && extra.id ? extra.id : undefined;
     rows.push(
       <div
@@ -587,7 +592,7 @@ function ChangesCallTree({ snapshot, index, ids, changes, onOpen }: { snapshot: 
         data-change={extra?.change}
         data-opens={opens ? "" : undefined}
         style={{ paddingLeft: 8 + depth * 18 } as CSSProperties}
-        title={[extra?.title, opens ? `${extra!.change}: click to open the diff` : undefined].filter(Boolean).join(" · ")}
+        title={[extra?.title, opens ? `${extra!.change}: click to go to it` : undefined].filter(Boolean).join(" · ")}
         onClick={() => (opens ? onOpen(opens) : branch && flip(key))}
         onKeyDown={(e) => {
           if (e.key === "Enter" && opens) onOpen(opens);
