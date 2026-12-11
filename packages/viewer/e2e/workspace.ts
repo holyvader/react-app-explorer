@@ -209,7 +209,10 @@ try {
   await page.waitForTimeout(300);
   clearInterval(watchLoading);
   const after = requests.slice(mark);
-  check(!after.some((r) => /\/api\/snapshots\/[^?]+\.json/.test(r) || r.includes("/api/agent/history")), `F1.1.b the switch back fetched no snapshot and no history (${after.filter((r) => r.includes("/api/snapshots/") || r.includes("history")).join(", ")})`);
+  // a stay of more than 2 s in react-app (its open and settle often take that) reads next-app again
+  // quietly on return (F1.4, by design): that read's snapshot is the only one it may fetch
+  const reread = after.some((r) => r.startsWith("POST /api/scan"));
+  check(!after.some((r) => (!reread && /\/api\/snapshots\/[^?]+\.json/.test(r)) || r.includes("/api/agent/history")), `F1.1.b the switch back fetched no snapshot (but a quiet re-read's) and no history (${after.filter((r) => r.includes("/api/snapshots/") || r.includes("/api/scan") || r.includes("history")).join(", ")})`);
   check(!loadingSeen, "F1.1.b no loading screen");
   const snapB = await store<{ visible: string[]; past: number; sel?: string }>("({ visible: s.visible, past: s.past.length, sel: s.selectedId })");
   const codeB = await page.evaluate(() => { const c = (window as any).__raeCodeStore.getState(); return { tabs: c.tabs, active: c.active, dirty: c.dirty }; });
