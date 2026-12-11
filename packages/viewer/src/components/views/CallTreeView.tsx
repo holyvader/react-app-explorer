@@ -1,11 +1,12 @@
 import { ContextMenu, type MenuEntry, SegmentedControl } from "@rae/design-system";
-import { IconChevronDown, IconChevronRight, IconCollapseAll, IconExpandAll, IconFocus } from "@rae/design-system/icons";
+import { IconCollapseAll, IconExpandAll, IconFocus } from "@rae/design-system/icons";
 import type { GraphNode, Snapshot } from "@rae/schema";
 import { type MouseEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import { usePersistentState } from "../../lib/settings.ts";
 import { type CallRow, callersOf, callTree, signatureOf } from "../../graph/callTree.ts";
 import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
+import { editorLanguage } from "../../lib/editorThemes.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
 import { pinnedTree, type StackNode } from "../../graph/renderStack.ts";
 import { pageComponent } from "../../lib/preview.ts";
@@ -131,6 +132,17 @@ export function CallTreeView() {
     walk(tree?.rows ?? [], "", 0);
     return out;
   }, [tree]);
+  // a folded call's `{…n}`: how many calls are under it
+  const below = useMemo(() => {
+    const out = new Map<string, number>();
+    all.forEach((f, i) => {
+      if (!f.branch) return;
+      let n = 0;
+      for (let j = i + 1; j < all.length && all[j]!.depth > f.depth; j++) n++;
+      out.set(f.key, n);
+    });
+    return out;
+  }, [all]);
   const inTree = useMemo(() => new Set(all.flatMap((f) => (f.row.kind === "el" || f.row.kind === "query" ? [f.row.id] : []))), [all]);
 
   // the selection starts the tree — unless it's already in it (a row clicked, Find): then it's only marked.
@@ -296,7 +308,45 @@ export function CallTreeView() {
     );
   };
   const keyText = (key: string[]) => `[${key.map((k) => (k.startsWith("{") ? k : `'${k}'`)).join(", ")}]`;
-  const guides = (depth: number) => Array.from({ length: depth }, (_, i) => <span key={i} className="rae-rtree__guide" style={{ left: 16 + i * 18 }} aria-hidden />);
+  // the gutter: the call's line (in the caller's file); a click opens the code there
+  const lineNo = (from: string | undefined, line: number | undefined) => {
+    const n = from ? snapshot.nodes[from] : undefined;
+    if (!n || !line) return <span className="rae-calls__ln" />;
+    return (
+      <button
+        type="button"
+        className="rae-calls__ln"
+        title={`${n.filePath}:${line} — open the code here`}
+        aria-label={`Open ${n.filePath} at line ${line}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          useExplorer.getState().showCode(n.id, line);
+        }}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        {line}
+      </button>
+    );
+  };
+  // a file's own module-level calls: a comment, its calls under it without braces
+  const unbraced = (f: Flat) => isFile && f.depth === 0 && f.row.kind === "el" && f.row.id === rootNode.id;
+  const codeLines = (shown: Flat[], base: number) => {
+    const out: { key: string; f?: Flat; close?: number }[] = [];
+    const open: Flat[] = [];
+    const closeTo = (depth: number) => {
+      while (open.length && open[open.length - 1]!.depth >= depth) {
+        const o = open.pop()!;
+        out.push({ key: `${o.key}}`, close: o.depth + base });
+      }
+    };
+    for (const f of shown) {
+      closeTo(f.depth);
+      out.push({ key: f.key, f });
+      if (f.branch && openKeys.has(f.key) && !unbraced(f)) open.push(f);
+    }
+    closeTo(0);
+    return out;
+  };
   const branchable = (f: Flat) => f.branch;
 
   return (
@@ -335,101 +385,157 @@ export function CallTreeView() {
 
       <div className="rae-view__scroll">
         {dir === "callees" && (
-        <div className="rae-rtree__list" role="tree" aria-label={`What ${displayName(rootNode)} calls`}>
+        <div className="rae-rtree__list rae-calls__code" role="tree" aria-label={`What ${displayName(rootNode)} calls`} data-rae-lang={editorLanguage(rootNode.filePath)}>
           {rows.length === 0 && (
             <p className="rae-view__note rae-rtree__empty">
               {isFile ? "Nothing in this file calls anything" : "It calls nothing"} of the project's or a library's.
             </p>
           )}
-          {rows.map((f) => {
+          {/* a callable: written as its function, `function Page() {` … `}`; a file: its declarations each one */}
+          {rows.length > 0 && !isFile && (
+            <div className="rae-calls__row rae-calls__brace" role="presentation">
+              <span className="rae-calls__ln" />
+              <span className="rae-calls__fold" />
+              <span className="rae-calls__src">
+                <Tok k="kw">function </Tok>
+                <Tok k="fn">{displayName(rootNode)}</Tok>
+                <Tok k="punct">{"() {"}</Tok>
+                <Tok k="cmt">{`  // ${rootNode.filePath.split("/").pop()}`}</Tok>
+              </span>
+            </div>
+          )}
+          {codeLines(rows, isFile ? 0 : 1).map((line) => {
+            if (line.close !== undefined) return <CloseBrace key={line.key} indent={line.close} />;
+            const f = line.f!;
             const { row } = f;
+            const indent = f.depth + (isFile ? 0 : 1);
             const isOpen = openKeys.has(f.key);
-            const chev = (
+            const fold = (
               <span
-                className="rae-rtree__chev"
+                className="rae-calls__fold"
                 aria-hidden
+                data-open={f.branch ? isOpen : undefined}
                 onClick={(e) => {
                   if (!f.branch) return;
                   e.stopPropagation();
                   toggle(f.key);
                 }}
-              >
-                {f.branch ? isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} /> : null}
+              />
+            );
+            // after the call: `;` (calls nothing more), ` {` (open), the editor's `{…n}` fold (closed)
+            const end = unbraced(f) ? null : !f.branch ? (
+              <Tok k="punct">;</Tok>
+            ) : isOpen ? (
+              <Tok k="punct">{" {"}</Tok>
+            ) : (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="rae-calls__folded"
+                  title="Show what it calls"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggle(f.key);
+                  }}
+                  onDoubleClick={(e) => e.stopPropagation()}
+                >
+                  {`{…${below.get(f.key) ?? 0}}`}
+                </button>
+              </>
+            );
+            const src = (code: ReactNode, note?: string) => (
+              <span className="rae-calls__src">
+                <IndentGuides depth={indent} />
+                {code}
+                {end}
+                {note && <Tok k="cmt">{`  // ${note}`}</Tok>}
               </span>
             );
-            const pad = { paddingLeft: 8 + f.depth * 18 };
             if (row.kind === "api")
               return (
-                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} title="A call to an API — another service, maybe another repo or language: the call tree stops here">
-                  {guides(f.depth)}
-                  {chev}
-                  <span className="rae-calls__badge" data-tone="http">
-                    {row.call.method}
-                  </span>
-                  <span className="rae-calls__path">{row.call.path}</span>
-                  <span className="rae-calls__dim">{row.call.via === "fetch" ? "fetch" : `${row.call.client ?? row.call.via}${row.call.via === "trpc" ? " · tRPC" : ""}`}</span>
-                  {siteLink(row.owner, row.call.line)}
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" title="A call to an API — another service, maybe another repo or language: the call tree stops here">
+                  {lineNo(row.owner, row.call.line)}
+                  {fold}
+                  {src(
+                    <>
+                      <Tok k="kw">{row.call.method}</Tok> <Tok k="str">{`'${row.call.path}'`}</Tok>
+                    </>,
+                    `${row.call.via === "fetch" ? "fetch" : `${row.call.client ?? row.call.via}${row.call.via === "trpc" ? " · tRPC" : ""}`} · API, ends here`,
+                  )}
                 </div>
               );
             if (row.kind === "context")
               return (
-                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} title={`Reads the React context ${row.name}`}>
-                  {guides(f.depth)}
-                  {chev}
-                  <span className="rae-calls__badge" data-tone="ctx">
-                    CONTEXT
-                  </span>
-                  <span className="rae-calls__path">{row.name}</span>
-                  <span className="rae-calls__dim">{row.providers.length ? `provided by ${row.providers.map((p) => label(snapshot.nodes[p], p)).join(", ")}` : "no provider in the project (its default value)"}</span>
-                  {siteLink(row.owner, row.line)}
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" title={`Reads the React context ${row.name}`}>
+                  {lineNo(row.owner, row.line)}
+                  {fold}
+                  {src(
+                    <>
+                      <Tok k="fn">useContext</Tok>
+                      <Tok k="punct">(</Tok>
+                      <Tok k="type">{row.name}</Tok>
+                      <Tok k="punct">)</Tok>
+                    </>,
+                    row.providers.length ? `provided by ${row.providers.map((p) => label(snapshot.nodes[p], p)).join(", ")}` : "no provider in the project (its default value)",
+                  )}
                 </div>
               );
             if (row.kind === "lib") {
               const pkg = row.lib ? snapshot.nodes[row.lib] : undefined;
               return (
-                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} title={`A library's ${row.via === "hook" ? "hook" : "function"}: not followed`}>
-                  {guides(f.depth)}
-                  {chev}
-                  <span className="rae-calls__badge" data-tone="lib">
-                    {row.via === "hook" ? "LIB HOOK" : "LIB"}
-                  </span>
-                  <span className="rae-calls__path">{row.name}()</span>
-                  <span className="rae-calls__dim">{pkg?.name ?? "a library"}</span>
-                  {siteLink(row.owner, row.line)}
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={-1} className="rae-rtree__row rae-calls__row" title={`A library's ${row.via === "hook" ? "hook" : "function"}: not followed`}>
+                  {lineNo(row.owner, row.line)}
+                  {fold}
+                  {src(
+                    <>
+                      <CallName name={row.name} />
+                      <Tok k="punct">()</Tok>
+                    </>,
+                    pkg?.name ?? "a library",
+                  )}
                 </div>
               );
             }
             if (row.kind === "invalidates")
               return (
-                <div key={f.key} role="treeitem" aria-level={f.depth + 1} aria-expanded={f.branch ? isOpen : undefined} tabIndex={-1} className="rae-rtree__row rae-calls__row" style={pad} onDoubleClick={() => f.branch && toggle(f.key)}>
-                  {guides(f.depth)}
-                  {chev}
-                  <span className="rae-calls__badge" data-tone="data">
-                    INVALIDATES
-                  </span>
-                  <span className="rae-calls__path">{keyText(row.key)}</span>
-                  <span className="rae-calls__dim">{row.kids.length ? `refreshes ${row.kids.length} quer${row.kids.length > 1 ? "ies" : "y"}` : "no query of the project matches"}</span>
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} aria-expanded={f.branch ? isOpen : undefined} tabIndex={-1} className="rae-rtree__row rae-calls__row" onDoubleClick={() => f.branch && toggle(f.key)}>
+                  {lineNo(undefined, undefined)}
+                  {fold}
+                  {src(
+                    <>
+                      <Tok k="fn">invalidateQueries</Tok>
+                      <Tok k="punct">(</Tok>
+                      <KeyText k={row.key} />
+                      <Tok k="punct">)</Tok>
+                    </>,
+                    row.kids.length ? `refreshes ${row.kids.length} quer${row.kids.length > 1 ? "ies" : "y"}` : "no query of the project matches",
+                  )}
                 </div>
               );
             if (row.kind === "query")
               return (
-                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={0} aria-current={row.id === selectedId || undefined} className="rae-rtree__row rae-calls__row" style={pad} onClick={() => showDetails(row.id)} onContextMenu={(e) => rowMenu(e, row.id)}>
-                  {guides(f.depth)}
-                  {chev}
-                  <span className="rae-calls__badge" data-tone="data">
-                    QUERY
-                  </span>
-                  {nameEl(row.id)}
-                  <span className="rae-calls__dim">
-                    {keyText(row.key)}
-                    {row.readers.length ? ` → read by ${row.readers.map((r) => label(snapshot.nodes[r], r)).join(", ")}` : ""}
-                  </span>
-                  {siteLink(row.id, row.line)}
+                <div key={f.key} role="treeitem" aria-level={f.depth + 1} tabIndex={0} aria-current={row.id === selectedId || undefined} className="rae-rtree__row rae-calls__row" onClick={() => showDetails(row.id)} onContextMenu={(e) => rowMenu(e, row.id)}>
+                  {lineNo(row.id, row.line)}
+                  {fold}
+                  {src(
+                    <>
+                      <Tok k="prop">queryKey</Tok>
+                      <Tok k="punct">{": "}</Tok>
+                      <KeyText k={row.key} />
+                    </>,
+                    `${snapshot.nodes[row.id] ? displayName(snapshot.nodes[row.id]!) : row.id}${row.readers.length ? ` · read by ${row.readers.map((r) => label(snapshot.nodes[r], r)).join(", ")}` : ""}`,
+                  )}
                 </div>
               );
             const n = snapshot.nodes[row.id];
-            const badge = badgeOf(n, row.via, row.member);
             const query = n?.queries?.find((q) => q.kind === "query" && q.key);
+            const mutation = n?.queries?.some((q) => q.kind === "mutation");
+            const change = diffOverlay ? changeOf(snapshot, row.id) : undefined;
+            const file = n?.filePath.split("/").pop();
+            // a file's declaration (the tree's first level): written as it is declared
+            const decl = isFile && f.depth === 0 && row.id !== rootNode.id;
+            const note = row.id === rootNode.id ? undefined : [decl ? undefined : file, query?.key ? `query ${keyText(query.key)}` : mutation ? "mutation" : undefined, row.via === "action" || n?.kind === "serverAction" ? "server action" : undefined].filter(Boolean).join(" · ");
             return (
               <div
                 key={f.key}
@@ -439,8 +545,7 @@ export function CallTreeView() {
                 aria-current={row.id === selectedId || undefined}
                 tabIndex={0}
                 className="rae-rtree__row rae-calls__row"
-                data-change={diffOverlay ? changeOf(snapshot, row.id) : undefined}
-                style={pad}
+                data-change={change}
                 title={`${n ? signatureText(n, row.member) : ""}${n?.filePath ?? row.id} · double-click or ⌥↵: start here`}
                 onClick={() => showDetails(row.id)}
                 onDoubleClick={() => setRoot(row.id)}
@@ -453,17 +558,31 @@ export function CallTreeView() {
                 }}
                 onContextMenu={(e) => rowMenu(e, row.id)}
               >
-                {guides(f.depth)}
-                {chev}
-                <Mark n={n} badge={badge} />
-                {nameEl(row.id, row.member)}
-                {n && <CallSignature owner={n} member={row.member} />}
-                {query?.key && <span className="rae-calls__dim">{keyText(query.key)}</span>}
-                <span className="rae-calls__dim">{n?.filePath.split("/").pop()}</span>
-                {siteLink(row.site?.from, row.site?.line)}
+                {lineNo(row.site?.from, row.site?.line)}
+                {fold}
+                {src(
+                  <>
+                    {decl && <Tok k="kw">function </Tok>}
+                    {row.id === rootNode.id ? (
+                      <Tok k="cmt">// top-level code</Tok>
+                    ) : (
+                      <span className="rae-calls__callee" data-change={change}>
+                        <CallName name={row.member && n ? `${displayName(n)}.${row.member}` : n ? displayName(n) : row.id} />
+                        {n ? <CallSignature owner={n} member={row.member} /> : <Tok k="punct">()</Tok>}
+                      </span>
+                    )}
+                    {change && (
+                      <span className="rae-stack__change" data-change={change} title={`${CHANGE_WORD[change]} in this diff`}>
+                        {CHANGE_LETTER[change]}
+                      </span>
+                    )}
+                  </>,
+                  note || undefined,
+                )}
               </div>
             );
           })}
+          {rows.length > 0 && !isFile && <CloseBrace indent={0} />}
         </div>
         )}
         {/* the other way: who calls it — what a change to it reaches (a file: its declarations each have theirs) */}
@@ -506,21 +625,80 @@ export function CallTreeView() {
  */
 function CallSignature({ owner, member }: { owner: GraphNode; member?: string }) {
   const fn = signatureOf(owner, member);
-  if (!fn) return member ? <span className="rae-calls__sig">()</span> : null;
+  if (!fn) return <Tok k="punct">()</Tok>;
   return (
     <span className="rae-calls__sig">
-      (
+      <Tok k="punct">(</Tok>
       {fn.params.map((p, i) => (
         <span key={p.name + i}>
-          {i > 0 && ", "}
-          <span className="rae-calls__param">
+          {i > 0 && <Tok k="punct">, </Tok>}
+          <Tok k="var">
             {p.name}
             {p.optional ? "?" : ""}
-          </span>
+          </Tok>
         </span>
       ))}
-      )
+      <Tok k="punct">)</Tok>
     </span>
+  );
+}
+
+/** A piece of code in the editor's colours for the language (`--rae-ed-*`, else the app's syntax tokens). */
+function Tok({ k, children }: { k: "kw" | "fn" | "type" | "var" | "prop" | "str" | "punct" | "cmt"; children: ReactNode }) {
+  return <span className={`rae-calls__tok rae-calls__tok--${k}`}>{children}</span>;
+}
+
+/** `Foo.bar` as code: the class (or object) as a type, the call as a function. */
+function CallName({ name }: { name: string }) {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return <Tok k="fn">{name}</Tok>;
+  return (
+    <>
+      <Tok k="type">{name.slice(0, dot)}</Tok>
+      <Tok k="punct">.</Tok>
+      <Tok k="fn">{name.slice(dot + 1)}</Tok>
+    </>
+  );
+}
+
+/** A query key, `['todos', {userId}]`, as code. */
+function KeyText({ k }: { k: string[] }) {
+  return (
+    <>
+      <Tok k="punct">[</Tok>
+      {k.map((part, i) => (
+        <span key={i}>
+          {i > 0 && <Tok k="punct">, </Tok>}
+          {part.startsWith("{") ? <Tok k="var">{part}</Tok> : <Tok k="str">{`'${part}'`}</Tok>}
+        </span>
+      ))}
+      <Tok k="punct">]</Tok>
+    </>
+  );
+}
+
+/** The editor's indent guides: one per level, 2 characters apart. */
+function IndentGuides({ depth }: { depth: number }) {
+  return (
+    <span className="rae-calls__indent" style={{ width: `${depth * 2}ch` }} aria-hidden>
+      {Array.from({ length: depth }, (_, i) => (
+        <span key={i} className="rae-calls__guide" style={{ left: `${i * 2}ch` }} />
+      ))}
+    </span>
+  );
+}
+
+/** A block's closing `}`: not a call, so not a row of the tree (nothing to select). */
+function CloseBrace({ indent }: { indent: number }) {
+  return (
+    <div className="rae-calls__row rae-calls__brace" role="presentation" aria-hidden>
+      <span className="rae-calls__ln" />
+      <span className="rae-calls__fold" />
+      <span className="rae-calls__src">
+        <IndentGuides depth={indent} />
+        <Tok k="punct">{"}"}</Tok>
+      </span>
+    </div>
   );
 }
 
