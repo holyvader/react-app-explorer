@@ -3,7 +3,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Reques
 import { request as httpsRequest } from "node:https";
 import { connect, isIP } from "node:net";
 import { connect as tlsConnect } from "node:tls";
-import { createResolver, type GetText } from "./frames.ts";
+import { createResolver, type GetText, type Resolver } from "./frames.ts";
 import { raePreviewHook } from "./hook.ts";
 
 /*
@@ -86,6 +86,11 @@ interface Running {
  * restarting) closes the proxies the previous copy started instead of leaving them listening; pages
  * framing one reconnect through a new one on their next request for it.
  */
+/** The running previews by their own origin (the page's): the debugger maps the page's scripts through them. */
+// on globalThis too: a host loading this module again (Vite restarting) keeps one registry
+type PreviewEntry = { self: string; upstream: string; root: string; resolver: Resolver };
+export const previews: Map<string, PreviewEntry> = ((globalThis as { __raePreviews?: Map<string, PreviewEntry> }).__raePreviews ??= new Map());
+
 const PROXIES = "__raePreviewProxies";
 const g = globalThis as { [PROXIES]?: Map<string, Promise<Running>> };
 for (const p of g[PROXIES]?.values() ?? []) void p.then((r) => (r.server.close(), r.server.closeAllConnections()), () => {});
@@ -106,7 +111,7 @@ export async function startPreview(target: string, root: string, viewer: string)
     const u = new URL(origin);
     const at = await pin(u.hostname, Number(u.port || (u.protocol === "https:" ? 443 : 80)));
     if ("error" in at) return at;
-    p = listen(origin, root, new Set(), at);
+    p = listen(origin, root, new Set(), at, new URL(viewer).hostname);
     proxies.set(key, p);
     p.catch(() => proxies.delete(key));
   }
@@ -119,7 +124,7 @@ export async function startPreview(target: string, root: string, viewer: string)
   }
 }
 
-function listen(upstream: string, root: string, viewers: Set<string>, pinned: { address: string; kind: "loopback" | "private" }): Promise<Running> {
+function listen(upstream: string, root: string, viewers: Set<string>, pinned: { address: string; kind: "loopback" | "private" }, viewerHost: string): Promise<Running> {
   let at = pinned;
   const up = new URL(upstream);
   const tls = up.protocol === "https:";
@@ -323,8 +328,12 @@ function listen(upstream: string, root: string, viewers: Set<string>, pinned: { 
     server.listen(0, "127.0.0.1", () => {
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : 0;
-      self = `http://127.0.0.1:${port}`;
+      // another site than the viewer's (127.0.0.1 and localhost are two sites): the browser runs the
+      // page in a process of its own, so the debugger pausing it never freezes the viewer
+      self = `http://${viewerHost === "127.0.0.1" ? "localhost" : "127.0.0.1"}:${port}`;
       resolver = createResolver(upstream, self, root, getText);
+      previews.set(self, { self, upstream, root, resolver });
+      server.once("close", () => previews.delete(self));
       ok({ server, url: self, root, viewers });
     });
   });

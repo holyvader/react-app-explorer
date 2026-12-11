@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PreviewSite } from "@rae/schema";
-import { dataMap, decodeMap, lookup, mapUrlOf, type RawMap, type SourceMap } from "./sourceMap.ts";
+import { dataMap, decodeMap, generatedFor, lookup, mapUrlOf, type RawMap, sourcesIn, type SourceMap } from "./sourceMap.ts";
 
 /*
  * A stack frame from the page (React's `_debugStack` / a server component's `debugStack`: where its
@@ -36,6 +36,16 @@ export function parseFrame(text: string): Frame | undefined {
 
 export interface Resolver {
   resolve(frames: string[]): Promise<(PreviewSite | null)[]>;
+  /** A script position (1-based line and column) → the source file and line (the debugger's paused frames). */
+  site(url: string, line: number, col: number): Promise<PreviewSite | null>;
+  /**
+   * Where a source line (1-based, a project path) runs in a script (0-based, CDP's), the first
+   * mapped column of each generated line it maps to; [] when the script doesn't hold that file.
+   * `file`: which of the script's sources is that file, when any is.
+   */
+  generated(url: string, file: string, line: number): Promise<{ line: number; col: number }[]>;
+  /** The project files a script's map names (its sources, as project paths). */
+  sourcesOf(url: string): Promise<string[]>;
 }
 
 /**
@@ -155,6 +165,8 @@ export function createResolver(upstream: string, self: string, root: string, get
     }
     if (s.startsWith("/@fs/")) s = s.slice(4);
     if (isAbsolute(s) && (s.startsWith(realRoot + sep) || s.startsWith(root + sep))) s = relative(s.startsWith(realRoot) ? realRoot : root, s);
+    // a dev server's URL path (Vite's `/src/App.tsx`) is the project's file when it's there
+    else if (s.startsWith("/") && !existsSync(s) && existsSync(join(root, s))) s = s.slice(1);
     return s.replace(/^\.\//, "");
   };
 
@@ -179,5 +191,28 @@ export function createResolver(upstream: string, self: string, root: string, get
 
   return {
     resolve: (frames) => Promise.all(frames.map((t) => resolveOne(t).catch(() => null))),
+    site: async (url, line, col) => {
+      const map = await mapOf(url).catch(() => null);
+      if (map) {
+        const at = lookup(map, line - 1, col - 1);
+        if (at) return { file: tidy(at.source), line: at.line + 1, col: at.column + 1 };
+      }
+      const u = parsed(url);
+      const path = u ? safeDecode(u.pathname) : url;
+      return /\.[cm]?[jt]sx?$/.test(path) && !map ? { file: tidy(url), line, col } : null;
+    },
+    generated: async (url, file, line) => {
+      const map = await mapOf(url).catch(() => null);
+      if (!map) {
+        // no map: a dev server serving the file as it is
+        const u = parsed(url);
+        return u && tidy(url) === file ? [{ line: line - 1, col: 0 }] : [];
+      }
+      return generatedFor(map, (source) => tidy(source) === file, line - 1);
+    },
+    sourcesOf: async (url) => {
+      const map = await mapOf(url).catch(() => null);
+      return map ? sourcesIn(map).map(tidy) : [];
+    },
   };
 }

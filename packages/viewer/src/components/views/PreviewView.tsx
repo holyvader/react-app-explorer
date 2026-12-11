@@ -1,8 +1,9 @@
 import { ActionIconButton, Button, ContextMenu, type MenuEntry, Select, Spinner } from "@rae/design-system";
-import { IconBack, IconClose, IconDebug, IconDownload, IconForward, IconInspect, IconPlay, IconRestart, IconScreenshot, IconViewPreview } from "@rae/design-system/icons";
+import { IconBack, IconClose, IconDebug, IconDownload, IconForward, IconInspect, IconPlay, IconRestart, IconResume, IconStepOver, IconScreenshot, IconViewPreview } from "@rae/design-system/icons";
 import { motionMs } from "@rae/design-system/motion";
 import type { LiveValue, PreviewFromPage, PreviewItem, PreviewMark, PreviewShotStep, PreviewToPage, Snapshot } from "@rae/schema";
 import { rendersByNode, sameCounts, usePreviewDebug } from "../../lib/previewDebug.ts";
+import { debugCommand, setDebugPreview, shortSite, useDebugger } from "../../lib/debugger.ts";
 import { type ShotAnswer, type ShotPage, shotName, takeShot } from "../../lib/previewShot.ts";
 import { useAgent } from "../../lib/agent.ts";
 import { freshOnScreen } from "../../lib/followClaude.ts";
@@ -338,6 +339,12 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   useEffect(() => {
     if (!debugOn) renderCounts.current.clear();
   }, [debugOn]);
+  // Debug on: the debugger attaches to this page (breakpoints stop it; the app around it goes on)
+  useEffect(() => {
+    setDebugPreview(debugOn && proxyUrl ? new URL(proxyUrl).origin : undefined);
+  }, [debugOn, proxyUrl]);
+  useEffect(() => () => setDebugPreview(undefined), []);
+  const pausedAt = useDebugger((s) => (s.status?.paused ? (s.status.paused.frames[s.frame] ?? s.status.paused.frames[0]) : undefined));
   useEffect(() => {
     if (debugOn) publishRenders(matched);
   }, [debugOn, matched]);
@@ -658,6 +665,15 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           title="Live preview"
           src={proxyUrl + start.path}
         />
+      )}
+      {pausedAt && (
+        // over the page (not above it: the paused page can't lay itself out again)
+        <div className="rae-pausedbar" role="status" style={{ top: (frame.current?.offsetTop ?? 0) + 8 }}>
+          Paused in {pausedAt.name}
+          {pausedAt.file ? ` (${shortSite(pausedAt.file, pausedAt.line)})` : ""}
+          <ActionIconButton label="Resume (F8)" icon={<IconResume />} size="2xs" onClick={() => debugCommand("resume")} />
+          <ActionIconButton label="Step over (F10)" icon={<IconStepOver />} size="2xs" onClick={() => debugCommand("stepOver")} />
+        </div>
       )}
       {/* (it doesn't take the pointer: picking goes on under it) */}
       <div className="rae-preview__tip">

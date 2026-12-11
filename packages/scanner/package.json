@@ -29,6 +29,8 @@
     "./version": "./src/version.ts",
     "./code-nav": "./src/codeNav.ts",
     "./preview": "./src/preview/proxy.ts",
+    "./debugger": "./src/debugger/index.ts",
+    "./debugger/cdp": "./src/debugger/cdp.ts",
     "./ports": "./src/ports.ts",
     "./agent-library": "./src/agentLibrary.ts",
     "./fake-agent": "./src/fakeAgent.ts",

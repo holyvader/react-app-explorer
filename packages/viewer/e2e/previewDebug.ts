@@ -1,14 +1,19 @@
 /**
  * Headless end-to-end test of Debug in the live preview. It sets everything up itself: a small React
- * app in packages/viewer/node_modules/.cache (so it uses the viewer's own react, react-dom and vite),
+ * app in a temp folder (its node_modules a link to the viewer's: its own react, react-dom and vite;
+ * not inside node_modules itself, which the Code view doesn't open),
  * served by vite on APP_PORT (default 5398), scanned, and the viewer's dev server on PORT (default
  * 5399) — both stopped at the end. With real clicks and keys it turns Debug on, picks a component on
  * the page, reads its live props and hooks, checks the last render's reason, edits a prop in the
- * Edit modal (a typed field and a bad JSON value) and sees the page change.
+ * Edit modal (a typed field and a bad JSON value) and sees the page change. Then the debugger (the
+ * browser's debugging port stands in for the desktop app's window): a breakpoint set in the Code
+ * view's gutter pauses the page on typing, the Debug tab shows where, the console evaluates in the
+ * paused frame, F8 resumes; a logpoint logs with its badge.
  * Run: PW_CHROMIUM_PATH=<chromium binary> bun packages/viewer/e2e/previewDebug.ts [outDir]
  */
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { chromium } from "playwright-core";
 
@@ -16,16 +21,18 @@ const repo = resolve(import.meta.dir, "../../..");
 const viewer = join(repo, "packages/viewer");
 const port = Number(process.env.PORT ?? 5399);
 const appPort = Number(process.env.APP_PORT ?? 5398);
+const cdpPort = Number(process.env.CDP_PORT ?? 9397);
 const url = `http://localhost:${port}/`;
 const outDir = process.argv[2];
 
 // ── Setup: the app, its scan, both servers ───────────────────────────────────────────────────────
-mkdirSync(join(viewer, "node_modules/.cache"), { recursive: true });
-const app = mkdtempSync(join(viewer, "node_modules/.cache/rae-debug-app-"));
+const app = realpathSync(mkdtempSync(join(tmpdir(), "rae-debug-app-")));
+symlinkSync(join(viewer, "node_modules"), join(app, "node_modules"), "dir");
 const files: Record<string, string> = {
   "package.json": JSON.stringify({ name: "debug-app", private: true, type: "module", dependencies: { react: "*", "react-dom": "*" } }),
   "tsconfig.json": JSON.stringify({ compilerOptions: { jsx: "react-jsx", strict: true, module: "ESNext", moduleResolution: "bundler", target: "ES2022", skipLibCheck: true }, include: ["src"] }),
-  "vite.config.mjs": "export default { esbuild: { jsx: 'automatic' } };\n",
+  // its own optimizer cache (not the viewer's, through the link)
+  "vite.config.mjs": "export default { esbuild: { jsx: 'automatic' }, cacheDir: '.vite-cache' };\n",
   "index.html": '<!doctype html><html><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>\n',
   "src/main.tsx": 'import { createRoot } from "react-dom/client";\nimport { App } from "./App";\ncreateRoot(document.getElementById("root")!).render(<App />);\n',
   "src/Badge.tsx": 'export type Tone = "info" | "warn";\nexport function Badge({ tone, label }: { tone: Tone; label: string }) {\n  return <span data-tone={tone}>{label}</span>;\n}\n',
@@ -53,7 +60,7 @@ execFileSync("bun", [join(repo, "packages/scanner/src/cli.ts"), app, "--no-merge
 
 const spawnGroup = (cmd: string, args: string[], cwd: string, env: Record<string, string> = {}): ChildProcess => spawn(cmd, args, { cwd, env: { ...process.env, ...env }, detached: true, stdio: "ignore" });
 const appServer = spawnGroup(join(viewer, "node_modules/.bin/vite"), ["--port", String(appPort), "--strictPort"], app);
-const server = spawnGroup("bun", ["run", "dev", "--", "--port", String(port), "--strictPort"], repo, { RAE_SNAPSHOTS: snapshots });
+const server = spawnGroup("bun", ["run", "dev", "--", "--port", String(port), "--strictPort"], repo, { RAE_SNAPSHOTS: snapshots, RAE_CDP: String(cdpPort) });
 const stop = () => {
   for (const p of [appServer, server])
     try {
@@ -79,7 +86,9 @@ await waitFor(`http://localhost:${appPort}/`);
 await waitFor(`${url}api/snapshots`);
 
 // ── The browser ──────────────────────────────────────────────────────────────────────────────────
-const browser = await chromium.launch({ executablePath: process.env.PW_CHROMIUM_PATH });
+// the preview's page in a process of its own (as in Chrome and Electron; Playwright turns it off), and
+// a debugging port for the server's debugger
+const browser = await chromium.launch({ executablePath: process.env.PW_CHROMIUM_PATH, args: ["--site-per-process", `--remote-debugging-port=${cdpPort}`] });
 const ctx = await browser.newContext({ viewport: { width: 1500, height: 900 } });
 await ctx.addInitScript(([key, target]) => localStorage.setItem(key!, JSON.stringify(target)), [`rae.previewTarget:${app}`, `http://localhost:${appPort}`]);
 const page = await ctx.newPage();
@@ -132,6 +141,56 @@ await dlg.getByRole("button", { name: "Save" }).click();
 await frame.locator('span[data-tone="warn"]', { hasText: "edited" }).waitFor({ timeout: 5000 }).catch(() => fail("the page didn't take the edit"));
 await page.waitForFunction(() => /your edit/.test(document.querySelector(".rae-live")?.textContent ?? ""), null, { timeout: 5000 }).catch(() => fail("no 'your edit' reason"));
 step("Edit: a dropdown of the type's values, applied on Save");
+
+// ── The debugger ──────────────────────────────────────────────────────────────────────────────
+// a breakpoint in the gutter on the input's line (App.tsx line 7): it pauses App's render there (a
+// line's first statement, as DevTools and VS Code)
+type Dev = { __rae: { getState(): { setViewMode(v: string): void } }; __raeCode: { openCode(at: { file: string; line: number }): void } };
+await page.evaluate(() => {
+  const w = window as unknown as Dev;
+  w.__rae.getState().setViewMode("code");
+  w.__raeCode.openCode({ file: "src/App.tsx", line: 1 });
+});
+await page.locator(".cm-raeBpGutter").waitFor({ timeout: 10_000 }).catch(() => fail("no breakpoint gutter in the Code view"));
+const gutterAt = async (line: number) => {
+  const g = (await page.locator(".cm-raeBpGutter").boundingBox())!;
+  const n = (await page.locator(".cm-lineNumbers .cm-gutterElement", { hasText: new RegExp(`^${line}$`) }).boundingBox())!;
+  return { x: g.x + g.width / 2, y: n.y + n.height / 2 };
+};
+let at = await gutterAt(7);
+await page.mouse.click(at.x, at.y);
+await page.locator('.cm-raeBp[data-kind="bp"]').waitFor({ timeout: 3000 }).catch(() => fail("no breakpoint mark after a click in the gutter"));
+// a logpoint on the Badge line (8): right-click → Add logpoint…
+at = await gutterAt(8);
+await page.mouse.click(at.x, at.y, { button: "right" });
+await page.getByRole("menuitem", { name: "Add logpoint…" }).click();
+await page.keyboard.type('"typed", filter');
+await page.keyboard.press("Enter");
+await page.locator('.cm-raeBp[data-kind="log"]').waitFor({ timeout: 3000 }).catch(() => fail("no logpoint mark"));
+step("breakpoint and logpoint set in the gutter");
+
+await page.evaluate(() => (window as unknown as Dev).__rae.getState().setViewMode("preview"));
+const frame2 = (await (await page.waitForSelector("iframe.rae-preview__frame", { timeout: 20_000 })).contentFrame())!;
+await frame2.waitForSelector("input", { timeout: 20_000 });
+await page.waitForFunction(() => fetch("/api/debug", { method: "POST", headers: { "Content-Type": "application/json" }, body: '{"op":"status"}' }).then((r) => r.json()).then((s: { attached: boolean; bindings: { bound: boolean }[] }) => s.attached && s.bindings.some((b) => b.bound)), null, { timeout: 15_000, polling: 500 }).catch(() => fail("the debugger didn't attach to the preview"));
+await frame2.locator("input").click();
+// a key the page pauses on: its press isn't answered until it goes on, so it isn't awaited
+void page.keyboard.press("x").catch(() => {});
+await page.waitForFunction(() => /Paused in .*App\.tsx:7/.test(document.querySelector(".rae-pausedbar")?.textContent ?? ""), null, { timeout: 8000, polling: 200 }).catch(() => fail("no paused bar at App.tsx:7"));
+if (!(await page.evaluate(() => /Paused on a breakpoint/.test(document.querySelector(".rae-dbg")?.textContent ?? "")))) await fail("the Debug tab doesn't say it paused on a breakpoint");
+if (!(await page.evaluate(() => !!document.querySelector(".cm-raePausedLine")))) await fail("the paused line isn't marked in the Code view");
+step("typing pauses on the breakpoint: paused bar, Debug tab, the line in the Code view");
+await page.locator(".rae-dbg__prompt").click();
+await page.keyboard.type("filter + '!'");
+await page.keyboard.press("Enter");
+await page.waitForFunction(() => /abcx!/.test(document.querySelector(".rae-dbg__log")?.textContent ?? ""), null, { timeout: 5000, polling: 200 }).catch(async () => fail(`the console didn't evaluate in the paused frame: ${await page.evaluate(() => document.querySelector(".rae-dbg")?.textContent?.slice(0, 600))}`));
+step("the console evaluates in the paused frame");
+await page.keyboard.press("F8");
+await page.waitForFunction(() => !document.querySelector(".rae-pausedbar"), null, { timeout: 5000, polling: 200 }).catch(() => fail("F8 didn't resume"));
+await page.waitForFunction(() => [...document.querySelectorAll(".rae-dbg__entry--lp")].some((e) => /typed/.test(e.textContent ?? "") && /logpoint/.test(e.textContent ?? "")), null, { timeout: 5000, polling: 200 }).catch(() => fail("no logpoint entry with its badge"));
+step("F8 resumes; the logpoint logged with its badge");
+// the breakpoints go (they're kept per project)
+await page.getByRole("button", { name: "Remove all" }).click();
 
 // Debug off: gone
 await page.getByRole("button", { name: /^Debug:/ }).click();

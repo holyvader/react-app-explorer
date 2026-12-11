@@ -63,13 +63,56 @@ function showFailure(win, reason, details) {
   else run();
 }
 
+/**
+ * The sidecar's debugger for the live preview (breakpoints, stepping): it speaks the Chrome
+ * DevTools Protocol as JSON lines on a pipe, and this relays them to the window's own debugger.
+ * Attached on the first command; the preview runs on another site, so it's a frame of its own
+ * and pausing it leaves the app running.
+ */
+function bridgeDebugger(win, fromSidecar, toSidecar) {
+  const dbg = win.webContents.debugger;
+  const write = (m) => {
+    if (!toSidecar.destroyed) toSidecar.write(JSON.stringify(m) + "\n");
+  };
+  dbg.on("message", (_e, method, params, sessionId) => write(sessionId ? { method, params, sessionId } : { method, params }));
+  dbg.on("detach", (_e, why) => write({ method: "rae.detached", params: { why } }));
+  let buf = "";
+  fromSidecar.setEncoding("utf8");
+  fromSidecar.on("data", (chunk) => {
+    buf += chunk;
+    for (let nl = buf.indexOf("\n"); nl >= 0; nl = buf.indexOf("\n")) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      let m;
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (typeof m.id !== "number" || typeof m.method !== "string") continue;
+      try {
+        if (!dbg.isAttached()) dbg.attach("1.3");
+      } catch (e) {
+        write({ id: m.id, error: { message: `The window's debugger is busy: ${String(e && e.message)}` } });
+        continue;
+      }
+      dbg.sendCommand(m.method, m.params ?? {}, m.sessionId).then(
+        (result) => write({ id: m.id, result: result ?? {} }),
+        (e) => write({ id: m.id, error: { message: String(e && e.message) } }),
+      );
+    }
+  });
+}
+
 function start(win) {
   mkdirSync(path.join(dataDir, "snapshots"), { recursive: true });
   mkdirSync(logDir, { recursive: true });
   sidecar = spawn(serverBin, ["--port", "0", "--snapshots", path.join(dataDir, "snapshots"), "--log", path.join(logDir, "server.log")], {
-    env: { ...process.env, RAE_TSGO_PATH: tsgo },
-    stdio: ["pipe", "pipe", "pipe"],
+    // fds 3 and 4: the live preview's debugger (the sidecar writes 3, reads 4), see bridgeDebugger
+    env: { ...process.env, RAE_TSGO_PATH: tsgo, RAE_CDP_PIPE: "3,4" },
+    stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"],
   });
+  bridgeDebugger(win, sidecar.stdio[3], sidecar.stdio[4]);
   let navigated = false;
   const stderr = [];
   let out = "";
