@@ -5,6 +5,8 @@ import { displayName } from "../../lib/displayName.ts";
 import { SIDEBAR_WIDTH, useExplorer } from "../../store.ts";
 import { DetailsStrip } from "../DetailsStrip.tsx";
 import { SidebarTabs } from "../SidebarTabs.tsx";
+import { usePreviewDebug } from "../../lib/previewDebug.ts";
+import { isMac } from "../../lib/keymap.ts";
 
 /**
  * The details panel with no one element to show: nothing selected, or several on the diagram. It
@@ -18,6 +20,8 @@ export function EmptyDetails({ ids }: { ids: string[] }) {
   const snapshot = useExplorer((s) => s.snapshot);
   const { setSidebarWidth, setDetailsOpen, inspect } = useExplorer.getState();
   const nodes = ids.map((id) => snapshot?.nodes[id]).filter((n) => !!n);
+  // Debug on in a live preview: how to get a component's live values
+  const debugging = usePreviewDebug((s) => s.on && !!s.bridge);
   return (
     <Panel
       resize={{ width: sidebarWidth, onWidthChange: setSidebarWidth, defaultWidth: SIDEBAR_WIDTH }}
@@ -69,7 +73,9 @@ export function EmptyDetails({ ids }: { ids: string[] }) {
             Nothing selected
           </Text>
           <Text fontSize={textPx(12)} maxW="260px">
-            Select an element in any view or in the Explorer to see its props, what it renders and what uses it.
+            {debugging
+              ? `Debug is on: ${isMac ? "⌥" : "Alt+"}click a component in the live preview (or use Inspect, ${isMac ? "⌘⇧C" : "Ctrl+Shift+C"}) to see its live props, hooks and how often it rendered. ×N in the Render tree counts renders.`
+              : "Select an element in any view or in the Explorer to see its props, what it renders and what uses it."}
           </Text>
         </Flex>
       )}

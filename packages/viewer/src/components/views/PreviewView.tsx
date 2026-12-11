@@ -1,7 +1,8 @@
 import { ActionIconButton, Button, ContextMenu, type MenuEntry, Select, Spinner } from "@rae/design-system";
-import { IconBack, IconClose, IconDownload, IconForward, IconInspect, IconPlay, IconRestart, IconScreenshot, IconViewPreview } from "@rae/design-system/icons";
+import { IconBack, IconClose, IconDebug, IconDownload, IconForward, IconInspect, IconPlay, IconRestart, IconScreenshot, IconViewPreview } from "@rae/design-system/icons";
 import { motionMs } from "@rae/design-system/motion";
-import type { PreviewFromPage, PreviewItem, PreviewMark, PreviewShotStep, PreviewToPage, Snapshot } from "@rae/schema";
+import type { LiveValue, PreviewFromPage, PreviewItem, PreviewMark, PreviewShotStep, PreviewToPage, Snapshot } from "@rae/schema";
+import { rendersByNode, sameCounts, usePreviewDebug } from "../../lib/previewDebug.ts";
 import { type ShotAnswer, type ShotPage, shotName, takeShot } from "../../lib/previewShot.ts";
 import { useAgent } from "../../lib/agent.ts";
 import { freshOnScreen } from "../../lib/followClaude.ts";
@@ -181,6 +182,15 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   /** The page's answers to screenshot steps, by request. */
   const shotReqs = useRef(new Map<number, (a: ShotAnswer) => void>());
   const shotReq = useRef(0);
+  /** Debug: the page's answers to expand / set requests, by request; each instance's render count. */
+  const debugReqs = useRef(new Map<number, (m: PreviewFromPage) => void>());
+  const renderCounts = useRef(new Map<number, number>());
+  const debugOn = usePreviewDebug((s) => s.on);
+  /** Renders per element into the store, only when they changed (the Render tree re-renders on each). */
+  const publishRenders = (matched: Map<number, string>) => {
+    const next = rendersByNode(renderCounts.current, matched);
+    if (!sameCounts(usePreviewDebug.getState().rendersByNode, next)) usePreviewDebug.setState({ rendersByNode: next });
+  };
   // the component under the pointer while picking: the diagram's tooltip over it (window coordinates)
   const [tip, setTip] = useState<TipState | null>(null);
   // where the frame starts (a reload starts where the page is); the page's own navigation doesn't touch it
@@ -191,7 +201,13 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   const marksMsg = useRef<PreviewToPage>(undefined);
   /** The matches as last rendered (for a pick, which comes in a message handler). */
   const matchedRef = useRef(new Map<number, string>());
-  const send = (msg: PreviewToPage) => proxyOrigin.current && frame.current?.contentWindow?.postMessage(msg, proxyOrigin.current);
+  /** Sends to the page: false when there's none to send to. */
+  const send = (msg: PreviewToPage): boolean => {
+    const to = frame.current?.contentWindow;
+    if (!proxyOrigin.current || !to) return false;
+    to.postMessage(msg, proxyOrigin.current);
+    return true;
+  };
 
   // the proxy for the dev server shown
   useEffect(() => {
@@ -246,12 +262,20 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       if (!m || m.rae !== "preview") return;
       if (m.type === "tree") {
         setPage({ href: m.href, items: m.items, lang: m.lang });
+        // instances gone from the page are forgotten
+        const on = new Set(m.items.map((i) => i.id));
+        for (const id of renderCounts.current.keys()) if (!on.has(id)) renderCounts.current.delete(id);
         const at = originOf(targetRef.current);
         setBuilds((b) => (b[at] === m.react ? b : { ...b, [at]: m.react }));
       }
       else if (m.type === "ready") {
         setPage((p) => ({ href: m.href, items: p.href === m.href ? p.items : [], lang: p.lang }));
         if (marksMsg.current) send(marksMsg.current);
+        const { on, watched } = usePreviewDebug.getState();
+        if (on) {
+          renderCounts.current.clear();
+          send({ rae: "preview", type: "debug", on, watch: watched });
+        }
       }
       else if (m.type === "pick") {
         const nodeId = matchedRef.current.get(m.id);
@@ -270,6 +294,14 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       } else if (m.type === "shot") {
         shotReqs.current.get(m.req)?.(m);
         shotReqs.current.delete(m.req);
+      } else if (m.type === "values") {
+        usePreviewDebug.setState((s) => ({ values: { ...s.values, ...Object.fromEntries(m.items.map((i) => [i.id, i])) } }));
+      } else if (m.type === "renders") {
+        for (const [id, n] of m.counts) renderCounts.current.set(id, n);
+        publishRenders(matchedRef.current);
+      } else if (m.type === "expanded" || m.type === "applied") {
+        debugReqs.current.get(m.req)?.(m);
+        debugReqs.current.delete(m.req);
       }
     };
     addEventListener("message", onMessage);
@@ -294,6 +326,42 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   useEffect(() => {
     send({ rae: "preview", type: "select", ids: shownIds });
   }, [shownIds]);
+
+  // ── Debug: the page counts renders and sends the values of the element shown (its instances) ──
+  // (kept while another view is shown: the details show the values beside the Render tree, the diagram…)
+  const watchKey = debugOn ? shownIds.join(",") : "";
+  useEffect(() => {
+    const watch = watchKey ? watchKey.split(",").map(Number) : [];
+    usePreviewDebug.setState({ watched: watch });
+    send({ rae: "preview", type: "debug", on: debugOn, watch });
+  }, [debugOn, watchKey, page.href]);
+  useEffect(() => {
+    if (!debugOn) renderCounts.current.clear();
+  }, [debugOn]);
+  useEffect(() => {
+    if (debugOn) publishRenders(matched);
+  }, [debugOn, matched]);
+  useEffect(() => {
+    let req = 0;
+    const ask = <T,>(msg: (req: number) => PreviewToPage, pick: (m: PreviewFromPage) => T): Promise<T> =>
+      new Promise((resolve, reject) => {
+        const n = ++req;
+        debugReqs.current.set(n, (m) => resolve(pick(m)));
+        if (!send(msg(n))) {
+          debugReqs.current.delete(n);
+          return reject(new Error("The live preview isn't connected"));
+        }
+        setTimeout(() => debugReqs.current.delete(n) && reject(new Error("The page didn't answer")), 5000);
+      });
+    usePreviewDebug.setState({
+      bridge: {
+        expand: (id, path) => ask((r) => ({ rae: "preview", type: "expand", req: r, id, path }), (m) => (m.type === "expanded" ? m.value : undefined) as LiveValue | undefined),
+        setProps: (id, props, remove) => ask((r) => ({ rae: "preview", type: "setProps", req: r, id, props, remove }), (m) => (m.type === "applied" ? m.error : "No answer")),
+        setState: (id, hook, value) => ask((r) => ({ rae: "preview", type: "setState", req: r, id, hook, value }), (m) => (m.type === "applied" ? m.error : "No answer")),
+      },
+    });
+    return () => usePreviewDebug.setState({ bridge: undefined, watched: [], values: {} });
+  }, []);
 
   // ── screenshots (lib/previewShot.ts): copied to the clipboard, Save on the toast ──
   // "What has changed": a comparison's (or Claude's) changed components, as the page marks them; on
@@ -499,6 +567,19 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           variant={inspect ? "subtle" : "ghost"}
           aria-pressed={inspect}
           onClick={() => setInspect(!inspect)}
+        />
+        <ActionIconButton
+          label={debugOn ? "Debug: on. Select a component to see its live props, hooks and renders in the details, and edit its props" : "Debug: see the live props, hooks and render counts of the component you select"}
+          icon={<IconDebug />}
+          size="2xs"
+          variant={debugOn ? "subtle" : "ghost"}
+          aria-pressed={debugOn}
+          disabled={!proxyUrl}
+          onClick={() => {
+            usePreviewDebug.getState().setOn(!debugOn);
+            // nothing to show yet: the next click on the page picks one
+            if (!debugOn && !shownIds.length) setInspect(true);
+          }}
         />
         <ActionIconButton
           label={shooting ? "Taking a screenshot…" : "Screenshot: the visible area, the whole page, the selected component or what has changed"}

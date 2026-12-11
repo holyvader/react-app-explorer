@@ -307,3 +307,5 @@ button.rae-calls__ln:focus-visible { outline: 1.5px solid var(--sel); outline-of
 .rae-calls__tok--str { color: var(--rae-ed-string, var(--rae-ed-literal, var(--chakra-colors-syntax-literal))); }
 .rae-calls__tok--punct { color: var(--rae-ed-punct, var(--chakra-colors-syntax-punct)); }
 .rae-calls__tok--cmt { color: var(--rae-ed-comment, var(--chakra-colors-syntax-comment)); font-style: var(--rae-ed-comment-style, italic); }
+/* Debug in the live preview: an element's render count (Render tree rows, diagram cards) */
+.rae-renders { flex-shrink: 0; padding: 0 5px; border-radius: 8px; font: 600 calc(10.5px * var(--rae-text-scale, 1))/16px var(--chakra-fonts-mono); color: var(--chakra-colors-blue-fg); background: var(--chakra-colors-blue-subtle); }

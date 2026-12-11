@@ -1,0 +1,35 @@
+/* Debug: the details' Live values (LiveValues, ValueTree) and the Edit props form (EditPropsModal). */
+.rae-live { font: calc(12px * var(--rae-text-scale, 1))/1.55 var(--chakra-fonts-mono); margin: 0 -4px; }
+.rae-live__meta { font-family: var(--chakra-fonts-body); font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); padding: 0 4px 6px; }
+.rae-live__meta b { color: var(--chakra-colors-fg); font-weight: 600; }
+
+.rae-live__head { display: flex; align-items: center; gap: 6px; min-height: 24px; padding: 6px 4px 2px; font-family: var(--chakra-fonts-body); font-size: calc(10.5px * var(--rae-text-scale, 1)); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--chakra-colors-fg-subtle); }
+.rae-live__row { display: flex; align-items: baseline; gap: 0; min-height: 20px; padding-right: 4px; border-radius: 3px; cursor: default; white-space: nowrap; overflow: hidden; }
+.rae-live__row[aria-expanded] { cursor: pointer; }
+.rae-live__row:hover { background: var(--chakra-colors-bg-muted); }
+.rae-live__row:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); outline-offset: -1.5px; }
+.rae-live__row--note { color: var(--chakra-colors-fg-subtle); font-family: var(--chakra-fonts-body); font-style: italic; padding-left: 20px; }
+.rae-live__row--note:hover { background: none; }
+.rae-live__caret { display: inline-flex; width: 14px; flex-shrink: 0; align-self: center; color: var(--chakra-colors-fg-subtle); }
+.rae-live__k { color: var(--chakra-colors-syntax-name, var(--chakra-colors-fg)); flex-shrink: 0; }
+.rae-live__colon { color: var(--chakra-colors-syntax-punct, var(--chakra-colors-fg-subtle)); margin-right: 6px; }
+.rae-live__v { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rae-live__v--str { color: var(--chakra-colors-syntax-literal, #a31515); }
+.rae-live__v--num { color: var(--chakra-colors-syntax-type, #098658); }
+.rae-live__v--kw { color: var(--chakra-colors-syntax-keyword, #0000ff); }
+.rae-live__v--fn { color: var(--chakra-colors-fg-muted); font-style: italic; }
+.rae-live__v--el { color: var(--chakra-colors-syntax-type, #267f99); }
+.rae-live__v--obj { color: var(--chakra-colors-fg-muted); }
+.rae-live__badge { flex-shrink: 0; margin-left: 6px; padding: 0 5px; border-radius: 3px; font: 500 calc(10px * var(--rae-text-scale, 1))/16px var(--chakra-fonts-body); color: var(--chakra-colors-fg-muted); background: var(--chakra-colors-bg-muted); }
+.rae-live__badge--changed { color: var(--chakra-colors-orange-fg); background: var(--chakra-colors-orange-subtle); }
+.rae-live__badge--edited { color: var(--chakra-colors-blue-fg); background: var(--chakra-colors-blue-subtle); }
+/* the form */
+.rae-live__flabel { display: inline-flex; align-items: baseline; gap: 4px; min-width: 0; }
+.rae-live__fname { font-family: var(--chakra-fonts-mono); font-weight: 600; }
+.rae-live__fopt { color: var(--chakra-colors-fg-subtle); font-family: var(--chakra-fonts-mono); }
+.rae-live__ftype { font-family: var(--chakra-fonts-mono); font-weight: 400; font-size: calc(11px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 260px; }
+.rae-live__fro { font: calc(12px * var(--rae-text-scale, 1))/1.5 var(--chakra-fonts-mono); padding: 4px 8px; border-radius: 4px; background: var(--chakra-colors-bg-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rae-live__since { color: var(--chakra-colors-fg-subtle); }
+.rae-live__why { margin-top: 2px; color: var(--chakra-colors-orange-fg); white-space: normal; }
+.rae-live__applied { margin-top: 4px; color: var(--chakra-colors-blue-fg); }
+.rae-live__fsection { font: 600 calc(10.5px * var(--rae-text-scale, 1))/1.4 var(--chakra-fonts-body); letter-spacing: 0.04em; text-transform: uppercase; color: var(--chakra-colors-fg-subtle); padding-top: 4px; }
