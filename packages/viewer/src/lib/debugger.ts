@@ -454,5 +454,5 @@ export function serverScript(): { script: string; running: boolean; debug: boole
 export async function debugServer(on = true) {
   const s = serverScript();
   if (!s) return fail(new Error("No dev server script (dev / start) in this package.json"));
-  await useScripts.getState().restart(s.script, { debug: on });
+  await useScripts.getState().restart(s.script, { debug: on, reveal: false });
 }
