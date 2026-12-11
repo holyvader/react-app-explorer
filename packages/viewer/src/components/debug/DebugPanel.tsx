@@ -189,6 +189,9 @@ const SCOPE_NAMES: Record<string, string> = { local: "Local", closure: "Closure"
 function Scope() {
   const frame = useDebugger((s) => s.status?.paused?.frames[s.frame]);
   if (!frame) return null;
+  // Local opens (as DevTools), else the first scope that isn't the global one
+  const local = frame.scopes.findIndex((sc) => sc.type === "local");
+  const openScope = local >= 0 ? local : frame.scopes.findIndex((sc) => sc.type !== "global");
   return (
     <Section title="Scope">
       <div role="tree" aria-label="Scope" className="rae-live__tree">
@@ -201,7 +204,7 @@ function Scope() {
             label={`${SCOPE_NAMES[sc.type] ?? sc.type}${sc.name && sc.type === "closure" ? ` (${sc.name})` : ""}`}
             value={sc.value}
             depth={0}
-            defaultOpen={i === 0 && sc.type !== "global"}
+            defaultOpen={i === openScope}
             load={scopeLoad}
           />
         ))}

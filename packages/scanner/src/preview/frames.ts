@@ -79,6 +79,8 @@ export function createResolver(upstream: string, self: string, root: string, get
   const maps = new Map<string, Promise<SourceMap | null>>();
   /** The last URL seen per script path (without its query). */
   const latest = new Map<string, string>();
+  /** The generated code of each mapped script (where a breakpoint can go). */
+  const codes = new Map<string, string>();
   const selfOrigin = parsed(self)?.origin;
   const upstreamOrigin = parsed(upstream)?.origin;
   const realRoot = (() => {
@@ -142,12 +144,16 @@ export function createResolver(upstream: string, self: string, root: string, get
       const path = script.replace(/[?#].*$/, "");
       if (path !== script || latest.has(path)) {
         const before = latest.get(path);
-        if (before && before !== script) maps.delete(before);
+        if (before && before !== script) {
+          maps.delete(before);
+          codes.delete(before);
+        }
         latest.set(path, script);
       }
       p = (async () => {
         const code = await readScript(script);
         if (code === undefined) return null;
+        codes.set(script, code);
         const ref = mapUrlOf(code);
         if (!ref) return null;
         const inline = dataMap(ref);
@@ -217,11 +223,29 @@ export function createResolver(upstream: string, self: string, root: string, get
         const u = parsed(url);
         return u && tidy(url) === file ? [{ line: line - 1, col: 0 }] : [];
       }
-      return generatedFor(map, (source) => tidy(source) === file, line - 1);
+      return breakAt(generatedFor(map, (source) => tidy(source) === file, line - 1), codes.get(url));
     },
     sourcesOf: async (url) => {
       const map = await mapOf(url).catch(() => null);
       return map ? sourcesIn(map).map(tidy) : [];
     },
   };
+}
+
+/**
+ * The one place a line breakpoint goes (as DevTools and VS Code: the line's first statement): of the
+ * generated places a source line maps to, the first that is code of its own. Left out: a column 0
+ * that is only indentation (a mapping carried over from the line before) and an import (the bundler
+ * maps its rewritten imports to some line of the file; they never run as statements).
+ */
+export function breakAt(points: { line: number; col: number }[], code: string | undefined): { line: number; col: number }[] {
+  if (!code || points.length <= 1) return points.slice(0, 1);
+  const lines = code.split("\n");
+  const real = points.filter((p) => {
+    const text = lines[p.line] ?? "";
+    if (/^\s*import[\s{*]/.test(text.slice(p.col))) return false;
+    return !(p.col === 0 && /^\s/.test(text));
+  });
+  const best = (real.length ? real : points).reduce((a, b) => (b.line < a.line || (b.line === a.line && b.col < a.col) ? b : a));
+  return [best];
 }

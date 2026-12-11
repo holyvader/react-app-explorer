@@ -62,6 +62,8 @@ class Debugger {
   private listeners = new Set<Listener>();
   private console: DebugConsoleEntry[] = [];
   private seq = 0;
+  /** The last entry before the current page loaded. */
+  private pageStart = 0;
   private lastError: string | undefined;
   /** The connection can only auto-attach (the desktop app's window debugger). */
   private autoAttach = false;
@@ -94,7 +96,8 @@ class Debugger {
   follow(fn: Listener): () => void {
     this.listeners.add(fn);
     fn({ type: "status", status: this.status() });
-    for (const entry of this.console.slice(-200)) fn({ type: "console", entry });
+    // the current page's entries (a viewer opened later doesn't get earlier pages' logs again)
+    for (const entry of this.console.filter((e) => e.seq > this.pageStart).slice(-200)) fn({ type: "console", entry });
     return () => this.listeners.delete(fn);
   }
 
@@ -193,6 +196,7 @@ class Debugger {
   private async setup(cdp: Cdp, sessionId: string, targetId: string) {
     // the console says where a new page starts (a reload, the preview opened again)
     if (this.console.length) this.pushConsole({ level: "info", args: [{ t: "string", v: "─── page loaded ───" }] });
+    this.pageStart = this.seq;
     this.session = sessionId;
     this.target = targetId;
     this.scripts.clear();

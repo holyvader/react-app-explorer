@@ -4,6 +4,7 @@ import type { CdpMessage, Transport } from "../src/debugger/cdp.ts";
 import { conditionOf, debugRequest, followDebug, setTransport, toValue } from "../src/debugger/index.ts";
 import { previews } from "../src/preview/proxy.ts";
 import { generatedFor, type SourceMap } from "../src/preview/sourceMap.ts";
+import { breakAt } from "../src/preview/frames.ts";
 
 /** Runs a logpoint's / condition's expression as the page would, with these locals and a console to watch. */
 function run(expr: string, locals: Record<string, unknown>) {
@@ -104,6 +105,18 @@ describe("where a source line runs", () => {
     // source lines 3 and 4 have no code: the breakpoint goes to line 5's
     expect(generatedFor(map, isA, 2)).toEqual([{ line: 9, col: 2 }]);
     expect(generatedFor(map, () => false, 1)).toEqual([]);
+  });
+});
+
+describe("one place per line breakpoint", () => {
+  const code = ['import { x } from "/src/x.ts";', "function C() {", "  return jsx(\"div\", { onClick: () => {", "    go();", "  } });", "}"].join("\n");
+  test("the first place that's code of its own: not an import, not indentation carried over", () => {
+    expect(breakAt([{ line: 0, col: 0 }, { line: 3, col: 0 }, { line: 2, col: 9 }, { line: 4, col: 2 }], code)).toEqual([{ line: 2, col: 9 }]);
+  });
+  test("one place stays; nothing known keeps the first", () => {
+    expect(breakAt([{ line: 3, col: 0 }], code)).toEqual([{ line: 3, col: 0 }]);
+    expect(breakAt([{ line: 5, col: 1 }, { line: 2, col: 0 }], undefined)).toEqual([{ line: 5, col: 1 }]);
+    expect(breakAt([], code)).toEqual([]);
   });
 });
 
