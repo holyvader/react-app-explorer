@@ -16,7 +16,7 @@ export function DiagramHeader() {
   return (
     <>
       <div className="rae-rtree__tabs">
-        <ViewTabs strip />
+        <ViewTabs />
         <span className="rae-rtree__tools-gap" />
         <ToolsBox />
       </div>

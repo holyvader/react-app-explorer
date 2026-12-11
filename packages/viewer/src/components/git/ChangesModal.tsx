@@ -1,4 +1,4 @@
-import { Modal, Spinner, useColorMode } from "@rae/design-system";
+import { Modal, SegmentedControl, Spinner, useColorMode } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight, IconFile, IconFiles } from "@rae/design-system/icons";
 import type { GitStatus, GitStatusFile, GraphNode, Snapshot } from "@rae/schema";
 import { applyNodeChanges, Background, BackgroundVariant, type Edge, type NodeChange, ReactFlow, ReactFlowProvider, useStore } from "@xyflow/react";
@@ -33,7 +33,6 @@ import { ChangesCode } from "./ChangesCode.tsx";
 import "../canvas.css";
 import "../picker/picker.css";
 import "../views/views.css";
-import "../viewTabs.css";
 import "./git.css";
 
 /*
@@ -168,19 +167,15 @@ function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: Gr
       </aside>
       <section className="rae-allch__main">
         <div className="rae-allch__bar">
-          {/* the same switch as the views' in every editor strip (viewTabs.css), with their icons */}
-          <div className="rae-viewtabs rae-viewtabs--seg" role="radiogroup" aria-label="View">
-            {CHANGE_VIEWS.map(([value, of]) => {
+          <SegmentedControl
+            label="View"
+            value={view}
+            onValueChange={(v) => setView(v as ViewKind)}
+            options={CHANGE_VIEWS.map(([value, of]) => {
               const v = VIEWS.find((x) => x.value === of)!;
-              const on = value === view;
-              return (
-                <button key={value} type="button" role="radio" aria-checked={on} className="rae-viewtabs__tab" data-on={on || undefined} onClick={() => setView(value)}>
-                  {v.icon}
-                  <span className="rae-viewtabs__label">{v.label}</span>
-                </button>
-              );
+              return { value, label: v.label, icon: v.icon };
             })}
-          </div>
+          />
           <span className="rae-allch__scope" title="What the view shows: pick a file or an element on the left">
             {scopeLabel}
             <span className="rae-allch__n">{changedCount === 1 ? "1 element changed" : `${changedCount} elements changed`}</span>
