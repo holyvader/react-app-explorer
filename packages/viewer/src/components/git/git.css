@@ -166,6 +166,8 @@
 .rae-allch__check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 /* read only: the cards' own buttons (add relations, open code…) act on the main diagram, so they're off here */
 .rae-allch__diagram .react-flow__node * { pointer-events: none !important; }
+/* …but a frame moves by its header, as on the diagram */
+.rae-allch__diagram .react-flow__node .rae-frame-handle { pointer-events: auto !important; }
 .rae-allch__diagram .rae-icon-btn, .rae-allch__diagram .rae-contains, .rae-allch__diagram .rae-node-actions { display: none !important; }
 /* drawn for context, not changed */
 .rae-allch__diagram .react-flow__node.rae-allch__context { opacity: 0.5; }

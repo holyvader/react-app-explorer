@@ -5,11 +5,12 @@ import { applyNodeChanges, Background, BackgroundVariant, type Edge, type NodeCh
 import { type CSSProperties, Fragment, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type CallRow, CALLERS, callersOf, callTree } from "../../graph/callTree.ts";
 import { collapseFrames } from "../../graph/collapse.ts";
-import { drawnGraph } from "../../graph/drawn.ts";
+import { type DrawnGraph, drawnGraph } from "../../graph/drawn.ts";
 import type { GraphIndex } from "../../graph/relations.ts";
 import { renderForest, type StackNode } from "../../graph/renderStack.ts";
-import { layeredTree } from "../../graph/layeredTree.ts";
-import { cardHeightOf, cardWidthOf, type PlacedElement } from "../../graph/layout.ts";
+import type { PlacedElement } from "../../graph/layout.ts";
+import { layoutOffThread } from "../../graph/layoutOffThread.ts";
+import { withFiles } from "../../lib/diff.ts";
 import { type ChangedElement, changedDeclarations, type ElementChange, fileNodeOf, loadFileLines } from "../../lib/changedElements.ts";
 import { formatCondition } from "../../lib/conditions.ts";
 import { displayName } from "../../lib/displayName.ts";
@@ -36,9 +37,9 @@ import "./git.css";
  * Left, the changed files and the declarations their changes touch; picking one narrows the views
  * to it ("All changes" widens them again). Right, three views of the same changes, drawn from the
  * project as last read and marked A / M like a comparison:
- *   Diagram     the changed declarations as a tree, top to bottom (graph/layeredTree.ts; the main
- *               diagram's cards, which can be dragged here), optionally with what they use and
- *               what uses them, unchanged ones dimmed;
+ *   Diagram     the changed declarations in their files, drawn and laid out as the diagram draws
+ *               a comparison (its cards, its layout in its mode; cards can be dragged here),
+ *               optionally with what they use and what uses them, unchanged ones dimmed;
  *   Render tree every entry point's render tree cut down to the branches that reach a change;
  *   Call tree   what each changed component, hook or function calls, and who calls it.
  * Nothing here edits, selects on the main diagram or moves the main view.
@@ -316,24 +317,35 @@ function ChangesDiagram({ snapshot, index, ids, changes }: { snapshot: Snapshot;
   const filter = useRelationFilter({ allGroups: true });
   const [around, setAround] = usePersistentState("rae.allChangesAround", false);
   const colorMode = useColorMode();
-  const { graph, placed, context, cut } = useMemo(() => {
+  // drawn and laid out as the diagram draws a comparison: each change in its file's frame (folders
+  // and routes as the diagram's own settings say), placed by the diagram's layout in its mode
+  const folders = useExplorer((s) => s.folders);
+  const routes = useExplorer((s) => s.routes);
+  const layoutMode = useExplorer((s) => s.layoutMode);
+  const { graph, context, cut } = useMemo(() => {
     let own = [...ids];
     const cut = own.length > DIAGRAM_MAX;
     if (cut) own = own.slice(0, DIAGRAM_MAX);
-    // loose cards, no file frames: a changed file is drawn itself only when none of its declarations changed
-    const declFiles = new Set(own.map((id) => snapshot.nodes[id]).filter((n) => n && n.kind !== "module" && n.moduleId).map((n) => n!.moduleId!));
-    own = own.filter((id) => snapshot.nodes[id]?.kind !== "module" || !declFiles.has(id));
-    const extra = around ? neighboursOf(snapshot, index, new Set(own)).filter((id) => snapshot.nodes[id]?.kind !== "module") : [];
-    const visible = [...new Set([...own, ...extra])];
-    const drawn = drawnGraph(snapshot, visible, { enabled: filter.enabled, filter: filter.libraries, folders: false, routes: false }, index);
-    const graph = { ...drawn, elements: drawn.elements.map((e) => ({ ...e, parent: null })) };
-    // a tree, top to bottom: what uses something above it
-    const boxes = graph.elements.map((e) => ({ id: e.id, width: cardWidthOf(e), height: cardHeightOf(e) }));
-    const at = layeredTree(boxes, graph.relations);
-    const placed: PlacedElement[] = graph.elements.map((e, i) => ({ element: e, holds: false, ...at.get(e.id)!, width: boxes[i]!.width, height: boxes[i]!.height }));
+    const extra = around ? neighboursOf(snapshot, index, new Set(own)) : [];
+    const visible = withFiles(snapshot, [...new Set([...own, ...extra])]);
+    const graph = drawnGraph(snapshot, visible, { enabled: filter.enabled, filter: filter.libraries, folders, routes }, index);
     const context = new Set(visible.filter((id) => !changes.has(id)));
-    return { graph, placed, context, cut };
-  }, [snapshot, index, ids, around, filter, changes]);
+    return { graph, context, cut };
+  }, [snapshot, index, ids, around, filter, changes, folders, routes]);
+  const [laidOut, setLaidOut] = useState<{ graph: DrawnGraph; placed: PlacedElement[] }>();
+  useEffect(() => {
+    let live = true;
+    if (!graph.elements.length) return;
+    layoutOffThread(graph, null, "thorough", layoutMode, "allChanges")
+      .then((placed) => live && setLaidOut({ graph, placed }))
+      .catch(() => {
+        /* superseded by a newer layout */
+      });
+    return () => {
+      live = false;
+    };
+  }, [graph, layoutMode]);
+  const placed = useMemo(() => (laidOut?.graph === graph ? laidOut.placed : []), [laidOut, graph]);
   const zoom = useStore((s) => s.transform[2]);
   const lod = lodOf(zoom);
   const collapse = useMemo(() => collapseFrames(placed, "none"), [placed]);
@@ -341,16 +353,16 @@ function ChangesDiagram({ snapshot, index, ids, changes }: { snapshot: Snapshot;
   const flowNodes = useCanvasNodes({ snapshot, index, placed, filter, showDiff: false, collapse, selection: [], related, bigFile: BIG_FILE, review: NO_REVIEW, appearing: NO_IDS });
   const edges = useCanvasEdges({ graph, placed, showDiff: false, collapse, related, lod, appearing: NO_IDS });
   // marked like a comparison: A / M from the working tree's changes; what's only context is dimmed
-  const laidOut = useMemo<ElementFlowNode[]>(
+  const flowLaid = useMemo<ElementFlowNode[]>(
     () => flowNodes.map((n) => ({ ...n, draggable: true, className: context.has(n.id) && n.type === "card" ? "rae-allch__context" : undefined, data: { ...n.data, change: changes.get(n.id) } }) as ElementFlowNode),
     [flowNodes, changes, context],
   );
   // cards move (dragged here only: nothing is saved); a new layout puts them back
-  const [nodes, setNodes] = useState(laidOut);
-  const [laid, setLaid] = useState(laidOut);
-  if (laid !== laidOut) {
-    setLaid(laidOut);
-    setNodes(laidOut);
+  const [nodes, setNodes] = useState(flowLaid);
+  const [laid, setLaid] = useState(flowLaid);
+  if (laid !== flowLaid) {
+    setLaid(flowLaid);
+    setNodes(flowLaid);
   }
   const onNodesChange = useCallback((changes: NodeChange<ElementFlowNode>[]) => setNodes((ns) => applyNodeChanges(changes, ns)), []);
   const shell = useRef<HTMLDivElement>(null);
@@ -368,7 +380,7 @@ function ChangesDiagram({ snapshot, index, ids, changes }: { snapshot: Snapshot;
         <LabelsContext.Provider value={zoom >= 1}>
           <EdgeLabelLayer.Provider value={labelLayer}>
             <ReactFlow<ElementFlowNode, Edge>
-              key={`${[...ids].join("|")}|${around}`}
+              key={`${[...ids].join("|")}|${around}|${placed.length > 0}`}
               colorMode={colorMode}
               proOptions={{ hideAttribution: true }}
               nodes={nodes}
