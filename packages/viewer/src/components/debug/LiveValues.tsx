@@ -57,21 +57,23 @@ export function LiveValuesSection({ node }: { node: GraphNode }) {
     clearTimeout(appliedTimer.current);
     appliedTimer.current = setTimeout(() => setApplied(undefined), 5000);
   };
-  const aside = (
-    <HStack gap="0.5" onClick={(e) => e.stopPropagation()}>
-      {watched.length > 1 && (
-        <>
-          <ActionIconButton label="Previous instance on the page" icon={<IconBack />} size="2xs" onClick={() => step(-1)} />
-          <Text fontSize="2xs" color="fg.muted" minW="9" textAlign="center">
-            {at + 1} of {watched.length}
-          </Text>
-          <ActionIconButton label="Next instance on the page" icon={<IconForward />} size="2xs" onClick={() => step(1)} />
-        </>
-      )}
-    </HStack>
-  );
+  // in the body, not the section's header (that's a button: no buttons inside it)
+  const switcher =
+    watched.length > 1 ? (
+      <HStack gap="0.5" className="rae-live__switch">
+        <Text fontSize="2xs" color="fg.muted" mr="auto">
+          Instance on the page
+        </Text>
+        <ActionIconButton label="Previous instance on the page" icon={<IconBack />} size="2xs" onClick={() => step(-1)} />
+        <Text fontSize="2xs" color="fg.muted" minW="9" textAlign="center">
+          {at + 1} of {watched.length}
+        </Text>
+        <ActionIconButton label="Next instance on the page" icon={<IconForward />} size="2xs" onClick={() => step(1)} />
+      </HStack>
+    ) : null;
   return (
-    <Section id="LiveValues" title="Live values" aside={aside}>
+    <Section id="LiveValues" title="Live values" count={watched.length > 1 ? watched.length : undefined}>
+      {switcher}
       {!live ? (
         <Text fontSize="xs" color="fg.muted">
           Reading the page…
