@@ -34,6 +34,8 @@ interface DebuggerState {
   preview?: string;
   /** The last command's error (shown in the panel). */
   error?: string;
+  /** Pause asked of a server that runs nothing now: it stops when it next runs code. */
+  pausing?: boolean;
 }
 
 const CONSOLE_MAX = 1000;
@@ -152,6 +154,7 @@ export function firstOwnFrame(p: DebugPaused): number {
 }
 
 function onPaused(p: DebugPaused) {
+  useDebugger.setState({ pausing: false });
   // the Debug tab comes up on a pause (its call stack and scope), as in any IDE
   const panel = usePanel.getState();
   if (!panel.open || panel.tab !== "debug") showPanel("debug");
@@ -306,7 +309,14 @@ useExplorer.subscribe((s, prev) => {
 export type StepCommand = "resume" | "pause" | "stepOver" | "stepInto" | "stepOut";
 
 export function debugCommand(cmd: StepCommand) {
-  void post(cmd).catch(fail);
+  // a server stops only when it next runs code: say so meanwhile (the page stops at once)
+  const s = useDebugger.getState().status;
+  if (cmd === "pause" && !s?.paused && !s?.attached) useDebugger.setState({ pausing: true });
+  else if (cmd === "resume") useDebugger.setState({ pausing: false });
+  void post(cmd).catch((e) => {
+    useDebugger.setState({ pausing: false });
+    fail(e);
+  });
 }
 
 export function setPauseOnExceptions(state: DebugStatus["pauseOnExceptions"]) {

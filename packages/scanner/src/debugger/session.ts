@@ -34,7 +34,7 @@ export const PAUSE_GROUP = "rae-pause";
 /** Await parents kept in a pause's call stack. */
 const ASYNC_DEPTH = 16;
 /** Steps taken by themselves through code with no source (a bundler's glue) before giving up. */
-const SMART_STEPS = 40;
+const SMART_STEPS = 300;
 
 export type Send = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
@@ -52,6 +52,8 @@ export interface SessionHost {
 
 interface Script {
   url: string;
+  /** Its parts that aren't the project's are blackboxed (set on its first pause). */
+  ranged?: boolean;
   /** CDP breakpoint ids per breakpoint id bound in it. */
   bound: Map<string, string>;
 }
@@ -85,7 +87,7 @@ export class ScriptSession {
   private runtime = true;
   private asyncStacks = true;
   /** The last command was a step (a stop in code with no source steps on: VS Code's smartStep). */
-  private stepping: "stepOver" | "stepInto" | "stepOut" | undefined;
+  private stepping: "stepOver" | "stepInto" | "stepOut" | "pause" | undefined;
   private smartSteps = 0;
 
   constructor(o: SessionOptions) {
@@ -248,6 +250,15 @@ export class ScriptSession {
     if (changed) this.host.bindingsChanged();
   }
 
+  private async rangeScript(scriptId: string) {
+    const script = this.scripts.get(scriptId);
+    const resolver = this.resolver();
+    if (!script || script.ranged || !resolver?.ignoreRanges) return;
+    script.ranged = true;
+    const positions = await resolver.ignoreRanges(script.url).catch(() => []);
+    if (positions.length) await this.send("Debugger.setBlackboxedRanges", { scriptId, positions }).catch(() => {});
+  }
+
   async setPauseOnExceptions(state: DebugStatus["pauseOnExceptions"]) {
     await this.send("Debugger.setPauseOnExceptions", { state });
   }
@@ -263,29 +274,38 @@ export class ScriptSession {
   private async onPaused(p: Record<string, unknown>) {
     const callFrames = (p.callFrames ?? []) as CdpCallFrame[];
     const hit = ((p.hitBreakpoints ?? []) as string[]).map((id) => this.byCdp.get(id)).find(Boolean);
-    if (hit) this.host.hit(hit);
-    const frames = await Promise.all(callFrames.slice(0, 60).map((f) => this.frameOf(f)));
     const reason = String(p.reason ?? "other");
     const exception = reason === "exception" || reason === "promiseRejection";
+    // A step that stopped in code with no source (a bundler's glue between modules, a package's code
+    // a step went into) goes on into the project's next line, as VS Code's smartStep. Decided on the
+    // top frame alone: these stops can come by the hundred. (A Pause stops where it lands, as in
+    // VS Code: a server stops in whatever runs next, its library frames folded in the call stack.)
+    const step = this.stepping;
+    this.stepping = undefined;
+    if (step && step !== "pause" && !hit && !exception && this.smartSteps < SMART_STEPS && callFrames[0]) {
+      await this.rangeScript(callFrames[0].location.scriptId);
+      const top = await this.frameOf(callFrames[0]);
+      if (!(top.file && !top.library)) {
+        this.smartSteps++;
+        this.stepping = step;
+        void this.send(`Debugger.${step === "stepOver" ? "stepInto" : step}`).catch(() => {});
+        return;
+      }
+    }
+    // the scripts paused in: their bundler glue and packages' code blackboxed, so steps skip them
+    // (DevTools' ignore list on source-mapped ranges); before any step is asked for
+    await Promise.all(callFrames.slice(0, 20).map((f) => this.rangeScript(f.location.scriptId)));
+    if (hit) this.host.hit(hit);
+    const frames = await Promise.all(callFrames.slice(0, 60).map((f) => this.frameOf(f)));
     // A server throws inside its framework all the time (Next.js's notFound / redirect, caught
     // fetch failures): an exception with no project code on the stack isn't the user's to see.
     if (this.label && exception && !hit && !frames.some((f) => f.file && !f.library)) {
       void this.send("Debugger.resume").catch(() => {});
       return;
     }
-    // a step that stopped in code with no source (a bundler's glue between modules): on into the
-    // project's next line, as VS Code's smartStep (a step out of the glue: on out)
-    const step = this.stepping;
-    this.stepping = undefined;
-    if (step && !hit && !exception && reason === "other" && !(frames[0]?.file && !frames[0].library) && this.smartSteps < SMART_STEPS) {
-      this.smartSteps++;
-      this.stepping = step;
-      void this.send(`Debugger.${step === "stepOver" ? "stepInto" : step}`).catch(() => {});
-      return;
-    }
     this.smartSteps = 0;
     const paused: DebugPaused = {
-      reason: hit ? "breakpoint" : exception ? "exception" : reason === "other" ? "step" : reason,
+      reason: hit ? "breakpoint" : exception ? "exception" : step === "pause" ? "debugCommand" : reason === "other" ? "step" : reason,
       frames,
       ...(hit ? { breakpoint: hit } : {}),
       ...(exception ? { exception: this.value(p.data as RemoteObject) } : {}),
@@ -338,7 +358,7 @@ export class ScriptSession {
   }
 
   async command(op: "resume" | "pause" | "stepOver" | "stepInto" | "stepOut") {
-    this.stepping = op === "stepOver" || op === "stepInto" || op === "stepOut" ? op : undefined;
+    this.stepping = op === "resume" ? undefined : op;
     this.smartSteps = 0;
     await this.send(`Debugger.${op}`);
   }

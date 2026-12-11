@@ -39,6 +39,8 @@ import "./debug.css";
 export function DebugPanel() {
   const status = useDebugger((s) => s.status);
   const error = useDebugger((s) => s.error);
+  // (re-rendered while a server's pause is pending)
+  useDebugger((s) => s.pausing);
   const preview = useDebugger((s) => s.preview);
   const on = usePreviewDebug((s) => s.on);
   const paused = status?.paused;
@@ -85,9 +87,9 @@ function Toolbar({ status }: { status?: DebugStatus }) {
         value={status?.pauseOnExceptions ?? "none"}
         disabled={!anyRuntime}
         options={[
-          { value: "none", label: "Pause on exceptions: never" },
-          { value: "uncaught", label: "Pause on exceptions: uncaught" },
-          { value: "all", label: "Pause on exceptions: all" },
+          { value: "none", label: "Exceptions: don't stop" },
+          { value: "uncaught", label: "Exceptions: uncaught" },
+          { value: "all", label: "Exceptions: all" },
         ]}
         onValueChange={(v) => setPauseOnExceptions(v as DebugStatus["pauseOnExceptions"])}
       />
@@ -106,6 +108,9 @@ function StatusLine({ status, error, on, preview }: { status?: DebugStatus; erro
         {f?.file ? ` in ${f.name} (${shortSite(f.file, f.line)})` : ""}
       </>
     );
+    tone = "paused";
+  } else if (useDebugger.getState().pausing) {
+    text = "Pausing: the server stops as soon as it runs code (load a page of it).";
     tone = "paused";
   } else if (status && !status.available) {
     text = `Page: ${status.why ?? "breakpoints, logpoints and stepping in the page need the desktop app (values in the live preview work here too)."}`;
@@ -466,7 +471,7 @@ function Console() {
       <input
         className="rae-dbg__input rae-dbg__prompt"
         aria-label={paused ? `Evaluate in ${paused.name}` : "Evaluate in the page"}
-        placeholder={!attached ? "Evaluate (when the preview is attached)" : paused ? `› evaluate in ${paused.name}…` : "› evaluate in the page…"}
+        placeholder={!attached ? "Evaluate (when the preview is attached, or the server is paused)" : paused ? `› evaluate in ${paused.name}…` : "› evaluate in the page…"}
         disabled={!attached}
         spellCheck={false}
         value={text}

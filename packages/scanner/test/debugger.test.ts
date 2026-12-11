@@ -445,3 +445,21 @@ describe("the dev server's Node processes (option C)", () => {
     }
   });
 });
+
+describe("blackboxed ranges (steps skip a bundle's glue)", () => {
+  test("positions flip between the project's code and the rest; the first interval is the project's", async () => {
+    const { decodeMap, ignoreRanges } = await import("../src/preview/sourceMap.ts");
+    // line 0: glue (no segments); line 1: own at col 0, glue (a no-source segment) from col 10; line 2: a package's
+    const raw = { version: 3, sources: ["app/a.ts", "node_modules/x/i.js"], mappings: ";AAAA,U;CCAA" };
+    const map = decodeMap(raw, "file:///p/x.js");
+    const own = (s: string) => s.endsWith("app/a.ts");
+    expect(ignoreRanges(map, own)).toEqual([
+      { lineNumber: 0, columnNumber: 0 },
+      { lineNumber: 1, columnNumber: 0 },
+      { lineNumber: 1, columnNumber: 10 },
+    ]);
+    // a no-source segment still reads as the code before it
+    const { lookup } = await import("../src/preview/sourceMap.ts");
+    expect(lookup(map, 1, 12)?.source).toContain("app/a.ts");
+  });
+});

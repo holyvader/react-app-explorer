@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PreviewSite } from "@rae/schema";
-import { dataMap, decodeMap, generatedFor, lookup, mapUrlOf, type RawMap, sourcesIn, type SourceMap } from "./sourceMap.ts";
+import { dataMap, decodeMap, generatedFor, ignoreRanges, lookup, mapUrlOf, type RawMap, sourcesIn, type SourceMap } from "./sourceMap.ts";
 
 /*
  * A stack frame from the page (React's `_debugStack` / a server component's `debugStack`: where its
@@ -48,6 +48,8 @@ export interface Resolver {
   sourcesOf(url: string): Promise<string[]>;
   /** Forgets what's read of a script (rebuilt under the same URL: Turbopack's server chunks). */
   forget?(url: string): void;
+  /** Where a script's code isn't the project's (CDP blackboxed ranges: stepping skips them); [] without a map. */
+  ignoreRanges?(url: string): Promise<{ lineNumber: number; columnNumber: number }[]>;
 }
 
 /**
@@ -230,6 +232,20 @@ export function createResolver(upstream: string, self: string, root: string, get
     sourcesOf: async (url) => {
       const map = await mapOf(url).catch(() => null);
       return map ? sourcesIn(map).map(tidy) : [];
+    },
+    ignoreRanges: async (url) => {
+      const map = await mapOf(url).catch(() => null);
+      if (!map) return [];
+      const own = new Map<string, boolean>();
+      return ignoreRanges(map, (source) => {
+        let o = own.get(source);
+        if (o === undefined) {
+          const t = tidy(source);
+          o = !isAbsolute(t) && !t.startsWith("..") && !/(^|\/)node_modules\//.test(t) && !/^[a-z]+:/i.test(t) && existsSync(join(root, t));
+          own.set(source, o);
+        }
+        return o;
+      });
     },
     forget: (url) => {
       maps.delete(url);

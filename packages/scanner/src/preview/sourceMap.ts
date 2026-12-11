@@ -75,9 +75,49 @@ export function decodeMap(raw: RawMap, base: string): SourceMap {
       sCol += vlq();
       if (m[i] !== undefined && m[i] !== "," && m[i] !== ";") vlq(); // a name index
       line.push([col, src, sLine, sCol]);
-    }
+    } else line.push([col, -1, 0, 0]); // a segment mapped to no source (a bundler's own code)
   }
   return { sources, lines };
+}
+
+/**
+ * Where the generated code switches between the project's own code and the rest (unmapped glue, a
+ * package's code), as CDP's `Debugger.setBlackboxedRanges` takes it: positions where the state
+ * flips, the first interval being the project's. `isOwn` tells a source of the project's.
+ */
+export function ignoreRanges(map: SourceMap, isOwn: (source: string) => boolean): { lineNumber: number; columnNumber: number }[] {
+  const events: [number, number, boolean][] = [];
+  const walk = (m: SourceMap, dl: number, dc: number) => {
+    if ("sections" in m) {
+      for (const sec of m.sections) walk(sec.map, dl + sec.offset.line, sec.offset.line === 0 ? dc + sec.offset.column : sec.offset.column);
+      return;
+    }
+    const own = (seg: Segment) => seg[1] >= 0 && isOwn(m.sources[seg[1]]!);
+    m.lines.forEach((segs, gl) => {
+      const col0 = gl === 0 ? dc : 0;
+      if (!segs.length) {
+        events.push([dl + gl, col0, false]);
+        return;
+      }
+      events.push([dl + gl, col0, own(segs[0]!)]);
+      for (const seg of segs) events.push([dl + gl, seg[0] + col0, own(seg)]);
+    });
+    // after the map's last line: not its code
+    events.push([dl + m.lines.length, 0, false]);
+  };
+  walk(map, 0, 0);
+  events.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const out: { lineNumber: number; columnNumber: number }[] = [];
+  let state = true;
+  for (const [line, col, own] of events) {
+    if (own === state) continue;
+    const last = out.at(-1);
+    // two flips at one place cancel out
+    if (last && last.lineNumber === line && last.columnNumber === col) out.pop();
+    else out.push({ lineNumber: line, columnNumber: col });
+    state = own;
+  }
+  return out;
 }
 
 /** The source position of a generated one (0-based line and column), or undefined. */
@@ -94,11 +134,13 @@ export function lookup(map: SourceMap, line: number, column: number): { source: 
   const segs = map.lines[line];
   if (!segs?.length) return undefined;
   let best: Segment | undefined;
+  // (a segment of no source is skipped here: a position in it reads as the code around it, as before)
   for (const s of segs) {
-    if (s[0] <= column) best = s;
-    else break;
+    if (s[0] > column) break;
+    if (s[1] >= 0) best = s;
   }
-  best ??= segs[0]!;
+  best ??= segs.find((s) => s[1] >= 0);
+  if (!best) return undefined;
   const source = map.sources[best[1]];
   return source === undefined ? undefined : { source, line: best[2], column: best[3] };
 }
