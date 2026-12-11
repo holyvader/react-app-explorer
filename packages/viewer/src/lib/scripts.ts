@@ -29,9 +29,11 @@ interface ScriptsState {
   open: boolean;
   selected?: string;
   load: (dir: string | undefined) => Promise<void>;
-  run: (script: string) => Promise<void>;
+  /** `debug`: with the Node inspector on (the Debug panel's breakpoints stop in its processes). */
+  run: (script: string, opts?: { debug?: boolean }) => Promise<void>;
   stop: (script: string) => Promise<void>;
-  restart: (script: string) => Promise<void>;
+  /** Stops it and runs it again (`debug`: as asked, else as it ran). */
+  restart: (script: string, opts?: { debug?: boolean }) => Promise<void>;
   /** Forgets a finished run (failed, done, stopped): its chip and output go, here and on the server. */
   dismiss: (script: string) => Promise<void>;
   show: (script?: string) => void;
@@ -174,12 +176,12 @@ export const useScripts = create<ScriptsState>((set, get) => {
       }
     },
 
-    run: async (script) => {
+    run: async (script, opts) => {
       const { dir } = get();
       if (!dir) return;
       set({ open: true, selected: script });
       try {
-        const summary = await post("/api/scripts/run", { path: dir, script });
+        const summary = await post("/api/scripts/run", { path: dir, script, ...(opts?.debug ? { debug: true } : {}) });
         // another project opened meanwhile: its scripts aren't this one's (the run is the server's, found again on return)
         if (get().dir !== dir) return;
         upsert(summary);
@@ -208,14 +210,15 @@ export const useScripts = create<ScriptsState>((set, get) => {
       }
     },
 
-    restart: async (script) => {
+    restart: async (script, opts) => {
       const run = get().runs[script];
+      const debug = opts?.debug ?? !!run?.summary.debug;
       if (run?.summary.status === "running") {
         await get().stop(script);
         // wait for it to end (its output stream says so), at most 4 s
         for (let i = 0; i < 40 && get().runs[script]?.summary.status === "running"; i++) await new Promise((r) => setTimeout(r, 100));
       }
-      await get().run(script);
+      await get().run(script, { debug });
     },
 
     dismiss: async (script) => {

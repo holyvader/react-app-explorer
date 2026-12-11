@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { DebugEvent } from "@rae/schema";
 import type { CdpMessage, Transport } from "../src/debugger/cdp.ts";
-import { conditionOf, debugRequest, followDebug, setTransport, toValue } from "../src/debugger/index.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { conditionOf, debugRequest, followDebug, setServerTransport, setTransport, toValue } from "../src/debugger/index.ts";
 import { previews } from "../src/preview/proxy.ts";
 import { generatedFor, type SourceMap } from "../src/preview/sourceMap.ts";
 import { breakAt } from "../src/preview/frames.ts";
@@ -260,5 +264,124 @@ describe("a debugging session on the preview's frame", () => {
     expect(b.sent.some((m) => m.method === "Target.attachToTarget")).toBe(false);
     expect(b.sent.some((m) => m.method === "Debugger.enable" && m.sessionId === "S9")).toBe(true);
     await debugRequest({ op: "detach" });
+  });
+});
+
+describe("the dev server's Node processes (option C)", () => {
+  /** A Node inspector: answers what a session asks, records it, and can be made to send events. */
+  function fakeNode() {
+    const sent: CdpMessage[] = [];
+    let push: (m: CdpMessage) => void = () => {};
+    let closed: (why: string) => void = () => {};
+    const answers: Record<string, (m: CdpMessage) => Record<string, unknown>> = {
+      "Debugger.setBreakpoint": (m) => {
+        const loc = m.params!.location as { scriptId: string; lineNumber: number; columnNumber: number };
+        return { breakpointId: `node-${loc.lineNumber}`, actualLocation: loc };
+      },
+      "Debugger.evaluateOnCallFrame": () => ({ result: { type: "number", value: 2 } }),
+      "Runtime.getProperties": () => ({ result: [{ name: "id", value: { type: "number", value: 1 } }] }),
+    };
+    const transport: Transport = {
+      send(m) {
+        sent.push(m);
+        const result = answers[m.method!]?.(m) ?? {};
+        queueMicrotask(() => push({ id: m.id, result }));
+      },
+      onMessage(fn) {
+        push = fn;
+      },
+      onClose(fn) {
+        closed = fn;
+      },
+      close() {},
+    };
+    return { transport, sent, event: (method: string, params: Record<string, unknown>) => push({ method, params }), close: (why: string) => closed(why) };
+  }
+
+  test("each process a Debug run starts is attached; breakpoints bind in the project's scripts, pauses and console are the server's", async () => {
+    const root = mkdtempSync(join(tmpdir(), "rae-node-"));
+    mkdirSync(join(root, "lib"));
+    writeFileSync(join(root, "lib", "users.js"), "export function getUser(id) {\n  return USERS.find((u) => u.id === id);\n}\n");
+    const fileUrl = pathToFileURL(join(root, "lib", "users.js")).href;
+    const node = fakeNode();
+    setServerTransport(async () => node.transport);
+    // the debugger's hooks, as scripts.ts calls them for a Debug run (another test may have swapped them)
+    const hooks = (globalThis as { __raeInspectorHooks?: { add: (u: string, d: string) => void; remove: (u: string) => void } }).__raeInspectorHooks!;
+    const events: DebugEvent[] = [];
+    const stop = followDebug((e) => events.push(e));
+    try {
+      await debugRequest({ op: "breakpoints", root, list: [{ id: "srv1", file: "lib/users.js", line: 2, enabled: true }] });
+      hooks.add("ws://127.0.0.1:1/x", root);
+      await tick(50);
+      expect(node.sent.some((m) => m.method === "Debugger.enable")).toBe(true);
+      const bb = node.sent.find((m) => m.method === "Debugger.setBlackboxPatterns");
+      expect((bb!.params!.patterns as string[]).some((p) => new RegExp(p).test("node:internal/process/task_queues"))).toBe(true);
+
+      // the project's script gets the breakpoint (no map: its own lines); a package's doesn't
+      node.event("Debugger.scriptParsed", { scriptId: "9", url: fileUrl });
+      node.event("Debugger.scriptParsed", { scriptId: "10", url: pathToFileURL(join(root, "node_modules", "x", "index.js")).href });
+      node.event("Debugger.scriptParsed", { scriptId: "11", url: "node:internal/main" });
+      await tick(50);
+      const set = node.sent.filter((m) => m.method === "Debugger.setBreakpoint");
+      expect(set.map((m) => m.params!.location)).toEqual([{ scriptId: "9", lineNumber: 1, columnNumber: 0 }]);
+      let status = ((await debugRequest({ op: "status" })).body as { servers?: { key: string; scripts: number }[]; bindings: { id: string; bound: boolean }[] });
+      const key = status.servers![0]!.key;
+      expect(status.servers![0]!.scripts).toBe(1);
+      expect(status.bindings.find((b) => b.id === "srv1")?.bound).toBe(true);
+
+      // a pause: the server's, its ids carry the process's key
+      node.event("Debugger.paused", {
+        reason: "other",
+        hitBreakpoints: ["node-1"],
+        callFrames: [{ callFrameId: "cf1", functionName: "getUser", location: { scriptId: "9", lineNumber: 1, columnNumber: 2 }, scopeChain: [{ type: "local", object: { type: "object", objectId: "o1", description: "Object" } }] }],
+      });
+      await tick();
+      const paused = events.findLast((e) => e.type === "paused") as Extract<DebugEvent, { type: "paused" }>;
+      expect(paused.paused).toMatchObject({ reason: "breakpoint", where: "server", breakpoint: "srv1" });
+      expect(paused.paused.frames[0]).toMatchObject({ id: `${key}|cf1`, name: "getUser", file: "lib/users.js", line: 2 });
+      expect(paused.paused.frames[0]!.scopes[0]!.value).toEqual({ t: "more", hint: "Object", ref: `${key}|o1` });
+
+      // evaluate, properties and stepping go to that process, with its own ids
+      expect((await debugRequest({ op: "evaluate", expression: "id + 1", frame: `${key}|cf1` })).body).toEqual({ value: { t: "number", v: 2 } });
+      expect(node.sent.findLast((m) => m.method === "Debugger.evaluateOnCallFrame")!.params!.callFrameId).toBe("cf1");
+      expect((await debugRequest({ op: "properties", ref: `${key}|o1` })).body).toEqual({ entries: [["id", { t: "number", v: 1 }]] });
+      expect(node.sent.findLast((m) => m.method === "Runtime.getProperties")!.params!.objectId).toBe("o1");
+      await debugRequest({ op: "stepOver" });
+      expect(node.sent.some((m) => m.method === "Debugger.stepOver")).toBe(true);
+      node.event("Debugger.resumed", {});
+      await tick();
+      expect(events.at(-1)).toEqual({ type: "resumed" });
+
+      // the framework's own exceptions (nothing of the project's on the stack) go on by themselves
+      const resumes = node.sent.filter((m) => m.method === "Debugger.resume").length;
+      const before = events.length;
+      node.event("Debugger.paused", { reason: "exception", data: { type: "object", description: "NEXT_NOT_FOUND" }, callFrames: [{ callFrameId: "cf2", functionName: "notFound", location: { scriptId: "10", lineNumber: 0 }, scopeChain: [] }] });
+      await tick();
+      expect(node.sent.filter((m) => m.method === "Debugger.resume").length).toBe(resumes + 1);
+      expect(events.slice(before).some((e) => e.type === "paused")).toBe(false);
+
+      // console: the project's lines are the server's; the server talking about itself isn't relayed
+      node.event("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "✓ Ready" }], stackTrace: { callFrames: [{ url: pathToFileURL(join(root, "node_modules", "next", "x.js")).href, lineNumber: 3, columnNumber: 0 }] } });
+      node.event("Runtime.consoleAPICalled", {
+        type: "log",
+        args: [{ type: "string", value: "getUser" }],
+        stackTrace: { callFrames: [{ url: pathToFileURL(join(root, "node_modules", "next", "console.js")).href, lineNumber: 3, columnNumber: 0 }, { url: fileUrl, lineNumber: 1, columnNumber: 2 }] },
+      });
+      await tick();
+      const logs = events.filter((e) => e.type === "console").map((e) => (e as Extract<DebugEvent, { type: "console" }>).entry);
+      expect(logs.some((l) => l.args[0]?.t === "string" && l.args[0].v === "✓ Ready")).toBe(false);
+      expect(logs.find((l) => l.args[0]?.t === "string" && l.args[0].v === "getUser")).toMatchObject({ source: "server", at: { file: "lib/users.js", line: 2 } });
+
+      // the process ended (its socket closed): gone, its breakpoints no longer bound
+      node.close("exit");
+      await tick();
+      status = (await debugRequest({ op: "status" })).body as typeof status;
+      expect(status.servers).toBeUndefined();
+      expect(status.bindings.find((b) => b.id === "srv1")?.bound).toBe(false);
+    } finally {
+      stop();
+      await debugRequest({ op: "breakpoints", list: [] });
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

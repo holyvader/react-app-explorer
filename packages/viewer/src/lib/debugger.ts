@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { useExplorer } from "../store.ts";
 import { elementAtLine, openCode } from "./codeEditor.ts";
 import { showPanel, usePanel } from "./panel.ts";
+import { useScripts } from "./scripts.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 
 /*
@@ -12,7 +13,7 @@ import { readSetting, writeSetting } from "./settings.ts";
  * breakpoints (per project, in localStorage) and mirrors what the server says.
  */
 
-export type ConsoleFilter = "all" | "page" | "logpoints";
+export type ConsoleFilter = "all" | "page" | "server" | "logpoints";
 
 interface DebuggerState {
   status?: DebugStatus;
@@ -219,7 +220,8 @@ async function attachWhenReady(origin: string) {
 let sendTimer: ReturnType<typeof setTimeout> | undefined;
 async function sendBreakpoints() {
   try {
-    await post("breakpoints", { list: useDebugger.getState().breakpoints });
+    // the project's folder: the dev server's processes find their files from it
+    await post("breakpoints", { list: useDebugger.getState().breakpoints, ...(rootNow() ? { root: rootNow() } : {}) });
   } catch (e) {
     fail(e);
   }
@@ -423,4 +425,34 @@ export function pausedReason(p: DebugPaused, list = useDebugger.getState().break
   if (p.reason === "exception" || p.reason === "promiseRejection") return "Paused on an exception";
   if (p.reason === "debugCommand" || p.reason === "other") return "Paused";
   return `Paused (${p.reason})`;
+}
+
+/** What paused it, and where: the page (no word) or the dev server. */
+export function pausedWhere(p: DebugPaused, list?: DebugBreakpoint[]): string {
+  return p.where === "server" ? `${pausedReason(p, list).replace(/^Paused/, "Server paused")}` : pausedReason(p, list);
+}
+
+/* ——— the dev server (option C) ——— */
+
+/**
+ * The script serving the project (its dev server): the running one that printed an address (`dev`
+ * first), else a script named `dev`, else one whose name starts with it.
+ */
+export function serverScript(): { script: string; running: boolean; debug: boolean } | undefined {
+  const { runs, info } = useScripts.getState();
+  const names = Object.keys(info?.scripts ?? {});
+  const live = Object.values(runs).filter((r) => r.summary.status === "running" && r.summary.url);
+  const run = live.find((r) => r.summary.script === "dev") ?? live[0];
+  if (run) return { script: run.summary.script, running: true, debug: !!run.summary.debug };
+  const script = names.find((n) => n === "dev") ?? names.find((n) => /^dev\b/.test(n)) ?? names.find((n) => n === "start");
+  if (!script) return undefined;
+  const r = runs[script];
+  return { script, running: r?.summary.status === "running", debug: r?.summary.status === "running" && !!r.summary.debug };
+}
+
+/** (Re)starts the dev server with the Node inspector on (`on` false: without it). */
+export async function debugServer(on = true) {
+  const s = serverScript();
+  if (!s) return fail(new Error("No dev server script (dev / start) in this package.json"));
+  await useScripts.getState().restart(s.script, { debug: on });
 }

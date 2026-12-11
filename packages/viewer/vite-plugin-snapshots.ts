@@ -402,7 +402,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
         if (url.pathname === "/run" || url.pathname === "/stop" || url.pathname === "/dismiss") {
           if (req.method !== "POST") return json(res, 405, { error: "POST only" });
           if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
-          let body: { path?: unknown; script?: unknown; id?: unknown };
+          let body: { path?: unknown; script?: unknown; id?: unknown; debug?: unknown };
           try {
             body = JSON.parse(await readBody(req));
           } catch {
@@ -415,7 +415,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           const r =
             url.pathname === "/run"
               ? typeof body.path === "string" && typeof body.script === "string"
-                ? await runScript(resolve(body.path), body.script)
+                ? await runScript(resolve(body.path), body.script, { debug: body.debug === true })
                 : { error: "path and script are required" }
               : typeof body.id === "string"
                 ? stopRun(body.id)

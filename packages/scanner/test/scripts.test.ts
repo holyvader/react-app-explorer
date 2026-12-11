@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INSTALL_SCRIPT } from "@rae/schema";
-import { dismissRun, followRun, LOCAL_URL, listRuns, listScripts, runScript, stopRun, type RunEvent, type RunSummary } from "../src/scripts.ts";
+import { dismissRun, followRun, LOCAL_URL, listRuns, listScripts, onInspector, runScript, stopRun, type RunEvent, type RunSummary } from "../src/scripts.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "rae-scripts-"));
 writeFileSync(
@@ -14,6 +14,8 @@ writeFileSync(
       // a wrapper reporting its script was killed, yet exiting 0 (`bun --filter`, some npm setups)
       wrapped: `echo 'error: script "dev" was terminated by signal SIGTERM (Polite quit request)' 1>&2; exit 0`,
       killed: "kill -TERM $$",
+      // a Node process started with the inspector on (Debug): its address, and Node's notes about it
+      insp: `echo "opts=$NODE_OPTIONS"; printf 'Debugger %s on ws://127.0.0.1:1234/ab-cd\\n' listening 1>&2; printf 'For %s, see: https://nodejs.org/en/docs/inspector\\n' help 1>&2; echo done`,
       // ends on end of stdin (an MCP server on stdio): must keep running as in a terminal
       tty: `bun -e "console.log('stdin tty', !!process.stdin.isTTY, 'stdout tty', !!process.stdout.isTTY, 'cols', process.stdout.columns)"`,
       stdin: `bun -e "process.stdin.once('end', () => { console.log('stdin ended'); process.exit(5) }); process.stdin.resume(); setTimeout(() => { console.log('still here'); process.exit(0) }, 800)"` },
@@ -54,6 +56,36 @@ describe("package.json scripts", () => {
     const bad = await runScript(dir, "fail");
     if ("error" in bad) throw new Error(bad.error);
     expect((await finished(bad.id)).run).toMatchObject({ status: "failed", exitCode: 3 });
+  }, 20000);
+
+  test("Debug: the inspector on in NODE_OPTIONS, each address it prints handed to the debugger, Node's notes left out", async () => {
+    const seen: string[] = [];
+    const before = (globalThis as { __raeInspectorHooks?: unknown }).__raeInspectorHooks;
+    onInspector(
+      (url, at) => seen.push(`+${url} ${at}`),
+      (url) => seen.push(`-${url}`),
+    );
+    try {
+      const run = await runScript(dir, "insp", { debug: true });
+      if ("error" in run) throw new Error(run.error);
+      expect(run.debug).toBe(true);
+      const { out, run: end } = await finished(run.id);
+      expect(out).toMatch(/opts=.*--inspect=127\.0\.0\.1:0/);
+      expect(out).toContain("done");
+      expect(out).not.toContain("Debugger listening");
+      expect(out).not.toContain("For help");
+      expect(end.inspectors).toEqual(["ws://127.0.0.1:1234/ab-cd"]);
+      // added as printed, let go when the run ends
+      expect(seen).toEqual([`+ws://127.0.0.1:1234/ab-cd ${dir}`, "-ws://127.0.0.1:1234/ab-cd"]);
+      // without Debug: no inspector
+      const plain = await runScript(dir, "insp");
+      if ("error" in plain) throw new Error(plain.error);
+      const p = await finished(plain.id);
+      expect(p.out).not.toContain("--inspect");
+      expect(p.run.debug).toBeUndefined();
+    } finally {
+      (globalThis as { __raeInspectorHooks?: unknown }).__raeInspectorHooks = before;
+    }
   }, 20000);
 
   test("a run killed by a signal fails with it, even when its wrapper exits 0", async () => {

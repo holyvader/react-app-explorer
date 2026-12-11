@@ -1,29 +1,37 @@
-import type { DebugBinding, DebugBreakpoint, DebugConsoleEntry, DebugEvent, DebugFrame, DebugPaused, DebugStatus, LiveValue } from "@rae/schema";
+import { realpathSync } from "node:fs";
+import { isAbsolute, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { DebugBinding, DebugBreakpoint, DebugConsoleEntry, DebugEvent, DebugPaused, DebugServer, DebugStatus, LiveValue } from "@rae/schema";
+import { createResolver, type Resolver } from "../preview/frames.ts";
 import { previews } from "../preview/proxy.ts";
+import { onInspector } from "../scripts.ts";
 import { browserSocketUrl, Cdp, type CdpEvent, socketTransport, type Transport } from "./cdp.ts";
+import { type Send, ScriptSession, type SessionHost } from "./session.ts";
+
+export { BLACKBOX, conditionOf, toValue } from "./session.ts";
 
 /*
- * The live preview's debugger (option B): the page in the preview's frame, through the Chrome
- * DevTools Protocol. Breakpoints are kept on source lines (project paths, from the Code view's
- * gutter) and bound in each script the page loads, through its source map (the preview proxy's
- * resolver); a script loaded again (HMR, a reload) is bound again. A pause sends its call stack
- * mapped back to the sources, with scopes fetched as they're opened. Console output (the page's own
- * and logpoints', told apart) is relayed too. One debugger per host process; the viewer drives it
- * with `debugRequest` (POST /api/debug) and hears it through `followDebug` (GET /api/debug/events).
+ * The debugger. Two kinds of runtime:
  *
- * Where the browser is: the desktop app hands its own window's debugger in (`setTransport`, a pipe
- * from Electron's main process); otherwise `RAE_CDP` names a browser's debugging port (a Chrome
- * started with --remote-debugging-port, the headless tests). The preview runs on another site than
- * the viewer (proxy.ts), so it's a frame target of its own: pausing it leaves the viewer running.
+ * - The live preview's page (option B), through the Chrome DevTools Protocol. The desktop app hands
+ *   its own window's debugger in (`setTransport`, a pipe from Electron's main process); otherwise
+ *   `RAE_CDP` names a browser's debugging port (a Chrome started with --remote-debugging-port, the
+ *   headless tests). The preview runs on another site than the viewer (proxy.ts), so it's a frame
+ *   target of its own: pausing it leaves the viewer running.
+ * - The dev server's Node processes (option C): a script run with Debug starts with the Node
+ *   inspector on (`--inspect=127.0.0.1:0` in NODE_OPTIONS, every process on a port of its own);
+ *   each address it prints is attached to here (scripts.ts `onInspector`). Next.js's render worker
+ *   is one of them: its server components, route handlers and server actions pause there.
+ *
+ * Breakpoints are kept on source lines (project paths, from the Code view's gutter) and bound in
+ * every script of the project each runtime loads, through its source map; a script loaded again
+ * (HMR, a reload, a rebuilt server chunk) is bound again. A pause sends its call stack mapped back
+ * to the sources, with scopes fetched as they're opened. Console output (the page's, the server's,
+ * logpoints') is relayed too, each told apart. One debugger per host process; the viewer drives it
+ * with `debugRequest` (POST /api/debug) and hears it through `followDebug` (GET /api/debug/events).
  */
 
-/** A logpoint's mark, first in its console.log: the console entry is the logpoint's, not the page's. */
-const LOGPOINT = "⁣rae-lp:";
 const CONSOLE_MAX = 1000;
-/** Scripts stepping never stops in (regexes on their URLs). */
-export const BLACKBOX = ["/node_modules/", "/\\.vite/deps/", "/@vite/", "/@react-refresh", "/_next/static/chunks/(webpack|framework|main)", "__rae_preview"];
-/** What a pause hands out (scope objects, evaluated values): let go on resume, so the page can free them. */
-const PAUSE_GROUP = "rae-pause";
 
 type Listener = (e: DebugEvent) => void;
 
@@ -38,26 +46,38 @@ export function setTransport(make: () => Promise<Transport>) {
   (globalThis as { __raeDebugger?: { reset?: () => void } }).__raeDebugger?.reset?.();
 }
 
-interface Script {
+/** How servers connect (tests swap it for a fake inspector). */
+let serverTransport: (url: string) => Promise<Transport> = socketTransport;
+export function setServerTransport(make: (url: string) => Promise<Transport>) {
+  serverTransport = make;
+}
+
+interface Server {
   url: string;
-  /** CDP breakpoint ids per breakpoint id bound in it. */
-  bound: Map<string, string>;
+  root: string;
+  cdp: Cdp | undefined;
+  session: ScriptSession;
+  /** Scripts of the project it loaded (shown: 0 is a helper, a package manager). */
+  scripts: number;
 }
 
 class Debugger {
   private cdp: Cdp | undefined;
   private connecting: Promise<Cdp> | undefined;
-  private session: string | undefined;
   private target: string | undefined;
   private preview: string | undefined;
-  private scripts = new Map<string, Script>();
-  /** Every script's URL by id (the page's own and its libraries'). */
-  private urls = new Map<string, string>();
-  private breakpoints: DebugBreakpoint[] = [];
+  /** The preview's page, while attached. */
+  private page: ScriptSession | undefined;
+  /** The dev server's Node processes, by inspector address. */
+  private servers = new Map<string, Server>();
+  private nextServer = 0;
+  /** The project's folder (the viewer says it): server scripts' paths are taken from it. */
+  private root: string | undefined;
+  private resolvers = new Map<string, Resolver>();
+  private breakpointList: DebugBreakpoint[] = [];
   private bindings = new Map<string, DebugBinding>();
-  /** CDP breakpoint id → ours. */
-  private byCdp = new Map<string, string>();
-  private paused: DebugPaused | undefined;
+  /** Runtimes paused, latest last: the latest is the one shown and driven. */
+  private pausedIn: ScriptSession[] = [];
   private pauseOnExceptions: DebugStatus["pauseOnExceptions"] = "none";
   private listeners = new Set<Listener>();
   private console: DebugConsoleEntry[] = [];
@@ -72,25 +92,46 @@ class Debugger {
   /** Auto-attached targets by session id (their url as of the last change). */
   private attached = new Map<string, { sessionId: string; targetId: string; type: string; url: string }>();
 
-  /** Forgets the connection (another transport): the next use connects again. */
+  /** Forgets the browser connection (another transport): the next use connects again. */
   reset() {
     this.cdp?.close();
     this.cdp = undefined;
     this.attached.clear();
-    this.dropSession();
+    this.dropPage();
     this.preview = undefined;
     this.lastError = undefined;
   }
 
+  private sessions(): ScriptSession[] {
+    return [...(this.page ? [this.page] : []), ...[...this.servers.values()].map((s) => s.session)];
+  }
+
+  private paused(): DebugPaused | undefined {
+    return this.pausedIn.at(-1)?.paused;
+  }
+
   status(): DebugStatus {
+    const paused = this.paused();
+    const servers: DebugServer[] = [...this.servers.values()].map((s) => ({ key: s.session.key, url: s.url, scripts: s.scripts }));
     return {
       available: !!transportFactory,
-      ...(transportFactory ? (this.lastError ? { why: this.lastError } : {}) : { why: "Breakpoints need the desktop app (or a browser started with --remote-debugging-port and RAE_CDP)" }),
-      attached: !!this.session,
-      ...(this.paused ? { paused: this.paused } : {}),
-      bindings: [...this.bindings.values()],
+      ...(transportFactory ? (this.lastError ? { why: this.lastError } : {}) : { why: "Breakpoints in the preview need the desktop app (or a browser started with --remote-debugging-port and RAE_CDP)" }),
+      attached: !!this.page,
+      ...(paused ? { paused } : {}),
+      bindings: this.bindingList(),
       pauseOnExceptions: this.pauseOnExceptions,
+      ...(servers.length ? { servers } : {}),
     };
+  }
+
+  private bindingList(): DebugBinding[] {
+    const sessions = this.sessions();
+    return [...this.bindings.values()].map((b) => {
+      const bound = sessions.some((s) => s.has(b.id));
+      if (bound) return { ...b, bound };
+      const { line: _line, ...rest } = b;
+      return { ...rest, bound };
+    });
   }
 
   follow(fn: Listener): () => void {
@@ -108,6 +149,38 @@ class Debugger {
     this.emit({ type: "status", status: this.status() });
   }
 
+  // ── SessionHost ───────────────────────────────────────────────────────────────────────────────
+  breakpoints(): DebugBreakpoint[] {
+    return this.breakpointList;
+  }
+  bound(id: string, line: number | undefined) {
+    const b = this.bindings.get(id);
+    if (!b) return;
+    if (line) b.line = line;
+    else delete b.line;
+  }
+  hit(id: string) {
+    const b = this.bindings.get(id);
+    if (b) b.hits++;
+  }
+  bindingsChanged() {
+    this.emit({ type: "bindings", bindings: this.bindingList() });
+  }
+  paused_(session: ScriptSession, paused: DebugPaused) {
+    this.pausedIn = [...this.pausedIn.filter((s) => s !== session), session];
+    this.emit({ type: "paused", paused });
+    if (paused.breakpoint) this.bindingsChanged();
+  }
+  resumed_(session: ScriptSession) {
+    const was = this.pausedIn.at(-1) === session;
+    this.pausedIn = this.pausedIn.filter((s) => s !== session);
+    if (!was) return;
+    // another runtime still paused (the page waiting on a paused server, or the other way): shown now
+    const next = this.paused();
+    this.emit(next ? { type: "paused", paused: next } : { type: "resumed" });
+  }
+
+  // ── the page ──────────────────────────────────────────────────────────────────────────────────
   private async connect(): Promise<Cdp> {
     if (this.cdp && !this.cdp.closed) {
       if (this.reinit) await this.init(this.cdp);
@@ -140,9 +213,10 @@ class Debugger {
   async attach(preview: string): Promise<DebugStatus> {
     if (!previews.has(preview)) throw new Error("No live preview at that address");
     this.preview = preview;
+    this.root ??= previews.get(preview)?.root;
     try {
       const cdp = await this.connect();
-      if (!this.session) {
+      if (!this.page) {
         if (this.autoAttach) await this.adoptAttached(cdp);
         else await this.attachTo(cdp, await this.findTarget(cdp));
       }
@@ -166,14 +240,15 @@ class Debugger {
 
   /** Auto-attach mode: the preview frame's session is one already attached (or about to be). */
   private async adoptAttached(cdp: Cdp) {
-    const found = [...this.attached.values()].find((t) => this.isPreviewUrl(t.url) && t.type === "iframe");
+    const find = () => [...this.attached.values()].find((t) => this.isPreviewUrl(t.url) && t.type === "iframe");
+    const found = find();
     if (found) return this.setup(cdp, found.sessionId, found.targetId);
     // the frame may not be loaded yet: wait a little for it
     const deadline = Date.now() + 3000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 100));
-      if (this.session) return;
-      const t = [...this.attached.values()].find((t) => this.isPreviewUrl(t.url) && t.type === "iframe");
+      if (this.page) return;
+      const t = find();
       if (t) return this.setup(cdp, t.sessionId, t.targetId);
     }
     throw new Error("The preview's page isn't a frame of its own (it would pause the whole app): reload the preview and try again");
@@ -193,52 +268,58 @@ class Debugger {
     await this.setup(cdp, sessionId, targetId);
   }
 
+  private pageSession: string | undefined;
+
   private async setup(cdp: Cdp, sessionId: string, targetId: string) {
     // the console says where a new page starts (a reload, the preview opened again)
     if (this.console.length) this.pushConsole({ level: "info", args: [{ t: "string", v: "─── page loaded ───" }] });
     this.pageStart = this.seq;
-    this.session = sessionId;
+    this.page?.drop();
+    this.pageSession = sessionId;
     this.target = targetId;
-    this.scripts.clear();
-    this.urls.clear();
-    this.byCdp.clear();
-    for (const b of this.bindings.values()) b.bound = false;
-    await Promise.all([
-      cdp.send("Runtime.enable", {}, sessionId),
-      cdp.send("Debugger.enable", {}, sessionId),
-      cdp.send("Debugger.setAsyncCallStackDepth", { maxDepth: 16 }, sessionId),
-      // stepping skips libraries and the bundler's code (DevTools' ignore list, VS Code's skipFiles)
-      cdp.send("Debugger.setBlackboxPatterns", { patterns: BLACKBOX }, sessionId).catch(() => {}),
-      cdp.send("Debugger.setPauseOnExceptions", { state: this.pauseOnExceptions }, sessionId),
-    ]);
-    // a target that waited for us (the preview opened while attached) goes on
-    await cdp.send("Runtime.runIfWaitingForDebugger", {}, sessionId).catch(() => {});
+    this.page = new ScriptSession({
+      key: "",
+      send: (method, params) => cdp.send(method, params ?? {}, sessionId),
+      resolver: () => (this.preview ? previews.get(this.preview)?.resolver : undefined),
+      wants: (url) => this.isPreviewUrl(url) && !/\/node_modules\/|\/@vite\/|\/@react-refresh|__rae_preview/.test(url),
+      host: this.hostFor(),
+    });
+    this.bindingsChanged();
+    await this.page.enable(this.pauseOnExceptions);
+  }
+
+  /** SessionHost with `paused` / `resumed` (named apart from the class's own `paused()`). */
+  private hostFor(): SessionHost {
+    return {
+      breakpoints: () => this.breakpoints(),
+      bound: (id, line) => this.bound(id, line),
+      hit: (id) => this.hit(id),
+      bindingsChanged: () => this.bindingsChanged(),
+      pushConsole: (e) => this.pushConsole(e),
+      paused: (s, p) => this.paused_(s, p),
+      resumed: (s) => this.resumed_(s),
+    };
   }
 
   async detach(): Promise<DebugStatus> {
     const cdp = this.cdp;
-    if (cdp && this.session) {
-      await cdp.send("Debugger.disable", {}, this.session).catch(() => {});
+    if (cdp && this.pageSession) {
+      await cdp.send("Debugger.disable", {}, this.pageSession).catch(() => {});
       // an auto-attached frame stays attached (it couldn't be attached again); disabling dropped its breakpoints
-      if (!this.autoAttach) await cdp.send("Target.detachFromTarget", { sessionId: this.session }).catch(() => {});
+      if (!this.autoAttach) await cdp.send("Target.detachFromTarget", { sessionId: this.pageSession }).catch(() => {});
     }
-    this.dropSession();
+    this.dropPage();
     this.preview = undefined;
     this.emitStatus();
     return this.status();
   }
 
-  private dropSession() {
-    this.session = undefined;
-    this.urls.clear();
+  private dropPage() {
+    const page = this.page;
+    this.page = undefined;
+    this.pageSession = undefined;
     this.target = undefined;
-    this.scripts.clear();
-    this.byCdp.clear();
-    for (const b of this.bindings.values()) b.bound = false;
-    if (this.paused) {
-      this.paused = undefined;
-      this.emit({ type: "resumed" });
-    }
+    page?.drop();
   }
 
   private async onEvent(e: CdpEvent) {
@@ -246,14 +327,14 @@ class Debugger {
     if (e.method === "rae.detached") {
       this.attached.clear();
       this.reinit = true;
-      this.dropSession();
+      this.dropPage();
       this.lastError = `The debugger was let go (${String(e.params.why)})`;
       return this.emitStatus();
     }
     if (e.method === "rae.closed") {
       this.cdp = undefined;
       this.attached.clear();
-      this.dropSession();
+      this.dropPage();
       this.lastError = `The browser connection closed (${String(e.params.why)})`;
       return this.emitStatus();
     }
@@ -261,15 +342,16 @@ class Debugger {
       // the preview's frame made again (a reload, the view remounted): attach to the new one
       const info = e.params.targetInfo as { targetId: string; type: string; url: string; attached?: boolean };
       for (const t of this.attached.values()) if (t.targetId === info.targetId) t.url = info.url;
+      const wanted = this.preview && !this.page && info.type === "iframe" && this.isPreviewUrl(info.url);
       if (this.autoAttach) {
         const t = [...this.attached.values()].find((t) => t.targetId === info.targetId);
-        if (t && this.preview && !this.session && info.type === "iframe" && this.isPreviewUrl(info.url)) {
+        if (t && wanted) {
           await this.setup(cdp, t.sessionId, t.targetId).catch(() => {});
           this.emitStatus();
         }
         return;
       }
-      if (this.preview && !this.session && info.type === "iframe" && this.isPreviewUrl(info.url)) {
+      if (wanted) {
         await this.attachTo(cdp, info.targetId).catch(() => {});
         this.emitStatus();
       }
@@ -281,7 +363,7 @@ class Debugger {
       this.attached.set(sessionId, { sessionId, targetId: info.targetId, type: info.type, url: info.url });
       // frames of frames get the same treatment; a reloaded preview frame is adopted again
       await cdp.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, sessionId).catch(() => {});
-      if (this.preview && !this.session && info.type === "iframe" && this.isPreviewUrl(info.url)) {
+      if (this.preview && !this.page && info.type === "iframe" && this.isPreviewUrl(info.url)) {
         await this.setup(cdp, sessionId, info.targetId).catch(() => {});
         this.emitStatus();
       }
@@ -289,249 +371,156 @@ class Debugger {
     }
     if (e.method === "Target.detachedFromTarget" || e.method === "Target.targetDestroyed") {
       if (e.params.sessionId) this.attached.delete(e.params.sessionId as string);
-      const gone = (e.params.sessionId as string | undefined) === this.session || (e.params.targetId as string | undefined) === this.target;
+      const gone = (e.params.sessionId as string | undefined) === this.pageSession || (e.params.targetId as string | undefined) === this.target;
       if (gone) {
-        this.dropSession();
+        this.dropPage();
         this.emitStatus();
       }
       return;
     }
-    if (e.sessionId !== this.session) return;
-    switch (e.method) {
-      case "Debugger.scriptParsed": {
-        const url = e.params.url as string;
-        const id = e.params.scriptId as string;
-        // every script's URL (a frame names its script only by id): libraries are told apart by it
-        if (this.urls.size > 5000) this.urls.clear();
-        this.urls.set(id, url);
-        if (!this.isPreviewUrl(url) || /\/node_modules\/|\/@vite\/|\/@react-refresh|__rae_preview/.test(url)) return;
-        // a module saved again (HMR's `?t=`): the old version's entry goes (it no longer runs)
-        const path = url.replace(/[?#].*$/, "");
-        for (const [oldId, sc] of this.scripts) if (oldId !== id && sc.url !== url && sc.url.replace(/[?#].*$/, "") === path) this.forgetScript(oldId);
-        this.scripts.set(id, { url, bound: new Map() });
-        await this.bindScript(id);
-        return;
-      }
-      case "Debugger.breakpointResolved":
-        return;
-      case "Debugger.paused":
-        return this.onPaused(e.params);
-      case "Debugger.resumed":
-        void this.cdp?.send("Runtime.releaseObjectGroup", { objectGroup: PAUSE_GROUP }, this.session).catch(() => {});
-        if (this.paused) {
-          this.paused = undefined;
-          this.emit({ type: "resumed" });
-        }
-        return;
-      case "Runtime.consoleAPICalled":
-        return this.onConsole(e.params);
-      case "Runtime.exceptionThrown": {
-        const d = e.params.exceptionDetails as { text?: string; exception?: RemoteObject; stackTrace?: { callFrames: CallSite[] } };
-        const args = d.exception ? [toValue(d.exception)] : [{ t: "string" as const, v: d.text ?? "Uncaught" }];
-        return this.pushConsole({ level: "error", args, at: await this.siteOf(d.stackTrace?.callFrames?.[0]) });
-      }
+    if (this.page && e.sessionId === this.pageSession) await this.page.onEvent(e.method, e.params);
+  }
+
+  // ── the dev server ────────────────────────────────────────────────────────────────────────────
+  /** Sets the project's folder (where breakpoints' paths start). */
+  setRoot(root: string) {
+    this.root = root;
+  }
+
+  private resolverFor(root: string): Resolver {
+    let r = this.resolvers.get(root);
+    if (!r) {
+      // a server's scripts are files on disk (no dev server address to go through)
+      r = createResolver("http://127.0.0.1:9", "http://127.0.0.1:9", root);
+      this.resolvers.set(root, r);
     }
+    return r;
+  }
+
+  /** Attaches to a Node process's inspector (`url`: ws://…) of a script run in `dir`. */
+  async addServer(url: string, dir: string): Promise<void> {
+    if (this.servers.has(url)) return;
+    // a script run in a package of the project: its paths still start at the project's folder
+    const root = this.root && inside(this.root, dir) ? this.root : dir;
+    const real = realOf(root);
+    const resolver = this.resolverFor(root);
+    const key = `s${++this.nextServer}`;
+    const server: Server = { url, root, cdp: undefined, scripts: 0, session: undefined! };
+    const send: Send = (method, params) => (server.cdp ? server.cdp.send(method, params ?? {}) : Promise.reject(new Error("The server process isn't connected")));
+    const session = new ScriptSession({
+      key,
+      label: "server",
+      send,
+      resolver: () => resolver,
+      wants: (u) => {
+        if (!u.startsWith("file://")) return false;
+        let file: string;
+        try {
+          file = fileURLToPath(u);
+        } catch {
+          return false;
+        }
+        const ok = (inside(root, file) || inside(real, file)) && !/[\\/]node_modules[\\/]/.test(file);
+        if (ok) server.scripts++;
+        return ok;
+      },
+      host: this.hostFor(),
+    });
+    server.session = session;
+    this.servers.set(url, server);
+    try {
+      const cdp = new Cdp(await serverTransport(url));
+      server.cdp = cdp;
+      cdp.on((e) => {
+        if (e.method === "rae.closed") return this.removeServer(url);
+        void session.onEvent(e.method, e.params).catch(() => {});
+      });
+      await session.enable(this.pauseOnExceptions);
+    } catch {
+      // gone already (a short-lived helper process): nothing to keep
+      this.servers.delete(url);
+      return;
+    }
+    this.emitStatus();
+  }
+
+  removeServer(url: string) {
+    const s = this.servers.get(url);
+    if (!s) return;
+    this.servers.delete(url);
+    s.cdp?.close();
+    s.session.drop();
+    this.emitStatus();
+  }
+
+  /** Lets go of every server process (the run stopped, or Debug turned off). */
+  removeServers() {
+    for (const url of [...this.servers.keys()]) this.removeServer(url);
   }
 
   // ── breakpoints ───────────────────────────────────────────────────────────────────────────────
   async setBreakpoints(list: DebugBreakpoint[]): Promise<DebugStatus> {
-    const before = new Map(this.breakpoints.map((b) => [b.id, b]));
-    this.breakpoints = list.filter((b) => typeof b.id === "string" && typeof b.file === "string" && Number.isInteger(b.line) && b.line > 0).slice(0, 500);
-    const now = new Map(this.breakpoints.map((b) => [b.id, b]));
+    const before = new Map(this.breakpointList.map((b) => [b.id, b]));
+    this.breakpointList = list.filter((b) => typeof b.id === "string" && typeof b.file === "string" && Number.isInteger(b.line) && b.line > 0).slice(0, 500);
+    const now = new Map(this.breakpointList.map((b) => [b.id, b]));
     // the ones gone or changed are taken out of every script, then the changed and new ones set again
     const changed = (a: DebugBreakpoint, b: DebugBreakpoint) => a.file !== b.file || a.line !== b.line || a.enabled !== b.enabled || a.condition !== b.condition || a.log !== b.log;
+    const sessions = this.sessions();
     for (const [id, b] of before) {
       const n = now.get(id);
-      if (!n || changed(b, n)) await this.unbind(id);
+      if (!n || changed(b, n)) {
+        for (const s of sessions) await s.unbind(id);
+        const binding = this.bindings.get(id);
+        if (binding) delete binding.line;
+      }
       if (!n) this.bindings.delete(id);
     }
-    for (const b of this.breakpoints) if (!this.bindings.has(b.id)) this.bindings.set(b.id, { id: b.id, bound: false, hits: 0 });
-    for (const id of this.scripts.keys()) await this.bindScript(id);
-    this.emit({ type: "bindings", bindings: [...this.bindings.values()] });
+    for (const b of this.breakpointList) if (!this.bindings.has(b.id)) this.bindings.set(b.id, { id: b.id, bound: false, hits: 0 });
+    for (const s of sessions) await s.bindAll();
+    this.bindingsChanged();
     return this.status();
-  }
-
-  private forgetScript(id: string) {
-    const sc = this.scripts.get(id);
-    if (!sc) return;
-    for (const cdpId of sc.bound.values()) this.byCdp.delete(cdpId);
-    this.scripts.delete(id);
-  }
-
-  private async unbind(bpId: string) {
-    const cdp = this.cdp;
-    for (const s of this.scripts.values()) {
-      const cdpId = s.bound.get(bpId);
-      if (!cdpId) continue;
-      s.bound.delete(bpId);
-      this.byCdp.delete(cdpId);
-      if (cdp && this.session) await cdp.send("Debugger.removeBreakpoint", { breakpointId: cdpId }, this.session).catch(() => {});
-    }
-    const b = this.bindings.get(bpId);
-    if (b) {
-      b.bound = false;
-      delete b.line;
-    }
-  }
-
-  private async bindScript(scriptId: string) {
-    const cdp = this.cdp;
-    const script = this.scripts.get(scriptId);
-    const resolver = this.preview ? previews.get(this.preview)?.resolver : undefined;
-    if (!cdp || !this.session || !script || !resolver) return;
-    const want = this.breakpoints.filter((b) => b.enabled && !script.bound.has(b.id));
-    if (!want.length) return;
-    const files = new Set(await resolver.sourcesOf(script.url).catch(() => [] as string[]));
-    let changed = false;
-    for (const b of want) {
-      if (files.size && !files.has(b.file)) continue;
-      const at = (await resolver.generated(script.url, b.file, b.line).catch(() => []))[0];
-      if (!at) continue;
-      try {
-        const r = await cdp.send<{ breakpointId: string; actualLocation: { lineNumber: number; columnNumber?: number } }>(
-          "Debugger.setBreakpoint",
-          { location: { scriptId, lineNumber: at.line, columnNumber: at.col }, ...(conditionOf(b) ? { condition: conditionOf(b) } : {}) },
-          this.session,
-        );
-        script.bound.set(b.id, r.breakpointId);
-        this.byCdp.set(r.breakpointId, b.id);
-        const binding = this.bindings.get(b.id) ?? { id: b.id, bound: false, hits: 0 };
-        binding.bound = true;
-        // where it really is: a line with no code of its own moves to the next that has
-        const real = await resolver.site(script.url, r.actualLocation.lineNumber + 1, (r.actualLocation.columnNumber ?? 0) + 1).catch(() => null);
-        if (real?.file === b.file && real.line && real.line !== b.line) binding.line = real.line;
-        else delete binding.line;
-        this.bindings.set(b.id, binding);
-        changed = true;
-      } catch {
-        /* that location takes no breakpoint */
-      }
-    }
-    if (changed) this.emit({ type: "bindings", bindings: [...this.bindings.values()] });
   }
 
   async setPauseOnExceptions(state: DebugStatus["pauseOnExceptions"]): Promise<DebugStatus> {
     this.pauseOnExceptions = state;
-    if (this.cdp && this.session) await this.cdp.send("Debugger.setPauseOnExceptions", { state }, this.session);
+    await Promise.all(this.sessions().map((s) => s.setPauseOnExceptions(state).catch(() => {})));
     this.emitStatus();
     return this.status();
   }
 
-  // ── pausing ───────────────────────────────────────────────────────────────────────────────────
-  private async onPaused(p: Record<string, unknown>) {
-    const callFrames = (p.callFrames ?? []) as CdpCallFrame[];
-    const hit = ((p.hitBreakpoints ?? []) as string[]).map((id) => this.byCdp.get(id)).find(Boolean);
-    if (hit) {
-      const b = this.bindings.get(hit);
-      if (b) b.hits++;
-    }
-    const frames = await Promise.all(callFrames.slice(0, 60).map((f) => this.frameOf(f)));
-    const reason = String(p.reason ?? "other");
-    const paused: DebugPaused = {
-      reason: hit ? "breakpoint" : reason === "exception" || reason === "promiseRejection" ? "exception" : reason === "other" && !hit ? "step" : reason,
-      frames,
-      ...(hit ? { breakpoint: hit } : {}),
-      ...(reason === "exception" || reason === "promiseRejection" ? { exception: toValue(p.data as RemoteObject) } : {}),
-    };
-    // async parents (await, timers): their frames after a separator, no scopes
-    let parent = p.asyncStackTrace as { callFrames: CallSite[]; parent?: unknown } | undefined;
-    const asyncFrames: DebugFrame[] = [];
-    for (let depth = 0; parent && depth < 4 && frames.length + asyncFrames.length < 80; depth++) {
-      for (const c of parent.callFrames) {
-        const site = await this.siteOf(c);
-        asyncFrames.push({ id: "", name: c.functionName || "(anonymous)", url: c.url, scopes: [], ...(site ?? {}), ...(isLibrary(c.url, site?.file) ? { library: true } : {}) });
+  // ── driving ───────────────────────────────────────────────────────────────────────────────────
+  /** The runtime a request is for: the one whose id it carries, else the paused one, else the page. */
+  private sessionFor(id?: string): { session: ScriptSession; id: string | undefined } {
+    if (id) {
+      for (const s of this.sessions()) {
+        const own = s.own(id);
+        if (own !== undefined) return { session: s, id: own };
       }
-      parent = parent.parent as typeof parent;
+      throw new Error("That value belongs to a runtime that's gone");
     }
-    if (asyncFrames.length) {
-      paused.asyncFrom = frames.length;
-      paused.frames = [...frames, ...asyncFrames];
-    }
-    this.paused = paused;
-    this.emit({ type: "paused", paused });
-    if (hit) this.emit({ type: "bindings", bindings: [...this.bindings.values()] });
-  }
-
-  private async frameOf(f: CdpCallFrame): Promise<DebugFrame> {
-    const url = this.scripts.get(f.location.scriptId)?.url || this.urls.get(f.location.scriptId) || f.url || "";
-    const site = await this.siteOf({ url, lineNumber: f.location.lineNumber, columnNumber: f.location.columnNumber ?? 0, functionName: f.functionName, scriptId: f.location.scriptId });
-    return {
-      id: f.callFrameId,
-      name: f.functionName || "(anonymous)",
-      url,
-      ...(site ?? {}),
-      scopes: f.scopeChain.map((s) => ({ type: s.type, ...(s.name ? { name: s.name } : {}), value: toValue(s.object) })),
-      ...(f.this && f.this.type !== "undefined" ? { self: toValue(f.this) } : {}),
-      ...(isLibrary(url, site?.file) ? { library: true } : {}),
-    };
-  }
-
-  private async siteOf(c: CallSite | undefined): Promise<{ file: string; line: number; col: number } | undefined> {
-    if (!c) return undefined;
-    const url = c.url || this.scripts.get(c.scriptId ?? "")?.url || this.urls.get(c.scriptId ?? "") || "";
-    const resolver = this.preview ? previews.get(this.preview)?.resolver : undefined;
-    const site = resolver && url ? await resolver.site(url, c.lineNumber + 1, c.columnNumber + 1).catch(() => null) : null;
-    return site?.file && site.line ? { file: site.file, line: site.line, col: site.col ?? 1 } : undefined;
+    const s = this.pausedIn.at(-1) ?? this.page;
+    if (!s) throw new Error("Not attached to the preview");
+    return { session: s, id: undefined };
   }
 
   async command(op: "resume" | "pause" | "stepOver" | "stepInto" | "stepOut"): Promise<DebugStatus> {
-    const cdp = this.cdp;
-    if (!cdp || !this.session) throw new Error("Not attached to the preview");
-    await cdp.send(`Debugger.${op}`, {}, this.session);
+    // Pause with nothing paused: the page (a server is paused by a breakpoint, not by a button)
+    await this.sessionFor().session.command(op);
     return this.status();
   }
 
-  /** The properties of an object (its `ref`): own first, then the prototype as `[[Prototype]]`. */
   async properties(ref: string): Promise<[string, LiveValue][]> {
-    const cdp = this.cdp;
-    if (!cdp || !this.session) throw new Error("Not attached to the preview");
-    const r = await cdp.send<{ result: { name: string; value?: RemoteObject; get?: RemoteObject; enumerable?: boolean; isOwn?: boolean }[]; internalProperties?: { name: string; value?: RemoteObject }[] }>(
-      "Runtime.getProperties",
-      { objectId: ref, ownProperties: true, accessorPropertiesOnly: false, generatePreview: false, objectGroup: PAUSE_GROUP },
-      this.session,
-    );
-    const out: [string, LiveValue][] = [];
-    for (const p of r.result.slice(0, 500)) {
-      if (p.value) out.push([p.name, toValue(p.value)]);
-      else if (p.get) out.push([p.name, { t: "more", hint: "(getter)" }]);
-    }
-    for (const p of r.internalProperties ?? []) if (p.value && p.name !== "[[Prototype]]") out.push([p.name, toValue(p.value)]);
-    return out;
+    const { session, id } = this.sessionFor(ref);
+    return session.properties(id!);
   }
 
-  /** An expression in the paused frame (`frame`: its id), else in the page. */
+  /** An expression in the paused frame (`frame`: its id), else in the paused runtime, else the page. */
   async evaluate(expression: string, frame?: string, silent = false): Promise<LiveValue> {
-    const cdp = this.cdp;
-    if (!cdp || !this.session) throw new Error("Not attached to the preview");
-    const r = frame
-      ? await cdp.send<{ result: RemoteObject; exceptionDetails?: { exception?: RemoteObject; text: string } }>("Debugger.evaluateOnCallFrame", { callFrameId: frame, expression, silent, throwOnSideEffect: false, objectGroup: PAUSE_GROUP }, this.session)
-      : await cdp.send<{ result: RemoteObject; exceptionDetails?: { exception?: RemoteObject; text: string } }>("Runtime.evaluate", { expression, silent, replMode: true, userGesture: true, objectGroup: this.paused ? PAUSE_GROUP : "rae-console" }, this.session);
-    if (r.exceptionDetails) {
-      const ex = r.exceptionDetails.exception;
-      throw new Error(ex?.description?.split("\n")[0] ?? r.exceptionDetails.text);
-    }
-    return toValue(r.result);
+    const { session, id } = this.sessionFor(frame);
+    return session.evaluate(expression, id, silent);
   }
 
   // ── console ───────────────────────────────────────────────────────────────────────────────────
-  private async onConsole(p: Record<string, unknown>) {
-    const args = (p.args ?? []) as RemoteObject[];
-    const type = String(p.type ?? "log");
-    const level: DebugConsoleEntry["level"] = type === "error" || type === "assert" ? "error" : type === "warning" ? "warn" : type === "info" ? "info" : type === "debug" ? "debug" : "log";
-    const first = args[0];
-    const marked = first?.type === "string" && typeof first.value === "string" && first.value.startsWith(LOGPOINT) ? first.value.slice(LOGPOINT.length) : undefined;
-    const failed = !!marked?.endsWith("!");
-    const lp = failed ? marked!.slice(0, -1) : marked;
-    const top = ((p.stackTrace as { callFrames?: CallSite[] } | undefined)?.callFrames ?? [])[0];
-    const at = await this.siteOf(top);
-    const bp = lp ? this.breakpoints.find((b) => b.id === lp) : undefined;
-    this.pushConsole({ level: failed ? "error" : level, args: (lp ? args.slice(1) : args).slice(0, 50).map(toValue), ...(lp ? { logpoint: lp } : {}), ...(bp ? { at: { file: bp.file, line: bp.line } } : at ? { at: { file: at.file, line: at.line } } : {}) });
-    if (lp) {
-      const b = this.bindings.get(lp);
-      if (b) b.hits++;
-    }
-  }
-
   pushConsole(e: Omit<DebugConsoleEntry, "seq" | "time">) {
     const entry: DebugConsoleEntry = { ...e, seq: ++this.seq, time: Date.now() };
     this.console.push(entry);
@@ -541,88 +530,30 @@ class Debugger {
 
   clearConsole() {
     this.console = [];
-    // the page lets go of what it logged and what the console evaluated
-    if (this.cdp && this.session) {
-      void this.cdp.send("Runtime.discardConsoleEntries", {}, this.session).catch(() => {});
-      void this.cdp.send("Runtime.releaseObjectGroup", { objectGroup: "rae-console" }, this.session).catch(() => {});
-    }
+    for (const s of this.sessions()) s.clearConsole();
   }
 }
 
-/** A breakpoint's CDP condition: a logpoint logs (with its mark) and never pauses. */
-export function conditionOf(b: DebugBreakpoint): string | undefined {
-  const cond = b.condition?.trim();
-  const log = b.log?.trim();
-  if (log) {
-    // an expression that throws logs its error as the logpoint's (marked `!`), never as the page's
-    const mark = JSON.stringify(LOGPOINT + b.id);
-    const errMark = JSON.stringify(LOGPOINT + b.id + "!");
-    const call = `((() => { try { console.log(${mark}, ${log}); } catch (e) { console.log(${errMark}, String(e)); } })(), false)`;
-    return cond ? `(${cond}) && ${call}` : call;
+function realOf(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
   }
-  return cond || undefined;
 }
 
-/** A script that isn't the project's: a package, the bundler's runtime. */
-function isLibrary(url: string, file?: string): boolean {
-  const lib = /\/node_modules\/|\/\.vite\/deps\/|\/@vite\/|\/_next\/static\/chunks\/(?:webpack|framework|main)|react-dom/;
-  return lib.test(url) || (!!file && (lib.test(file) || file.startsWith("../")));
-}
-
-interface RemoteObject {
-  type: string;
-  subtype?: string;
-  className?: string;
-  value?: unknown;
-  unserializableValue?: string;
-  description?: string;
-  objectId?: string;
-}
-interface CallSite {
-  url: string;
-  lineNumber: number;
-  columnNumber: number;
-  functionName?: string;
-  scriptId?: string;
-}
-interface CdpCallFrame {
-  callFrameId: string;
-  functionName: string;
-  url?: string;
-  location: { scriptId: string; lineNumber: number; columnNumber?: number };
-  scopeChain: { type: string; name?: string; object: RemoteObject }[];
-  this?: RemoteObject;
-}
-
-/** A CDP remote object as the viewer shows values: primitives as they are, the rest by name with a ref to open. */
-export function toValue(o: RemoteObject | undefined): LiveValue {
-  if (!o) return { t: "undefined" };
-  switch (o.type) {
-    case "string":
-      return typeof o.value === "string" && o.value.length > 10_000 ? { t: "string", v: o.value.slice(0, 10_000), cut: o.value.length } : { t: "string", v: String(o.value ?? "") };
-    case "number":
-      return { t: "number", v: o.unserializableValue === "NaN" || o.unserializableValue === "Infinity" || o.unserializableValue === "-Infinity" ? o.unserializableValue : Number(o.value ?? o.unserializableValue ?? 0) };
-    case "bigint":
-      return { t: "bigint", v: (o.unserializableValue ?? "0").replace(/n$/, "") };
-    case "boolean":
-      return { t: "boolean", v: !!o.value };
-    case "undefined":
-      return { t: "undefined" };
-    case "symbol":
-      return { t: "symbol", v: (o.description ?? "").replace(/^Symbol\(|\)$/g, "") };
-    case "function":
-      return { t: "function", name: (o.description ?? "").match(/^(?:async\s+)?(?:function\s*\*?\s*)?([\w$]+)/)?.[1] ?? "" };
-  }
-  if (o.subtype === "null") return { t: "null" };
-  if (o.subtype === "node") return { t: "dom", name: (o.description ?? "node").split(/[#.]/)[0]!.toLowerCase() };
-  if (o.subtype === "date") return { t: "date", v: o.description ?? "" };
-  const hint = o.description ?? o.className ?? "Object";
-  return o.objectId ? { t: "more", hint, ref: o.objectId } : { t: "string", v: hint };
+/** `file` is `dir` or inside it. */
+function inside(dir: string, file: string): boolean {
+  const rel = relative(dir, file);
+  return !rel.startsWith("..") && !isAbsolute(rel);
 }
 
 const g = globalThis as { __raeDebugger?: Debugger };
 /** One per process (Vite reloading this module keeps it). */
 const dbg = (g.__raeDebugger ??= new Debugger());
+
+// a script run with Debug: each Node process it starts is attached as it says where its inspector is
+onInspector((url, dir) => void dbg.addServer(url, dir).catch(() => {}), (url) => dbg.removeServer(url));
 
 /** POST /api/debug {op, …}: the viewer's requests. */
 export async function debugRequest(body: unknown): Promise<{ status: number; body: unknown }> {
@@ -639,6 +570,7 @@ export async function debugRequest(body: unknown): Promise<{ status: number; bod
         return ok(await dbg.detach());
       case "breakpoints":
         if (!Array.isArray(b.list)) return { status: 400, body: { error: "list is required" } };
+        if (typeof b.root === "string" && isAbsolute(b.root)) dbg.setRoot(b.root);
         return ok(await dbg.setBreakpoints(b.list as DebugBreakpoint[]));
       case "exceptions":
         if (b.state !== "none" && b.state !== "uncaught" && b.state !== "all") return { status: 400, body: { error: "state: none, uncaught or all" } };

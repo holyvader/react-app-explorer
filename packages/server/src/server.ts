@@ -471,7 +471,7 @@ async function api(req: Request, url: URL): Promise<Response> {
   if (path === "/api/scripts/run" || path === "/api/scripts/stop" || path === "/api/scripts/dismiss") {
     if (req.method !== "POST") return json({ error: "POST only" }, 405);
     if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
-    let body: { path?: unknown; script?: unknown; id?: unknown };
+    let body: { path?: unknown; script?: unknown; id?: unknown; debug?: unknown };
     try {
       body = await req.json();
     } catch {
@@ -484,7 +484,7 @@ async function api(req: Request, url: URL): Promise<Response> {
     const r =
       path === "/api/scripts/run"
         ? typeof body.path === "string" && typeof body.script === "string"
-          ? await runScript(resolve(body.path), body.script)
+          ? await runScript(resolve(body.path), body.script, { debug: body.debug === true })
           : { error: "path and script are required" }
         : typeof body.id === "string"
           ? stopRun(body.id)

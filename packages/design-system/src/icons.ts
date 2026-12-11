@@ -108,6 +108,7 @@ export {
   ArrowDownToDot as IconStepInto,
   ArrowUpFromDot as IconStepOut,
   MessageSquareCode as IconLogpoint,
+  Server as IconServer,
   Tags as IconLabels,
   Pencil as IconEdit,
   Download as IconDownload,

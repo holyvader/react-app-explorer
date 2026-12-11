@@ -1,6 +1,6 @@
 import type { DebugConsoleEntry, DebugFrame, DebugStatus, LiveValue } from "@rae/schema";
 import { ActionIconButton, SegmentedControl, Select } from "@rae/design-system";
-import { IconChevronDown, IconChevronRight, IconClear, IconClose, IconLogpoint, IconPause, IconResume, IconStepInto, IconStepOut, IconStepOver } from "@rae/design-system/icons";
+import { IconChevronDown, IconChevronRight, IconClear, IconClose, IconDebug, IconLogpoint, IconServer, IconPause, IconResume, IconStepInto, IconStepOut, IconStepOver } from "@rae/design-system/icons";
 import { type ReactNode, useMemo, useState } from "react";
 import { openCode } from "../../lib/codeEditor.ts";
 import {
@@ -8,19 +8,22 @@ import {
   type ConsoleFilter,
   clearConsole,
   debugCommand,
+  debugServer,
   evaluateInConsole,
   loadRef,
-  pausedReason,
+  pausedWhere,
   removeAllBreakpoints,
   removeBreakpoint,
   removeWatch,
   selectFrame,
   setAllEnabled,
   setBreakpoint,
+  serverScript,
   setPauseOnExceptions,
   shortSite,
   useDebugger,
 } from "../../lib/debugger.ts";
+import { useScripts } from "../../lib/scripts.ts";
 import { usePreviewDebug } from "../../lib/previewDebug.ts";
 import { ValueRow, ValueText } from "./ValueTree.tsx";
 import "./debug.css";
@@ -42,6 +45,7 @@ export function DebugPanel() {
       <div className="rae-dbg__side">
         <Toolbar status={status} />
         <StatusLine status={status} error={error} on={on} preview={preview} />
+        <ServerLine status={status} />
         <div className="rae-dbg__sections">
           {/* VS Code's order: the variables first, the stack after */}
           {paused && <Scope />}
@@ -57,13 +61,15 @@ export function DebugPanel() {
 
 function Toolbar({ status }: { status?: DebugStatus }) {
   const paused = !!status?.paused;
-  const can = !!status?.attached;
+  // the page, or a paused server process (a server pauses at breakpoints, not by the button)
+  const can = !!status?.attached || paused;
+  const anyRuntime = !!status?.attached || !!status?.servers?.length;
   return (
     <div className="rae-dbg__toolbar" role="toolbar" aria-label="Debugger">
       {paused ? (
         <ActionIconButton label="Resume (F8)" icon={<IconResume />} size="2xs" color="green.fg" disabled={!can} onClick={() => debugCommand("resume")} />
       ) : (
-        <ActionIconButton label="Pause (F8)" icon={<IconPause />} size="2xs" disabled={!can} onClick={() => debugCommand("pause")} />
+        <ActionIconButton label="Pause the page (F8)" icon={<IconPause />} size="2xs" disabled={!status?.attached} onClick={() => debugCommand("pause")} />
       )}
       <ActionIconButton label="Step over (F10)" icon={<IconStepOver />} size="2xs" disabled={!paused} onClick={() => debugCommand("stepOver")} />
       <ActionIconButton label="Step into (F11)" icon={<IconStepInto />} size="2xs" disabled={!paused} onClick={() => debugCommand("stepInto")} />
@@ -73,7 +79,7 @@ function Toolbar({ status }: { status?: DebugStatus }) {
         size="xs"
         label="Pause on exceptions"
         value={status?.pauseOnExceptions ?? "none"}
-        disabled={!can}
+        disabled={!anyRuntime}
         options={[
           { value: "none", label: "Pause on exceptions: never" },
           { value: "uncaught", label: "Pause on exceptions: uncaught" },
@@ -92,13 +98,13 @@ function StatusLine({ status, error, on, preview }: { status?: DebugStatus; erro
     const f = status.paused.frames[useDebugger.getState().frame];
     text = (
       <>
-        {pausedReason(status.paused)}
+        {pausedWhere(status.paused)}
         {f?.file ? ` in ${f.name} (${shortSite(f.file, f.line)})` : ""}
       </>
     );
     tone = "paused";
   } else if (status && !status.available) {
-    text = status.why ?? "Breakpoints, logpoints and stepping need the desktop app (values in the live preview work here too).";
+    text = `Page: ${status.why ?? "breakpoints, logpoints and stepping in the page need the desktop app (values in the live preview work here too)."}`;
     tone = "muted";
   } else if (!on) text = "Turn Debug on in the live preview to stop at breakpoints.";
   else if (!preview) text = "Open the live preview: breakpoints stop the page shown there.";
@@ -111,6 +117,42 @@ function StatusLine({ status, error, on, preview }: { status?: DebugStatus; erro
     <p className={`rae-dbg__status${tone ? ` rae-dbg__status--${tone}` : ""}`} role="status">
       {text}
     </p>
+  );
+}
+
+/**
+ * The dev server's side (option C): its Node processes stop at the same breakpoints once it runs
+ * with the debugger (the inspector on). One button (re)starts it so.
+ */
+function ServerLine({ status }: { status?: DebugStatus }) {
+  // re-rendered as runs start and stop
+  useScripts((s) => s.runs);
+  useScripts((s) => s.info);
+  const server = serverScript();
+  if (!server) return null;
+  const processes = status?.servers ?? [];
+  const project = processes.filter((p) => p.scripts > 0).length;
+  if (server.running && server.debug)
+    return (
+      <div className="rae-dbg__server" role="status">
+        <IconServer size={12} />
+        <span className="rae-dbg__servertext">
+          Server: <code>{server.script}</code> runs with the debugger
+          {processes.length ? ` (${processes.length} process${processes.length === 1 ? "" : "es"}${project ? `, ${project} with your code` : ""})` : ", waiting for its processes…"}
+        </span>
+        <button type="button" className="rae-dbg__link" onClick={() => void debugServer(false)} title={`Restart ${server.script} without the debugger`}>
+          Stop debugging
+        </button>
+      </div>
+    );
+  return (
+    <div className="rae-dbg__server">
+      <IconServer size={12} />
+      <span className="rae-dbg__servertext">Server components, route handlers and actions stop at breakpoints too once the dev server runs with the debugger.</span>
+      <button type="button" className="rae-dbg__btn" onClick={() => void debugServer(true)} title={`${server.running ? "Restart" : "Start"} ${server.script} with Node's inspector on`}>
+        <IconDebug size={12} /> {server.running ? `Restart ${server.script} with debugger` : `Start ${server.script} with debugger`}
+      </button>
+    </div>
   );
 }
 
@@ -325,14 +367,17 @@ function Console() {
   const entries = useDebugger((s) => s.console);
   const filter = useDebugger((s) => s.filter);
   const paused = useDebugger((s) => s.status?.paused?.frames[s.frame]);
-  const attached = useDebugger((s) => !!s.status?.attached);
+  const attached = useDebugger((s) => !!s.status?.attached || !!s.status?.paused);
   const verbose = useDebugger((s) => s.verbose);
   const [text, setText] = useState("");
   const [past, setPast] = useState<string[]>([]);
   const [at, setAt] = useState(-1);
   // console.debug (the dev server's own chatter) only with Verbose, as DevTools' default levels
-  const shown = entries.filter((e) => (verbose || e.level !== "debug") && (filter === "all" || (filter === "logpoints" ? !!e.logpoint : !e.logpoint)));
+  const shown = entries.filter(
+    (e) => (verbose || e.level !== "debug") && (filter === "all" || (filter === "logpoints" ? !!e.logpoint : filter === "server" ? e.source === "server" && !e.logpoint : !e.logpoint && e.source !== "server")),
+  );
   const logpoints = entries.filter((e) => e.logpoint).length;
+  const fromServer = entries.some((e) => e.source === "server");
   return (
     <div className="rae-dbg__console">
       <div className="rae-dbg__ctools">
@@ -343,6 +388,7 @@ function Console() {
           options={[
             { value: "all", label: "All" },
             { value: "page", label: "Page" },
+            ...(fromServer || filter === "server" ? [{ value: "server", label: "Server" }] : []),
             { value: "logpoints", label: `Logpoints${logpoints ? ` (${logpoints})` : ""}` },
           ]}
         />
@@ -354,13 +400,20 @@ function Console() {
       </div>
       <ol className="rae-dbg__log" aria-label="Console">
         {shown.length === 0 && (
-          <li className="rae-dbg__muted rae-dbg__pad">{filter === "logpoints" ? "No logpoint has logged yet." : "The page's console.log, warnings and errors show here, with your logpoints."}</li>
+          <li className="rae-dbg__muted rae-dbg__pad">
+            {filter === "logpoints" ? "No logpoint has logged yet." : filter === "server" ? "Nothing logged by your server code yet." : "The page's console.log, warnings and errors show here, with your logpoints (and your server code's, when it runs with the debugger)."}
+          </li>
         )}
         {shown.length > SHOWN_MAX && <li className="rae-dbg__muted rae-dbg__pad">{shown.length - SHOWN_MAX} earlier entries not shown</li>}
         {shown.slice(-SHOWN_MAX).map((e) => (
           <li key={e.seq} className={`rae-dbg__entry rae-dbg__entry--${e.level}${e.logpoint ? " rae-dbg__entry--lp" : ""}`}>
+            {e.source === "server" && (
+              <span className="rae-dbg__srvbadge" title="Logged on the dev server (Node), not in the page">
+                server
+              </span>
+            )}
             {e.logpoint && (
-              <span className="rae-dbg__lpbadge" title="Logged by your logpoint, not by the page's code">
+              <span className="rae-dbg__lpbadge" title="Logged by your logpoint, not by the app's code">
                 <IconLogpoint size={11} /> logpoint
               </span>
             )}

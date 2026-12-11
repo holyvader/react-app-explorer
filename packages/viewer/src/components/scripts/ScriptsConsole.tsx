@@ -1,5 +1,5 @@
 import { ActionIconButton, Box, chakra, Flex, Link, Text, textPx } from "@rae/design-system";
-import { IconClose, IconOpen, IconPlay, IconRestart, IconStop } from "@rae/design-system/icons";
+import { IconClose, IconDebug, IconOpen, IconPlay, IconRestart, IconStop } from "@rae/design-system/icons";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { firstScript, isInstall, portOf, type RunView, runWords, scriptLabel, scriptPort, useScripts } from "../../lib/scripts.ts";
 import { FreePortButton } from "./FreePort.tsx";
@@ -121,6 +121,7 @@ export function ScriptsConsole() {
               {view && (
                 <Text fontFamily="mono" fontSize={textPx(11.5)} color={view.summary.status === "failed" ? "diff.removed.fg" : "fg.muted"} flexShrink={0}>
                   · {runWords(view.summary)}
+                  {view.summary.debug && view.summary.status === "running" ? " · debugger on" : ""}
                 </Text>
               )}
             </>
@@ -138,11 +139,23 @@ export function ScriptsConsole() {
           {current &&
             (running ? (
               <>
+                {!isInstall(current) && (
+                  <ActionIconButton
+                    size="xs"
+                    label={view?.summary.debug ? `Restart ${scriptLabel(current)} without the debugger` : `Restart ${scriptLabel(current)} with the debugger (breakpoints stop in its Node code)`}
+                    icon={<IconDebug />}
+                    color={view?.summary.debug ? "orange.fg" : undefined}
+                    onClick={() => void restart(current, { debug: !view?.summary.debug })}
+                  />
+                )}
                 <ActionIconButton size="xs" label={`Restart ${scriptLabel(current)}`} icon={<IconRestart />} onClick={() => void restart(current)} />
                 <ActionIconButton size="xs" label={`Stop ${scriptLabel(current)}`} icon={<IconStop />} onClick={() => void stop(current)} />
               </>
             ) : (
               <>
+                {!isInstall(current) && (
+                  <ActionIconButton size="xs" label={`Run ${scriptLabel(current)} with the debugger (breakpoints stop in its Node code)`} icon={<IconDebug />} onClick={() => void run(current, { debug: true })} />
+                )}
                 <ActionIconButton size="xs" label={`${view ? "Run again" : "Run"}: ${scriptLabel(current)}`} icon={view ? <IconRestart /> : <IconPlay />} onClick={() => void run(current)} />
                 {view && <ActionIconButton size="xs" label={`Dismiss this run (its output and status go)`} icon={<IconClose />} onClick={() => void dismiss(current)} />}
               </>

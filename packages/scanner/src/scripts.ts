@@ -117,6 +117,20 @@ const ANSI = /\u001b\[[0-9;?]*[ -/]*[@-~]|\u001b\][^\u0007]*\u0007/g;
 /** A local address in output: `http://localhost:5173/…`, without trailing punctuation (`…:3000.`, `…:3000,`). */
 export const LOCAL_URL = /https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(?::\d+)?(?:\/[^\s'"<>)]*[^\s'"<>).,;:!?])?\/?/;
 
+/** What Debug adds to NODE_OPTIONS (port 0: each process picks a free one, and prints it). */
+const INSPECT = "--inspect=127.0.0.1:0";
+/** Node's line for each process started with the inspector on. */
+export const INSPECTOR = /Debugger listening on (ws:\/\/(?:127\.0\.0\.1|localhost|\[::1\]):\d+\/[\w-]+)/;
+/** Node's other lines about the inspector (whole lines). */
+const INSPECTOR_NOISE = /^(?:Debugger listening on ws:\/\/\S+|Debugger attached\.|Debugger ending on ws:\/\/\S+|For help, see: https:\/\/nodejs\.org\/\S*|Waiting for the debugger to disconnect\.\.\.)\r?\n/gm;
+
+/** The debugger's hooks (debugger/index.ts): told of each inspector a Debug run's processes open. */
+type InspectorHooks = { add: (url: string, dir: string) => void; remove: (url: string) => void };
+export function onInspector(add: InspectorHooks["add"], remove: InspectorHooks["remove"]) {
+  (globalThis as { __raeInspectorHooks?: InspectorHooks }).__raeInspectorHooks = { add, remove };
+}
+const inspectorHooks = () => (globalThis as { __raeInspectorHooks?: InspectorHooks }).__raeInspectorHooks;
+
 /** All runs, newest first (those of `dir` only, when given). */
 export function listRuns(dir?: string): RunSummary[] {
   const at = dir === undefined ? undefined : resolve(dir);
@@ -130,16 +144,16 @@ export function listRuns(dir?: string): RunSummary[] {
  * Runs `script` of the package.json in `dir` with its package manager. Already running: that run.
  * A finished run of the same script is replaced.
  */
-export function runScript(dir: string, script: string): Promise<RunSummary | { error: string }> {
+export function runScript(dir: string, script: string, opts: { debug?: boolean } = {}): Promise<RunSummary | { error: string }> {
   const key = `${resolve(dir)}\n${script}`;
   const pending = starting.get(key);
   if (pending) return pending;
-  const started = startRun(dir, script).finally(() => starting.delete(key));
+  const started = startRun(dir, script, !!opts.debug).finally(() => starting.delete(key));
   starting.set(key, started);
   return started;
 }
 
-async function startRun(dir: string, script: string): Promise<RunSummary | { error: string }> {
+async function startRun(dir: string, script: string, debug: boolean): Promise<RunSummary | { error: string }> {
   const info = listScripts(dir);
   if ("error" in info) return info;
   if (!Object.hasOwn(info.scripts, script)) return { error: `No script "${script}" in ${join(info.dir, "package.json")}` };
@@ -170,9 +184,29 @@ async function startRun(dir: string, script: string): Promise<RunSummary | { err
     // and servers on stdio (MCP) take that as "the client left" and quit at once. In a terminal,
     // the pipe feeding `script` does that (see inTerminal).
     stdio: [tty ? "ignore" : "pipe", "pipe", "pipe"],
-    env: { ...process.env, PATH: path, NO_COLOR: "1", FORCE_COLOR: "0", CI: process.env.CI ?? "", ...(tty ? { TERM: "dumb", COLUMNS: String(COLS), LINES: String(ROWS) } : {}) },
+    env: {
+      ...process.env,
+      PATH: path,
+      NO_COLOR: "1",
+      FORCE_COLOR: "0",
+      CI: process.env.CI ?? "",
+      ...(tty ? { TERM: "dumb", COLUMNS: String(COLS), LINES: String(ROWS) } : {}),
+      // Debug: every Node process it starts listens for a debugger, each on a free loopback port
+      ...(debug ? { NODE_OPTIONS: `${(process.env.NODE_OPTIONS ?? "").replace(/--inspect(?:-brk|-wait)?(?:=\S*)?/g, "").trim()} ${INSPECT}`.trim() } : {}),
+    },
   });
-  const summary: RunSummary = { id: `run-${++shared.nextId}`, dir: info.dir, script, command: info.scripts[script]!, status: "running", exitCode: null, startedAt: Date.now(), endedAt: null, url: null };
+  const summary: RunSummary = {
+    id: `run-${++shared.nextId}`,
+    dir: info.dir,
+    script,
+    command: info.scripts[script]!,
+    status: "running",
+    exitCode: null,
+    startedAt: Date.now(),
+    endedAt: null,
+    url: null,
+    ...(debug ? { debug: true as const } : {}),
+  };
   const run: Run = { summary, child, pieces: [], first: 0, size: 0, listeners: new Set() };
   runs.set(summary.id, run);
 
@@ -181,8 +215,24 @@ async function startRun(dir: string, script: string): Promise<RunSummary | { err
   };
   let reported: string | undefined;
   let carriage = false;
+  /** The output's last line so far (an inspector address can come in two pieces). */
+  let partial = "";
   const add = (stream: "stdout" | "stderr") => (data: Buffer) => {
     let text = data.toString("utf8").replace(ANSI, "");
+    if (debug) {
+      const lines = (partial + text).split(/\r?\n/);
+      partial = lines.pop()!.slice(-500);
+      for (const line of lines) {
+        const ws = INSPECTOR.exec(line)?.[1];
+        if (!ws) continue;
+        const list = (summary.inspectors ??= []);
+        if (list.includes(ws) || list.length >= 32) continue;
+        list.push(ws);
+        inspectorHooks()?.add(ws, summary.dir);
+      }
+      // Node's notes about the inspector are the debugger's business, not the script's output
+      text = text.replace(INSPECTOR_NOISE, "");
+    }
     if (tty) {
       // a terminal's line ends (\r\n), and a line redrawn in place (\r: spinners, progress) kept as its last state
       if (carriage && text && !text.startsWith("\n")) text = `\n${text}`;
@@ -224,6 +274,7 @@ async function startRun(dir: string, script: string): Promise<RunSummary | { err
     summary.exitCode = code;
     if (killed) summary.signal = killed;
     summary.endedAt = Date.now();
+    for (const ws of summary.inspectors ?? []) inspectorHooks()?.remove(ws);
     emit({ type: "exit", run: summary });
   };
   child.on("error", (e) => end(null, e.message));
