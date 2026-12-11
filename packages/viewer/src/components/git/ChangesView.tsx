@@ -1,14 +1,15 @@
 import { ActionIconButton, Spinner } from "@rae/design-system";
-import { IconChevronDown, IconChevronRight, IconFile, IconOpen, IconRescan, IconUndo } from "@rae/design-system/icons";
-import type { GitStatusFile, GraphNode, Snapshot } from "@rae/schema";
+import { IconChevronDown, IconChevronRight, IconFile, IconOpen, IconRescan, IconUndo, IconViewDiagram } from "@rae/design-system/icons";
+import type { GitStatusFile, Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchSource, revertFile, revertFiles } from "../../lib/api.ts";
+import { revertFile, revertFiles } from "../../lib/api.ts";
+import { type ChangedElement, type ChangedLines, changedDeclarations, loadFileLines } from "../../lib/changedElements.ts";
 import { openCode, setTabDiff, useCodeEditor } from "../../lib/codeEditor.ts";
 import { type Against, openDiff, refreshGitStatus, setAgainst, useGitStatus } from "../../lib/gitStatus.ts";
-import { diffLines } from "../../lib/lineDiff.ts";
 import { useExplorer } from "../../store.ts";
 import { ExplorerSection } from "../explorer/ExplorerSection.tsx";
 import { NodeIcon } from "../NodeIcon.tsx";
+import { ChangesModal } from "./ChangesModal.tsx";
 import { CompareSideView } from "./GitControls.tsx";
 import "./git.css";
 
@@ -19,7 +20,7 @@ import "./git.css";
  * A row opens the file in the Code view as a diff (editable, F7 / ⇧F7 between changes); Revert puts
  * one file back as committed (a backup commit first). Checkboxes pick files for Revert selected;
  * Revert all takes every listed file (one backup commit either way). Below, Compare: a branch or
- * pull request.
+ * pull request. Show all changes opens every change in one read-only window (ChangesModal.tsx).
  */
 
 type Change = "added" | "changed" | "removed";
@@ -48,6 +49,7 @@ export function ChangesView() {
   // the files ticked for Revert selected (only ones still listed count)
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const chosen = useMemo(() => files.filter((f) => picked.has(f.path)), [files, picked]);
+  const [showAll, setShowAll] = useState(false);
   const toggle = (path: string) => setPicked((p) => (p.has(path) ? new Set([...p].filter((x) => x !== path)) : new Set([...p, path])));
   return (
     <div className="rae-xsections">
@@ -55,7 +57,12 @@ export function ChangesView() {
         id="changes"
         title={files.length ? `Changes · ${files.length}` : "Changes"}
         grow={3}
-        actions={<ActionIconButton label="Refresh" icon={<IconRescan />} size="2xs" onClick={() => void refreshGitStatus()} />}
+        actions={
+          <>
+            {files.length > 0 && <ActionIconButton label="Show all changes" icon={<IconViewDiagram />} size="2xs" onClick={() => setShowAll(true)} />}
+            <ActionIconButton label="Refresh" icon={<IconRescan />} size="2xs" onClick={() => void refreshGitStatus()} />
+          </>
+        }
       >
         <div className="rae-scm">
           <div className="rae-scm__against" role="radiogroup" aria-label="Compare the files with">
@@ -74,6 +81,9 @@ export function ChangesView() {
             <div className="rae-scm__note">No changes against {ref === "HEAD" ? "the last commit" : ref}.</div>
           ) : (
             <>
+            <button type="button" className="rae-scm__showall" title="Every change in one read-only window: the changed files, and the Diagram, Render tree and Call tree of what they touch" onClick={() => setShowAll(true)}>
+              <IconViewDiagram size={13} /> Show all changes
+            </button>
             <RevertBar
               files={files}
               chosen={chosen}
@@ -100,6 +110,7 @@ export function ChangesView() {
           )}
         </div>
       </ExplorerSection>
+      <ChangesModal open={showAll} onOpenChange={setShowAll} />
       <ExplorerSection id="compare" title="Compare a branch or pull request" grow={2} defaultOpen={false}>
         <CompareSideView />
       </ExplorerSection>
@@ -306,66 +317,19 @@ function FileRow({ snapshot, file: f, sha, initiallyOpen, picked, onPick }: { sn
  * `added` when all of it is new, else `changed`. Read only while the row is open. Declarations come
  * from the project as last read (it follows saved files), so lines match the file on disk.
  */
-function useChangedElements(snapshot: Snapshot, f: GitStatusFile, sha: string, open: boolean): { node: GraphNode; change: Change; line: number }[] | undefined {
+function useChangedElements(snapshot: Snapshot, f: GitStatusFile, sha: string, open: boolean): ChangedElement[] | undefined {
   const key = `${snapshot.rootDir}|${sha}|${f.path}|${f.status}|${f.additions}/${f.deletions}`;
-  const [lines, setLines] = useState<{ key: string; added: Set<number>; touched: Set<number>; all?: boolean }>();
+  const [lines, setLines] = useState<{ key: string; lines: ChangedLines }>();
   useEffect(() => {
     if (!open || f.status === "deleted") return;
     let live = true;
-    const isNew = f.status === "added" || f.status === "untracked";
-    Promise.all([isNew ? Promise.resolve({ text: "", missing: true }) : fetchSource(snapshot.rootDir, sha, f.from ?? f.path), fetchSource(snapshot.rootDir, "worktree", f.path)])
-      .then(([before, now]) => {
-        if (!live) return;
-        if (before.missing) return setLines({ key, added: new Set(), touched: new Set(), all: true });
-        const added = new Set<number>();
-        // a deletion touches the new-side lines around it (the end of a declaration, or the next one)
-        const touchedNew = new Set<number>();
-        let lastB = 0;
-        let pending = false;
-        for (const r of diffLines(before.text.replace(/\r/g, "").split("\n"), now.text.replace(/\r/g, "").split("\n"))) {
-          if (r.type === "del") pending = true;
-          else {
-            if (r.type === "add") added.add(r.b);
-            if (pending) {
-              touchedNew.add(r.b);
-              if (lastB) touchedNew.add(lastB);
-              pending = false;
-            }
-            lastB = r.b;
-          }
-        }
-        if (pending && lastB) touchedNew.add(lastB);
-        setLines({ key, added, touched: touchedNew });
-      })
-      .catch(() => live && setLines({ key, added: new Set(), touched: new Set() }));
+    loadFileLines(snapshot.rootDir, sha, f)
+      .then((l) => live && setLines({ key, lines: l }))
+      .catch(() => live && setLines({ key, lines: { added: new Set(), touched: new Set() } }));
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` names everything read
   }, [open, key]);
-  return useMemo(() => {
-    if (!lines || lines.key !== key) return undefined;
-    const decls = Object.values(snapshot.nodes).filter((n) => n.filePath === f.path && n.kind !== "module" && n.loc && n.endLine);
-    const out: { node: GraphNode; change: Change; line: number }[] = [];
-    for (const n of decls) {
-      const from = n.loc!.line;
-      const to = n.endLine!;
-      if (lines.all) {
-        out.push({ node: n, change: "added", line: from });
-        continue;
-      }
-      let adds = 0;
-      let first: number | undefined;
-      for (let l = from; l <= to; l++) {
-        if (lines.added.has(l)) {
-          adds++;
-          first ??= l;
-        } else if (lines.touched.has(l)) first ??= l;
-      }
-      if (adds === to - from + 1) out.push({ node: n, change: "added", line: from });
-      else if (first !== undefined) out.push({ node: n, change: "changed", line: first });
-    }
-    // in file order: a component before the functions inside it
-    return out.sort((a, b) => a.node.loc!.line - b.node.loc!.line);
-  }, [lines, key, snapshot, f.path]);
+  return useMemo(() => (!lines || lines.key !== key ? undefined : changedDeclarations(snapshot, f.path, lines.lines)), [lines, key, snapshot, f.path]);
 }

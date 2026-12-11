@@ -133,3 +133,40 @@
 .rae-scm__bar-btn:disabled { cursor: default; opacity: 0.45; }
 .rae-scm__bar-btn[data-confirm] { color: white; border-color: transparent; background: var(--chakra-colors-diff-removed-solid, var(--chakra-colors-diff-removed-fg)); }
 .rae-scm__bar-btn:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); }
+
+/* Show all changes (ChangesModal.tsx): the button in the Changes view, then the read-only window. */
+.rae-scm__showall { all: unset; box-sizing: border-box; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; margin: 2px 8px 6px 10px; height: 24px; border-radius: 4px; border: 1px solid var(--chakra-colors-border-emphasized); font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg); }
+.rae-scm__showall:hover { background: var(--chakra-colors-bg-muted); }
+.rae-scm__showall:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); }
+.rae-scm__showall > svg { color: var(--chakra-colors-fg-subtle); }
+
+.rae-allch { display: flex; flex: 1; min-height: 0; width: 100%; border-top: 1px solid var(--chakra-colors-border); }
+.rae-allch__side { width: 300px; flex-shrink: 0; overflow: auto; border-right: 1px solid var(--chakra-colors-border); padding: 6px 0; background: var(--chakra-colors-bg-subtle); }
+.rae-allch__main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.rae-allch__bar { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--chakra-colors-border); }
+.rae-allch__scope { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; font: 600 calc(13px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); color: var(--chakra-colors-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rae-allch__n { font: calc(12px * var(--rae-text-scale, 1)) var(--chakra-fonts-body); color: var(--chakra-colors-fg-muted); }
+.rae-allch__legend { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); white-space: nowrap; }
+.rae-allch__legend .rae-stack__change + .rae-stack__change, .rae-allch__legend .rae-stack__change:nth-of-type(2) { margin-left: 8px; }
+.rae-allch__view { flex: 1; min-height: 0; display: flex; position: relative; }
+.rae-allch__note { margin: auto; display: inline-flex; align-items: center; gap: 8px; color: var(--chakra-colors-fg-muted); font-size: calc(13px * var(--rae-text-scale, 1)); padding: 24px; text-align: center; }
+.rae-allch__scroll { flex: 1; min-width: 0; overflow: auto; }
+.rae-allch__lead { margin: 10px 14px 6px; }
+.rae-allch__dim { font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-subtle); white-space: nowrap; }
+.rae-allch__folder { padding: 8px 10px 2px 12px; font-family: var(--chakra-fonts-mono); text-transform: none; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rae-tree .rae-allch__row { padding-left: 10px; padding-right: 10px; }
+.rae-tree .rae-allch__row.rae-scm__el { padding-left: 34px; }
+.rae-tree .rae-allch__row[data-on] { background: color-mix(in oklab, var(--chakra-colors-selection-solid) 18%, transparent); }
+.rae-allch__row[data-gone] .rae-tree__name { text-decoration: line-through; }
+.rae-allch__tree .rae-scm__counts { margin-left: auto; display: inline-flex; gap: 6px; }
+
+.rae-allch__diagram { flex: 1; min-width: 0; position: relative; display: flex; flex-direction: column; }
+.rae-allch__diagram .react-flow { flex: 1; }
+.rae-allch__tools { position: absolute; z-index: 5; top: 8px; left: 10px; display: flex; align-items: center; gap: 12px; padding: 4px 8px; border-radius: 6px; background: var(--chakra-colors-bg-panel, var(--chakra-colors-bg)); border: 1px solid var(--chakra-colors-border); font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); }
+.rae-allch__check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+/* read only: the cards' own buttons (add relations, open code…) act on the main diagram, so they're off here */
+.rae-allch__diagram .react-flow__node * { pointer-events: none !important; }
+.rae-allch__diagram .rae-icon-btn, .rae-allch__diagram .rae-contains, .rae-allch__diagram .rae-node-actions { display: none !important; }
+/* drawn for context, not changed */
+.rae-allch__diagram .react-flow__node.rae-allch__context { opacity: 0.5; }
+.rae-rtree__row[data-dim] .rae-rtree__name { color: var(--chakra-colors-fg-muted); font-weight: 400; }
