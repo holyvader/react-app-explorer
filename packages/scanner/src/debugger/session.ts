@@ -273,7 +273,8 @@ export class ScriptSession {
   // ── pausing ───────────────────────────────────────────────────────────────────────────────────
   private async onPaused(p: Record<string, unknown>) {
     const callFrames = (p.callFrames ?? []) as CdpCallFrame[];
-    const hit = ((p.hitBreakpoints ?? []) as string[]).map((id) => this.byCdp.get(id)).find(Boolean);
+    const hits = (p.hitBreakpoints ?? []) as string[];
+    const hit = hits.map((id) => this.byCdp.get(id)).find(Boolean);
     const reason = String(p.reason ?? "other");
     const exception = reason === "exception" || reason === "promiseRejection";
     // A step that stopped in code with no source (a bundler's glue between modules, a package's code
@@ -282,7 +283,7 @@ export class ScriptSession {
     // VS Code: a server stops in whatever runs next, its library frames folded in the call stack.)
     const step = this.stepping;
     this.stepping = undefined;
-    if (step && step !== "pause" && !hit && !exception && this.smartSteps < SMART_STEPS && callFrames[0]) {
+    if (step && step !== "pause" && !hits.length && !exception && this.smartSteps < SMART_STEPS && callFrames[0]) {
       await this.rangeScript(callFrames[0].location.scriptId);
       const top = await this.frameOf(callFrames[0]);
       if (!(top.file && !top.library)) {
@@ -305,7 +306,8 @@ export class ScriptSession {
     }
     this.smartSteps = 0;
     const paused: DebugPaused = {
-      reason: hit ? "breakpoint" : exception ? "exception" : step === "pause" ? "debugCommand" : reason === "other" ? "step" : reason,
+      // (hit before its setBreakpoint answer came back: a breakpoint all the same)
+      reason: hit || hits.length ? "breakpoint" : exception ? "exception" : step === "pause" ? "debugCommand" : reason === "other" ? "step" : reason,
       frames,
       ...(hit ? { breakpoint: hit } : {}),
       ...(exception ? { exception: this.value(p.data as RemoteObject) } : {}),
