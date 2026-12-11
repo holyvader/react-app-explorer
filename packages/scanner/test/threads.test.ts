@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentRunning, agentStatus, parseAgentRequest, resolveTurn, runAgent, stopAgent, threadRunning, type AgentEvent } from "../src/agent.ts";
 import { historyFile } from "../src/agentHistory.ts";
-import { createThread, finishThread, historyTarget, readRecords, resolveThread, saveAttachment, sweepThreads, threadsRequest, type ThreadsCtx, updateTip } from "../src/threads.ts";
+import { createThread, finishThread, historyTarget, isIndexedRoot, isThreadBranch, readRecords, withRecords, resolveThread, saveAttachment, sweepThreads, threadsRequest, type ThreadsCtx, updateTip } from "../src/threads.ts";
 
 const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
@@ -216,6 +216,52 @@ describe("threads: worktrees (F2.1)", () => {
     expect(existsSync(join(stray, "tree"))).toBe(true);
     expect(existsSync(t.tree!)).toBe(false);
     expect(swept.removed.some((f) => f.endsWith(t.id))).toBe(true);
+  });
+
+  test("F2.1 an altered record never gets a non-rae/ branch deleted: the branch comes from the marker and must be rae/", async () => {
+    const r = repo("tamper");
+    git(r, "branch", "side");
+    const side = git(r, "rev-parse", "side");
+    const t = await createThread(ctx, r, "Tamper", true);
+    // the records file says the thread's branch is the user's `side`
+    await withRecords(ctx, r, (l) => {
+      const rec = l.find((x) => x.id === t.id)!;
+      rec.branch = "side";
+      rec.tip = side;
+    });
+    expect(await finishThread(ctx, r, t.id, "discard").catch((e) => e.status)).toBe(409);
+    expect(git(r, "rev-parse", "side")).toBe(side);
+    expect(existsSync(t.tree!)).toBe(true);
+    // the marker altered too (record and marker agree on a non-rae/ branch): still refused
+    const marker = join(t.tree!, "..", ".rae-thread");
+    writeFileSync(marker, JSON.stringify({ ...JSON.parse(readFileSync(marker, "utf8")), branch: "side" }));
+    for (const action of ["discard", "apply", "keep"] as const) expect(await finishThread(ctx, r, t.id, action).catch((e) => e.status)).toBe(409);
+    expect(git(r, "rev-parse", "side")).toBe(side);
+    // put right, the thread finishes and only its own rae/ branch goes
+    writeFileSync(marker, JSON.stringify({ ...JSON.parse(readFileSync(marker, "utf8")), branch: t.branch }));
+    await withRecords(ctx, r, (l) => {
+      const rec = l.find((x) => x.id === t.id)!;
+      rec.branch = t.branch;
+      rec.tip = t.base;
+    });
+    await finishThread(ctx, r, t.id, "discard");
+    expect(git(r, "branch", "--list", t.branch!)).toBe("");
+    expect(git(r, "rev-parse", "side")).toBe(side);
+    expect(isThreadBranch("rae/x-abc123")).toBe(true);
+    for (const b of ["side", "main", "rae/", "rae", "raex/y", "rae/../main", undefined]) expect(isThreadBranch(b)).toBe(false);
+  });
+
+  test("F2.1 a thread is made only on a project the app has read (knownRoot), never on any folder such as /etc", async () => {
+    const r = repo("known");
+    const known: ThreadsCtx = { ...ctx, knownRoot: (d) => isIndexedRoot([{ rootDir: r }, {}], d) };
+    const post = (path: string, isolated: boolean) => threadsRequest("", "POST", new URLSearchParams(), "application/json", { path, title: "x", isolated }, known);
+    expect((await post("/etc", false)).status).toBe(400);
+    expect((await post(tmp, false)).status).toBe(400);
+    expect((await post(join(r, "src"), false)).status).toBe(400);
+    expect((await post(join(r, "src"), true)).status).toBe(400);
+    expect(readRecords(known, "/etc")).toEqual([]);
+    expect((await post(r, false)).status).toBe(200);
+    expect((await post(join(r, "src", ".."), true)).status).toBe(200);
   });
 
   test("F2.1.j twenty concurrent writes: every change kept (mutex); past the limit, 409", async () => {

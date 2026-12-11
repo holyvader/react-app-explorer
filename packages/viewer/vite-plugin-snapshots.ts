@@ -9,7 +9,7 @@ import { dismissRun, followRun, listRuns, listScripts, runScript, stopRun } from
 import { startPreview } from "../scanner/src/preview/proxy.ts";
 import { freePort, portListeners } from "../scanner/src/ports.ts";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, resolveTurn, runAgent, stopAgent, threadRunning } from "../scanner/src/agent.ts";
-import { historyTarget, sweepThreads, threadsRequest, THREADS_BODY_MAX, threadsRootFor, type ThreadsCtx } from "../scanner/src/threads.ts";
+import { historyTarget, isIndexedRoot, sweepThreads, threadsRequest, THREADS_BODY_MAX, threadsRootFor, type ThreadsCtx } from "../scanner/src/threads.ts";
 import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot, refreshWithDiff } from "../scanner/src/sessionDiff.ts";
 import { libraryRequest } from "../scanner/src/agentLibrary.ts";
@@ -123,7 +123,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
   };
 
   // Claude threads: worktrees in the temp folder (RAE_THREADS_DIR), records and attachments beside the snapshots
-  const threadsCtx: ThreadsCtx = { threadsRoot: threadsRootFor(dirname(dir), false), dataDir: dirname(dir), running: threadRunning, workingIn: (d) => !!agentRunning(d) };
+  const threadsCtx: ThreadsCtx = { threadsRoot: threadsRootFor(dirname(dir), false), dataDir: dirname(dir), running: threadRunning, workingIn: (d) => !!agentRunning(d), knownRoot: (d) => isIndexedRoot(listIndex(), d) };
   void sweepThreads(threadsCtx).catch(() => {});
   const libraryBusy = (body: unknown) => {
     const p = (body as { path?: unknown } | undefined)?.path;

@@ -29,6 +29,8 @@ export interface ThreadsCtx {
   /** A turn runs in that thread / anywhere in that folder (both refuse to finish). */
   running?: (root: string, thread: string) => boolean;
   workingIn?: (dir: string) => boolean;
+  /** The folders a thread may be made on: the projects the app has read (its snapshot index). */
+  knownRoot?: (dir: string) => boolean;
 }
 
 export const MAX_THREADS = 12;
@@ -54,6 +56,17 @@ const inside = (root: string, p: string) => {
   return r === "" || (!r.startsWith("..") && !isAbsolute(r));
 };
 export const isInside = (root: string, p: string) => inside(real(root), real(p));
+
+/** Whether `dir` is the root of a project in the snapshot index (`ThreadsCtx.knownRoot` for both servers). */
+export const isIndexedRoot = (entries: readonly object[], dir: string) => {
+  const d = real(dir);
+  return entries.some((e) => {
+    const r = (e as { rootDir?: unknown }).rootDir;
+    return typeof r === "string" && real(r) === d;
+  });
+};
+/** The only branches a thread's worktree is on, and the only ones Apply / Discard ever delete. */
+export const isThreadBranch = (b: unknown): b is string => typeof b === "string" && b.startsWith("rae/") && b.length > 4 && isBranchName(b);
 
 /** No symlink from `root` down to `p` (each existing level checked with lstat). */
 export function noSymlinks(root: string, p: string): boolean {
@@ -160,6 +173,7 @@ export async function createThread(ctx: ThreadsCtx, path: string, title: string,
   const rootDir = real(path);
   if (!existsSync(rootDir) || !statSync(rootDir).isDirectory()) throw new HttpError(400, `Not a folder: ${path}`);
   if (resolveThread(ctx, rootDir)) throw new HttpError(400, "A thread's own folder can't have threads of its own");
+  if (ctx.knownRoot && !ctx.knownRoot(rootDir)) throw new HttpError(400, `Not a project the app has read: ${path}`);
   const full = (l: ThreadRecord[]) => l.filter((t) => !t.archived).length >= MAX_THREADS;
   const limit = () => new HttpError(409, `At most ${MAX_THREADS} threads per project: finish one first`);
   if (full(readRecords(ctx, rootDir))) throw limit();
@@ -284,6 +298,10 @@ export async function finishThread(ctx: ThreadsCtx, path: string, id: string, ac
   const folder = dirname(rec.tree);
   const m = readMarker(folder);
   if (!m || m.id !== id) throw new HttpError(409, "The thread's folder isn't ours any more: nothing was touched");
+  // the branch is the one the app made, as the marker beside the tree says, and always a rae/ one:
+  // an altered record never gets another branch moved or deleted
+  if (!isThreadBranch(m.branch) || m.branch !== rec.branch) throw new HttpError(409, "The thread's branch isn't one the app made: nothing was touched");
+  const branch = m.branch;
   const lost = !existsSync(rec.tree);
   let note: string | undefined;
   if (!lost) await stopRunsIn(real(rec.tree));
@@ -317,22 +335,22 @@ export async function finishThread(ctx: ThreadsCtx, path: string, id: string, ac
     } else note = "Nothing to apply: the thread changed nothing";
   }
   // moved since the app last saw it (a commit made in the tree after a turn, an update-ref): left as it is
-  if (action === "keep" && !lost && head !== (rec.tip ?? rec.base)) throw new HttpError(409, `${rec.branch} moved: kept as it is`);
+  if (action === "keep" && !lost && head !== (rec.tip ?? rec.base)) throw new HttpError(409, `${branch} moved: kept as it is`);
   if (action === "keep" && !lost && result !== head) {
     try {
-      await git(m.repo, ["update-ref", `refs/heads/${rec.branch}`, result, head]);
+      await git(m.repo, ["update-ref", `refs/heads/${branch}`, result, head]);
     } catch {
-      throw new HttpError(409, `${rec.branch} moved: kept as it is`);
+      throw new HttpError(409, `${branch} moved: kept as it is`);
     }
   }
   if (!lost) await removeTree(ctx, folder);
   else await removeTree(ctx, folder).catch(() => false);
   if (action !== "keep") {
     // the branch goes only if it is where the app left it and no other worktree has it (A13, A26)
-    const tip = (await git(m.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${rec.branch}`]).catch(() => "")).trim();
-    const elsewhere = (await listedWorktrees(m.repo))?.some((w) => w.branch === rec.branch);
-    if (tip && tip === rec.tip && (lost || tip === head) && !elsewhere) await git(m.repo, ["update-ref", "-d", `refs/heads/${rec.branch}`, tip]);
-    else if (tip) note = `${rec.branch} has commits the thread didn't make: kept as it is`;
+    const tip = (await git(m.repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).catch(() => "")).trim();
+    const elsewhere = (await listedWorktrees(m.repo))?.some((w) => w.branch === branch);
+    if (tip && tip === rec.tip && (lost || tip === head) && !elsewhere) await git(m.repo, ["update-ref", "-d", `refs/heads/${branch}`, tip]);
+    else if (tip) note = `${branch} has commits the thread didn't make: kept as it is`;
     rmSync(attachmentsDir(ctx, root, id), { recursive: true, force: true });
   }
   await withRecords(ctx, root, (l) => {
