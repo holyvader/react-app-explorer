@@ -172,9 +172,19 @@ app.on("web-contents-created", (_e, contents) => {
 app.whenReady().then(() => {
   const { session } = require("electron");
   session.defaultSession.setPermissionRequestHandler((_contents, permission, callback, details) => {
+    // a screenshot of the live preview: the viewer's own top frame only (setDisplayMediaRequestHandler below picks the source)
+    if (permission === "display-capture") return callback(!!details.isMainFrame && isOwnPage(details.requestingUrl ?? ""));
     callback(ALLOWED_PERMISSIONS.has(permission) && isLoopback(details.requestingUrl ?? ""));
   });
   session.defaultSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => ALLOWED_PERMISSIONS.has(permission) && isLoopback(requestingOrigin));
+  // Live preview screenshots (viewer lib/previewShot.ts): the viewer itself — the window's top frame on
+  // the sidecar — may capture its own window, without a picker; nothing else (a previewed app in its
+  // frame, another page) can capture anything
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    const frame = request.frame;
+    if (frame && !frame.parent && isOwnPage(frame.url) && !request.audioRequested) callback({ video: frame });
+    else callback({});
+  });
   buildMenu();
   createWindow();
 });

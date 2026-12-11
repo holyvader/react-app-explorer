@@ -90,3 +90,21 @@ export async function loadFileLines(rootDir: string, sha: string, f: GitStatusFi
 export function fileNodeOf(snapshot: Snapshot, path: string): GraphNode | undefined {
   return Object.values(snapshot.nodes).find((n) => n.filePath === path && (n.kind === "module" || !!n.file));
 }
+
+/**
+ * Every declaration the working tree's changes touch (the Changes view's files against `sha`, HEAD or
+ * the merge-base): id → added / changed. A file that can't be read counts as unchanged.
+ */
+export async function changedInWorkingTree(snapshot: Snapshot, sha: string, files: GitStatusFile[]): Promise<Map<string, ElementChange>> {
+  const out = new Map<string, ElementChange>();
+  await Promise.all(
+    files.map(async (f) => {
+      try {
+        for (const e of changedDeclarations(snapshot, f.path, await loadFileLines(snapshot.rootDir, sha, f))) out.set(e.node.id, e.change);
+      } catch {
+        /* unchanged, as far as this knows */
+      }
+    }),
+  );
+  return out;
+}

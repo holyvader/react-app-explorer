@@ -867,7 +867,33 @@ export type PreviewFromPage =
   /** A right-click on a component: the viewer's menu for it, at that point in the frame. */
   | { rae: "preview"; type: "menu"; id: number; x: number; y: number }
   /** The component under the pointer while picking, its box in the frame (none: left): the viewer's tooltip. */
-  | { rae: "preview"; type: "hover"; id?: number; rect?: { left: number; top: number; width: number; bottom: number } };
+  | { rae: "preview"; type: "hover"; id?: number; rect?: { left: number; top: number; width: number; bottom: number } }
+  /**
+   * A screenshot step done (`PreviewShotStep`). `begin`: the region to capture in page coordinates
+   * (none: nothing of it on the page), the page's scroll and its viewport (CSS px). `scroll`: where the
+   * page really is now (it can't scroll past its end). `end`: put back.
+   */
+  | { rae: "preview"; type: "shot"; req: number; region?: PreviewBox; scroll: { x: number; y: number }; view: { w: number; h: number } };
+
+/** A box in CSS px. */
+export interface PreviewBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/**
+ * The viewer takes a screenshot of the page in steps: `begin` (what: the visible area, the whole page,
+ * instances by id; `outline`: the only marks drawn meanwhile, the changed components'), then `scroll`
+ * to each slice of a region taller than the viewport, then `end` (the page's scroll, fixed elements
+ * and marks as they were). The pixels come from the viewer's own capture of the window.
+ */
+export type PreviewShotStep =
+  | { op: "begin"; what: "view" | "page" | "ids"; ids?: number[]; outline?: PreviewMark[] }
+  /** `first`: the whole page's top slice, which keeps fixed and sticky elements (later ones hide them). */
+  | { op: "scroll"; y: number; first: boolean }
+  | { op: "end" };
 
 export type PreviewToPage =
   /** `labels`: names on changed components only, on every one, or on none (hover still names one). */
@@ -877,4 +903,6 @@ export type PreviewToPage =
   /** Flashes instances: `tone: "change"` in the diff colour (Claude's edits), `scroll: false` leaves the page where it is. */
   | { rae: "preview"; type: "highlight"; ids: number[]; tone?: "change"; scroll?: boolean }
   /** The element shown in the details: its instances outlined until another (none: `[]`). */
-  | { rae: "preview"; type: "select"; ids: number[] };
+  | { rae: "preview"; type: "select"; ids: number[] }
+  /** A screenshot's step (answered by a `shot` with the same `req`). */
+  | ({ rae: "preview"; type: "shot"; req: number } & PreviewShotStep);
