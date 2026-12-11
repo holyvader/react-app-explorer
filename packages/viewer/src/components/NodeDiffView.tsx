@@ -1,4 +1,4 @@
-import { Alert, Button, Flex, HStack, Spinner, Text, textPx } from "@rae/design-system";
+import { Alert, Button, Flex, SegmentedControl, Spinner, Text, textPx } from "@rae/design-system";
 import { IconInline, IconSplit } from "@rae/design-system/icons";
 import type { GraphNode, ReviewThread, Snapshot } from "@rae/schema";
 import { Fragment, useMemo, useState } from "react";
@@ -125,10 +125,15 @@ export function NodeDiffView({ node, snapshot }: NodeDiffViewProps) {
         <Button size="xs" variant="ghost" rounded="l2" onClick={() => setShowAll(!showAll)}>
           {showAll ? "Fold unchanged lines" : "Show all lines"}
         </Button>
-        <HStack gap="0" bg="bg.emphasized" rounded="l2" p="2px" role="radiogroup" aria-label="Diff view">
-          <ModeButton on={mode === "split"} onClick={() => pickMode("split")} icon={<IconSplit size={14} />} label="Split" />
-          <ModeButton on={mode === "inline"} onClick={() => pickMode("inline")} icon={<IconInline size={14} />} label="Inline" />
-        </HStack>
+        <SegmentedControl
+          label="Diff view"
+          value={mode}
+          onValueChange={(v) => pickMode(v as typeof mode)}
+          options={[
+            { value: "split", label: "Split", icon: <IconSplit size={14} /> },
+            { value: "inline", label: "Inline", icon: <IconInline size={14} /> },
+          ]}
+        />
       </Flex>
       {error && (
         <Alert status="error" title="Couldn't read the code">
@@ -158,15 +163,6 @@ export function NodeDiffView({ node, snapshot }: NodeDiffViewProps) {
 }
 
 /** One option of a few side by side (Split / Inline): the chosen one filled in the accent colour. */
-function ModeButton({ on, onClick, icon, label }: { on: boolean; onClick: () => void; icon?: React.ReactNode; label: string }) {
-  return (
-    <Button size="2xs" variant={on ? "solid" : "ghost"} colorPalette={on ? "accent" : undefined} rounded="l1" role="radio" aria-checked={on} onClick={onClick} gap="1.5">
-      {icon}
-      {label}
-    </Button>
-  );
-}
-
 function Fold({ count, cols, onExpand }: { count: number; cols: number; onExpand: () => void }) {
   return (
     <tr className="rae-cdiff__fold">

@@ -293,7 +293,7 @@ const root = await store<string>("s.snapshot.rootDir");
 if (!root.endsWith("react-app")) fail(`expected scanned react-app snapshot to be loaded, got "${root}"`);
 // The toolbar's View menu: the call tree (kept), then the render tree, then back.
 const pickView = async (name: string) => {
-  await page.getByRole("tablist", { name: "View" }).getByRole("tab", { name }).click();
+  await page.getByRole("radiogroup", { name: "View", exact: true }).first().getByRole("radio", { name }).click();
 };
 await pickView("Call tree");
 if ((await page.evaluate(() => localStorage.getItem("rae.viewMode"))) !== '"calls"') fail("the view should be kept in localStorage");
