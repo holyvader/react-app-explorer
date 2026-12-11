@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import type { Snapshot } from "@rae/schema";
 import { cleanAi, effectiveAi, readAi, writeAi } from "../src/lib/aiSettings.ts";
 import { type AgentItem, threadHooks, useAgent } from "../src/lib/agent.ts";
@@ -9,7 +9,9 @@ import { useExplorer } from "../src/store.ts";
 // a minimal localStorage (bun has none)
 const store = new Map<string, string>();
 (globalThis as { localStorage?: unknown }).localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() };
-// no server here: every request answers an empty object
+// no server here: every request answers an empty object (put back after: other files share the process)
+const realFetch = globalThis.fetch;
+afterAll(() => void (globalThis.fetch = realFetch));
 globalThis.fetch = (async () => new Response("{}", { headers: { "content-type": "application/json" } })) as unknown as typeof fetch;
 
 const snap = (rootDir: string) => ({ schemaVersion: 3, createdAt: "2026-12-10T00:00:00.000Z", rootDir, framework: "react", stats: { files: 0, durationMs: 1, phases: {}, cacheHits: 0, types: false }, nodes: {}, edges: [] }) as unknown as Snapshot;
