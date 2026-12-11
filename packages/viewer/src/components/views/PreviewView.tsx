@@ -345,6 +345,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   }, [debugOn, proxyUrl]);
   useEffect(() => () => setDebugPreview(undefined), []);
   const pausedAt = useDebugger((s) => (s.status?.paused ? (s.status.paused.frames[s.frame] ?? s.status.paused.frames[0]) : undefined));
+  const pausedOnServer = useDebugger((s) => s.status?.paused?.where === "server");
   useEffect(() => {
     if (debugOn) publishRenders(matched);
   }, [debugOn, matched]);
@@ -668,9 +669,10 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       )}
       {pausedAt && (
         // over the page (not above it: the paused page can't lay itself out again)
-        <div className="rae-pausedbar" role="status" style={{ top: (frame.current?.offsetTop ?? 0) + 8 }}>
+        <div className="rae-pausedbar" role="status" style={{ top: (frame.current?.offsetTop ?? 0) + 8 }} title={pausedOnServer ? "The dev server is paused: the page waits for its answer" : undefined}>
           <span className="rae-pausedbar__text">
-            Paused in {pausedAt.name}
+            {pausedOnServer ? "Server paused in " : "Paused in "}
+            {pausedAt.name}
             {pausedAt.file ? ` (${shortSite(pausedAt.file, pausedAt.line)})` : ""}
           </span>
           <ActionIconButton label="Resume (F8)" icon={<IconResume />} size="2xs" onClick={() => debugCommand("resume")} />

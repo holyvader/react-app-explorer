@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { DebugEvent } from "@rae/schema";
 import type { CdpMessage, Transport } from "../src/debugger/cdp.ts";
-import { conditionOf, debugRequest, followDebug, setTransport, toValue } from "../src/debugger/index.ts";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { conditionOf, debugRequest, followDebug, setServerTransport, setTransport, toValue } from "../src/debugger/index.ts";
 import { previews } from "../src/preview/proxy.ts";
 import { generatedFor, type SourceMap } from "../src/preview/sourceMap.ts";
 import { breakAt } from "../src/preview/frames.ts";
@@ -260,5 +264,202 @@ describe("a debugging session on the preview's frame", () => {
     expect(b.sent.some((m) => m.method === "Target.attachToTarget")).toBe(false);
     expect(b.sent.some((m) => m.method === "Debugger.enable" && m.sessionId === "S9")).toBe(true);
     await debugRequest({ op: "detach" });
+  });
+});
+
+describe("the dev server's Node processes (option C)", () => {
+  /** A Node inspector: answers what a session asks, records it, and can be made to send events. */
+  function fakeNode() {
+    const sent: CdpMessage[] = [];
+    let push: (m: CdpMessage) => void = () => {};
+    let closed: (why: string) => void = () => {};
+    const answers: Record<string, (m: CdpMessage) => Record<string, unknown>> = {
+      "Debugger.setBreakpoint": (m) => {
+        const loc = m.params!.location as { scriptId: string; lineNumber: number; columnNumber: number };
+        return { breakpointId: `node-${loc.lineNumber}`, actualLocation: loc };
+      },
+      "Debugger.evaluateOnCallFrame": () => ({ result: { type: "number", value: 2 } }),
+      "Runtime.getProperties": () => ({ result: [{ name: "id", value: { type: "number", value: 1 } }] }),
+    };
+    const transport: Transport = {
+      send(m) {
+        sent.push(m);
+        const result = answers[m.method!]?.(m) ?? {};
+        queueMicrotask(() => push({ id: m.id, result }));
+      },
+      onMessage(fn) {
+        push = fn;
+      },
+      onClose(fn) {
+        closed = fn;
+      },
+      close() {},
+    };
+    return { transport, sent, event: (method: string, params: Record<string, unknown>) => push({ method, params }), close: (why: string) => closed(why) };
+  }
+
+  test("each process a Debug run starts is attached; breakpoints bind in the project's scripts, pauses and console are the server's", async () => {
+    const root = mkdtempSync(join(tmpdir(), "rae-node-"));
+    mkdirSync(join(root, "lib"));
+    writeFileSync(join(root, "lib", "users.js"), "export function getUser(id) {\n  return USERS.find((u) => u.id === id);\n}\n");
+    const fileUrl = pathToFileURL(join(root, "lib", "users.js")).href;
+    const node = fakeNode();
+    setServerTransport(async () => node.transport);
+    // the debugger's hooks, as scripts.ts calls them for a Debug run (another test may have swapped them)
+    const hooks = (globalThis as { __raeInspectorHooks?: { add: (u: string, d: string) => void; remove: (u: string) => void } }).__raeInspectorHooks!;
+    const events: DebugEvent[] = [];
+    const stop = followDebug((e) => events.push(e));
+    try {
+      await debugRequest({ op: "breakpoints", root, list: [{ id: "srv1", file: "lib/users.js", line: 2, enabled: true }] });
+      hooks.add("ws://127.0.0.1:1/x", root);
+      await tick(50);
+      expect(node.sent.some((m) => m.method === "Debugger.enable")).toBe(true);
+      const bb = node.sent.find((m) => m.method === "Debugger.setBlackboxPatterns");
+      expect((bb!.params!.patterns as string[]).some((p) => new RegExp(p).test("node:internal/process/task_queues"))).toBe(true);
+
+      // the project's script gets the breakpoint (no map: its own lines); a package's doesn't
+      node.event("Debugger.scriptParsed", { scriptId: "9", url: fileUrl });
+      node.event("Debugger.scriptParsed", { scriptId: "10", url: pathToFileURL(join(root, "node_modules", "x", "index.js")).href });
+      node.event("Debugger.scriptParsed", { scriptId: "11", url: "node:internal/main" });
+      await tick(50);
+      const set = node.sent.filter((m) => m.method === "Debugger.setBreakpoint");
+      expect(set.map((m) => m.params!.location)).toEqual([{ scriptId: "9", lineNumber: 1, columnNumber: 0 }]);
+      let status = ((await debugRequest({ op: "status" })).body as { servers?: { key: string; scripts: number }[]; bindings: { id: string; bound: boolean }[] });
+      const key = status.servers![0]!.key;
+      expect(status.servers![0]!.scripts).toBe(1);
+      expect(status.bindings.find((b) => b.id === "srv1")?.bound).toBe(true);
+
+      // a pause: the server's, its ids carry the process's key
+      node.event("Debugger.paused", {
+        reason: "other",
+        hitBreakpoints: ["node-1"],
+        callFrames: [{ callFrameId: "cf1", functionName: "getUser", location: { scriptId: "9", lineNumber: 1, columnNumber: 2 }, scopeChain: [{ type: "local", object: { type: "object", objectId: "o1", description: "Object" } }] }],
+      });
+      await tick();
+      const paused = events.findLast((e) => e.type === "paused") as Extract<DebugEvent, { type: "paused" }>;
+      expect(paused.paused).toMatchObject({ reason: "breakpoint", where: "server", breakpoint: "srv1" });
+      expect(paused.paused.frames[0]).toMatchObject({ id: `${key}|cf1`, name: "getUser", file: "lib/users.js", line: 2 });
+      expect(paused.paused.frames[0]!.scopes[0]!.value).toEqual({ t: "more", hint: "Object", ref: `${key}|o1` });
+
+      // evaluate, properties and stepping go to that process, with its own ids
+      expect((await debugRequest({ op: "evaluate", expression: "id + 1", frame: `${key}|cf1` })).body).toEqual({ value: { t: "number", v: 2 } });
+      expect(node.sent.findLast((m) => m.method === "Debugger.evaluateOnCallFrame")!.params!.callFrameId).toBe("cf1");
+      expect((await debugRequest({ op: "properties", ref: `${key}|o1` })).body).toEqual({ entries: [["id", { t: "number", v: 1 }]] });
+      expect(node.sent.findLast((m) => m.method === "Runtime.getProperties")!.params!.objectId).toBe("o1");
+      await debugRequest({ op: "stepOver" });
+      expect(node.sent.some((m) => m.method === "Debugger.stepOver")).toBe(true);
+      node.event("Debugger.resumed", {});
+      await tick();
+      expect(events.at(-1)).toEqual({ type: "resumed" });
+
+      // the framework's own exceptions (nothing of the project's on the stack) go on by themselves
+      const resumes = node.sent.filter((m) => m.method === "Debugger.resume").length;
+      const before = events.length;
+      node.event("Debugger.paused", { reason: "exception", data: { type: "object", description: "NEXT_NOT_FOUND" }, callFrames: [{ callFrameId: "cf2", functionName: "notFound", location: { scriptId: "10", lineNumber: 0 }, scopeChain: [] }] });
+      await tick();
+      expect(node.sent.filter((m) => m.method === "Debugger.resume").length).toBe(resumes + 1);
+      expect(events.slice(before).some((e) => e.type === "paused")).toBe(false);
+
+      // console: the project's lines are the server's; the server talking about itself isn't relayed
+      node.event("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "✓ Ready" }], stackTrace: { callFrames: [{ url: pathToFileURL(join(root, "node_modules", "next", "x.js")).href, lineNumber: 3, columnNumber: 0 }] } });
+      node.event("Runtime.consoleAPICalled", {
+        type: "log",
+        args: [{ type: "string", value: "getUser" }],
+        stackTrace: { callFrames: [{ url: pathToFileURL(join(root, "node_modules", "next", "console.js")).href, lineNumber: 3, columnNumber: 0 }, { url: fileUrl, lineNumber: 1, columnNumber: 2 }] },
+      });
+      await tick();
+      const logs = events.filter((e) => e.type === "console").map((e) => (e as Extract<DebugEvent, { type: "console" }>).entry);
+      expect(logs.some((l) => l.args[0]?.t === "string" && l.args[0].v === "✓ Ready")).toBe(false);
+      expect(logs.find((l) => l.args[0]?.t === "string" && l.args[0].v === "getUser")).toMatchObject({ source: "server", at: { file: "lib/users.js", line: 2 } });
+
+      // the process ended (its socket closed): gone, its breakpoints no longer bound
+      node.close("exit");
+      await tick();
+      status = (await debugRequest({ op: "status" })).body as typeof status;
+      expect(status.servers).toBeUndefined();
+      expect(status.bindings.find((b) => b.id === "srv1")?.bound).toBe(false);
+    } finally {
+      stop();
+      await debugRequest({ op: "breakpoints", list: [] });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("light until needed: no console or async stacks in a process without the project's code; rebuilt chunks read again; steps skip sourceless glue", async () => {
+    const root = mkdtempSync(join(tmpdir(), "rae-node-"));
+    mkdirSync(join(root, "lib"));
+    writeFileSync(join(root, "lib", "a.js"), "export function a() {\n  return 1;\n}\n");
+    const fileUrl = pathToFileURL(join(root, "lib", "a.js")).href;
+    const node = fakeNode();
+    setServerTransport(async () => node.transport);
+    const hooks = (globalThis as { __raeInspectorHooks?: { add: (u: string, d: string) => void; remove: (u: string) => void } }).__raeInspectorHooks!;
+    const depth = () => node.sent.filter((m) => m.method === "Debugger.setAsyncCallStackDepth").map((m) => m.params!.maxDepth);
+    try {
+      await debugRequest({ op: "breakpoints", root, list: [] });
+      hooks.add("ws://127.0.0.1:2/y", root);
+      await tick(50);
+      // nothing to stop at: no async stacks; no project script yet: no Runtime (console) either
+      expect(depth()).toEqual([0]);
+      expect(node.sent.some((m) => m.method === "Runtime.enable")).toBe(false);
+      // packages and Turbopack's chunks of packages don't count as the project's
+      node.event("Debugger.scriptParsed", { scriptId: "1", url: pathToFileURL(join(root, ".next", "server", "chunks", "node_modules_next_dist_x.js")).href });
+      await tick();
+      expect(node.sent.some((m) => m.method === "Runtime.enable")).toBe(false);
+      node.event("Debugger.scriptParsed", { scriptId: "2", url: fileUrl });
+      await tick(50);
+      expect(node.sent.some((m) => m.method === "Runtime.enable")).toBe(true);
+
+      // a breakpoint turns async stacks on; a logpoint alone wouldn't
+      await debugRequest({ op: "breakpoints", root, list: [{ id: "lp", file: "lib/a.js", line: 2, enabled: true, log: "1" }] });
+      expect(depth().at(-1)).toBe(0);
+      await debugRequest({ op: "breakpoints", root, list: [{ id: "b", file: "lib/a.js", line: 2, enabled: true }] });
+      expect(depth().at(-1)).toBe(16);
+
+      // the chunk rebuilt under the same URL, its line moved: bound again from the file as it is now
+      writeFileSync(join(root, "lib", "a.js"), "// moved\nexport function a() {\n  return 1;\n}\n");
+      node.event("Debugger.scriptParsed", { scriptId: "3", url: fileUrl });
+      await tick(50);
+      expect(node.sent.filter((m) => m.method === "Debugger.setBreakpoint").at(-1)!.params!.location).toMatchObject({ scriptId: "3" });
+
+      // a step that lands in code with no source steps on by itself
+      const status = (await debugRequest({ op: "status" })).body as { servers: { key: string }[] };
+      expect(status.servers.length).toBeGreaterThan(0);
+      node.event("Debugger.paused", { reason: "other", hitBreakpoints: ["node-1"], callFrames: [{ callFrameId: "c1", functionName: "a", location: { scriptId: "3", lineNumber: 1 }, scopeChain: [] }] });
+      await tick();
+      await debugRequest({ op: "stepInto" });
+      const steps = () => node.sent.filter((m) => m.method === "Debugger.stepInto").length;
+      const before = steps();
+      node.event("Debugger.paused", { reason: "other", callFrames: [{ callFrameId: "c2", functionName: "", location: { scriptId: "99", lineNumber: 5 }, scopeChain: [] }] });
+      await tick();
+      expect(steps()).toBe(before + 1);
+      // the project's line again: a real stop
+      node.event("Debugger.paused", { reason: "other", callFrames: [{ callFrameId: "c3", functionName: "a", location: { scriptId: "3", lineNumber: 2 }, scopeChain: [] }] });
+      await tick();
+      expect(steps()).toBe(before + 1);
+      expect(((await debugRequest({ op: "status" })).body as { paused?: { frames: { file?: string }[] } }).paused?.frames[0]?.file).toBe("lib/a.js");
+      await debugRequest({ op: "resume" });
+      hooks.remove("ws://127.0.0.1:2/y");
+    } finally {
+      await debugRequest({ op: "breakpoints", list: [] });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("blackboxed ranges (steps skip a bundle's glue)", () => {
+  test("positions flip between the project's code and the rest; the first interval is the project's", async () => {
+    const { decodeMap, ignoreRanges } = await import("../src/preview/sourceMap.ts");
+    // line 0: glue (no segments); line 1: own at col 0, glue (a no-source segment) from col 10; line 2: a package's
+    const raw = { version: 3, sources: ["app/a.ts", "node_modules/x/i.js"], mappings: ";AAAA,U;CCAA" };
+    const map = decodeMap(raw, "file:///p/x.js");
+    const own = (s: string) => s.endsWith("app/a.ts");
+    expect(ignoreRanges(map, own)).toEqual([
+      { lineNumber: 0, columnNumber: 0 },
+      { lineNumber: 1, columnNumber: 0 },
+      { lineNumber: 1, columnNumber: 10 },
+    ]);
+    // a no-source segment still reads as the code before it
+    const { lookup } = await import("../src/preview/sourceMap.ts");
+    expect(lookup(map, 1, 12)?.source).toContain("app/a.ts");
   });
 });

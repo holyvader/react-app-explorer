@@ -813,6 +813,10 @@ export interface RunSummary {
    * pnpm print "terminated by signal" and may still exit 0). Such a run failed unless Stop sent it.
    */
   signal?: string;
+  /** Started with the Node inspector on (Debug): its processes' breakpoints work. */
+  debug?: true;
+  /** The inspector addresses its Node processes printed (`ws://127.0.0.1:…`). */
+  inspectors?: string[];
 }
 
 /** A process listening on a TCP port (the Scripts console's "free the port"). */
@@ -974,6 +978,10 @@ export interface DebugPaused {
   exception?: LiveValue;
   /** A frame from an async parent (`await`, a timer): shown after a separator. */
   asyncFrom?: number;
+  /** Paused in a Node process of the dev server (option C), not in the preview's page. */
+  where?: "server";
+  /** Which server process, when there's more than one worth naming. */
+  label?: string;
 }
 
 export interface DebugConsoleEntry {
@@ -984,6 +992,19 @@ export interface DebugConsoleEntry {
   logpoint?: string;
   at?: { file: string; line: number };
   time: number;
+  /** Written by a Node process of the dev server (option C), not by the page. */
+  source?: "server";
+  sourceLabel?: string;
+}
+
+/** A Node process of the dev server the debugger is attached to (its inspector). */
+export interface DebugServer {
+  /** `s1`, `s2`… (call frame ids and refs of its pauses start with it). */
+  key: string;
+  /** Its inspector's WebSocket address. */
+  url: string;
+  /** Scripts of the project it has loaded (0: a helper process, a package manager). */
+  scripts: number;
 }
 
 export interface DebugStatus {
@@ -995,6 +1016,8 @@ export interface DebugStatus {
   paused?: DebugPaused;
   bindings: DebugBinding[];
   pauseOnExceptions: "none" | "uncaught" | "all";
+  /** The dev server's Node processes being debugged (a script run with Debug). */
+  servers?: DebugServer[];
 }
 
 export type DebugEvent =

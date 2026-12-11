@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { useExplorer } from "../store.ts";
 import { elementAtLine, openCode } from "./codeEditor.ts";
 import { showPanel, usePanel } from "./panel.ts";
+import { useScripts } from "./scripts.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 
 /*
@@ -12,7 +13,7 @@ import { readSetting, writeSetting } from "./settings.ts";
  * breakpoints (per project, in localStorage) and mirrors what the server says.
  */
 
-export type ConsoleFilter = "all" | "page" | "logpoints";
+export type ConsoleFilter = "all" | "page" | "server" | "logpoints";
 
 interface DebuggerState {
   status?: DebugStatus;
@@ -33,6 +34,8 @@ interface DebuggerState {
   preview?: string;
   /** The last command's error (shown in the panel). */
   error?: string;
+  /** Pause asked of a server that runs nothing now: it stops when it next runs code. */
+  pausing?: boolean;
 }
 
 const CONSOLE_MAX = 1000;
@@ -151,6 +154,7 @@ export function firstOwnFrame(p: DebugPaused): number {
 }
 
 function onPaused(p: DebugPaused) {
+  useDebugger.setState({ pausing: false });
   // the Debug tab comes up on a pause (its call stack and scope), as in any IDE
   const panel = usePanel.getState();
   if (!panel.open || panel.tab !== "debug") showPanel("debug");
@@ -219,7 +223,8 @@ async function attachWhenReady(origin: string) {
 let sendTimer: ReturnType<typeof setTimeout> | undefined;
 async function sendBreakpoints() {
   try {
-    await post("breakpoints", { list: useDebugger.getState().breakpoints });
+    // the project's folder: the dev server's processes find their files from it
+    await post("breakpoints", { list: useDebugger.getState().breakpoints, ...(rootNow() ? { root: rootNow() } : {}) });
   } catch (e) {
     fail(e);
   }
@@ -304,7 +309,14 @@ useExplorer.subscribe((s, prev) => {
 export type StepCommand = "resume" | "pause" | "stepOver" | "stepInto" | "stepOut";
 
 export function debugCommand(cmd: StepCommand) {
-  void post(cmd).catch(fail);
+  // a server stops only when it next runs code: say so meanwhile (the page stops at once)
+  const s = useDebugger.getState().status;
+  if (cmd === "pause" && !s?.paused && !s?.attached) useDebugger.setState({ pausing: true });
+  else if (cmd === "resume") useDebugger.setState({ pausing: false });
+  void post(cmd).catch((e) => {
+    useDebugger.setState({ pausing: false });
+    fail(e);
+  });
 }
 
 export function setPauseOnExceptions(state: DebugStatus["pauseOnExceptions"]) {
@@ -396,7 +408,8 @@ if (typeof window !== "undefined") {
     "keydown",
     (e) => {
       const s = useDebugger.getState();
-      if (!s.status?.attached || e.metaKey || e.ctrlKey || e.altKey) return;
+      // the page attached, or a server process (paused, or one to pause)
+      if (!s.status || !(s.status.attached || s.status.paused || s.status.servers?.length) || e.metaKey || e.ctrlKey || e.altKey) return;
       const paused = !!s.status.paused;
       const cmd: StepCommand | undefined =
         e.key === "F8" ? (paused ? "resume" : "pause") : !paused ? undefined : e.key === "F10" ? "stepOver" : e.key === "F11" ? (e.shiftKey ? "stepOut" : "stepInto") : undefined;
@@ -424,3 +437,40 @@ export function pausedReason(p: DebugPaused, list = useDebugger.getState().break
   if (p.reason === "debugCommand" || p.reason === "other") return "Paused";
   return `Paused (${p.reason})`;
 }
+
+/** What paused it, and where: the page (no word) or the dev server. */
+export function pausedWhere(p: DebugPaused, list?: DebugBreakpoint[]): string {
+  return p.where === "server" ? `${pausedReason(p, list).replace(/^Paused/, "Server paused")}` : pausedReason(p, list);
+}
+
+/* ——— the dev server (option C) ——— */
+
+/**
+ * The script serving the project (its dev server): the running one that printed an address (`dev`
+ * first), else a script named `dev`, else one whose name starts with it.
+ */
+export function serverScript(): { script: string; running: boolean; debug: boolean } | undefined {
+  const { runs, info } = useScripts.getState();
+  const names = Object.keys(info?.scripts ?? {});
+  const live = Object.values(runs).filter((r) => r.summary.status === "running" && r.summary.url);
+  const run = live.find((r) => r.summary.script === "dev") ?? live[0];
+  if (run) return { script: run.summary.script, running: true, debug: !!run.summary.debug };
+  const script = names.find((n) => n === "dev") ?? names.find((n) => /^dev\b/.test(n)) ?? names.find((n) => n === "start");
+  if (!script) return undefined;
+  const r = runs[script];
+  return { script, running: r?.summary.status === "running", debug: r?.summary.status === "running" && !!r.summary.debug };
+}
+
+/** (Re)starts the dev server with the Node inspector on (`on` false: without it). */
+export async function debugServer(on = true) {
+  const s = serverScript();
+  if (!s) return fail(new Error("No dev server script (dev / start) in this package.json"));
+  followDebugger();
+  await useScripts.getState().restart(s.script, { debug: on, reveal: false });
+}
+
+// A dev server running with the debugger (started here, or by another window): its pauses show in
+// this window too, Debug tab opened or not (a request hanging on a breakpoint must say why)
+useScripts.subscribe((s) => {
+  if (!following && Object.values(s.runs).some((r) => r.summary.debug && r.summary.status === "running")) followDebugger();
+});
