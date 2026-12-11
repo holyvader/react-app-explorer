@@ -1,4 +1,4 @@
-import { Modal, SegmentedControl, Spinner, useColorMode } from "@rae/design-system";
+import { Modal, Spinner, useColorMode } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight, IconFile, IconFiles } from "@rae/design-system/icons";
 import type { GitStatus, GitStatusFile, GraphNode, Snapshot } from "@rae/schema";
 import { applyNodeChanges, Background, BackgroundVariant, type Edge, type NodeChange, ReactFlow, ReactFlowProvider, useStore } from "@xyflow/react";
@@ -17,7 +17,8 @@ import { displayName } from "../../lib/displayName.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
 import { useGitStatus } from "../../lib/gitStatus.ts";
 import { usePersistentState } from "../../lib/settings.ts";
-import { useExplorer, useRelationFilter } from "../../store.ts";
+import { useExplorer, useRelationFilter, type ViewMode } from "../../store.ts";
+import { VIEWS } from "../../lib/views.tsx";
 import { RelationFilters } from "../canvas/CanvasChrome.tsx";
 import { useCanvasEdges } from "../canvas/edges.ts";
 import { EdgeLabelLayer } from "../canvas/edgeLabelLayer.ts";
@@ -32,6 +33,7 @@ import { ChangesCode } from "./ChangesCode.tsx";
 import "../canvas.css";
 import "../picker/picker.css";
 import "../views/views.css";
+import "../viewTabs.css";
 import "./git.css";
 
 /*
@@ -50,6 +52,8 @@ import "./git.css";
  */
 
 type ViewKind = "diagram" | "render" | "calls" | "code";
+/** The dialog's views, each as the app's own view of the same kind (its name and icon). */
+const CHANGE_VIEWS: [ViewKind, ViewMode][] = [["diagram", "diagram"], ["render", "tree"], ["calls", "calls"], ["code", "code"]];
 type Scope = { kind: "all" } | { kind: "file"; path: string } | { kind: "el"; id: string; path: string };
 
 const LETTER: Record<GitStatusFile["status"], string> = { modified: "M", added: "A", untracked: "U", deleted: "D", renamed: "R" };
@@ -164,17 +168,19 @@ function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: Gr
       </aside>
       <section className="rae-allch__main">
         <div className="rae-allch__bar">
-          <SegmentedControl
-            label="View"
-            value={view}
-            onValueChange={(v) => setView(v as ViewKind)}
-            options={[
-              { value: "diagram", label: "Diagram" },
-              { value: "render", label: "Render tree" },
-              { value: "calls", label: "Call tree" },
-              { value: "code", label: "Code" },
-            ]}
-          />
+          {/* the same switch as the views' in every editor strip (viewTabs.css), with their icons */}
+          <div className="rae-viewtabs rae-viewtabs--seg" role="radiogroup" aria-label="View">
+            {CHANGE_VIEWS.map(([value, of]) => {
+              const v = VIEWS.find((x) => x.value === of)!;
+              const on = value === view;
+              return (
+                <button key={value} type="button" role="radio" aria-checked={on} className="rae-viewtabs__tab" data-on={on || undefined} onClick={() => setView(value)}>
+                  {v.icon}
+                  <span className="rae-viewtabs__label">{v.label}</span>
+                </button>
+              );
+            })}
+          </div>
           <span className="rae-allch__scope" title="What the view shows: pick a file or an element on the left">
             {scopeLabel}
             <span className="rae-allch__n">{changedCount === 1 ? "1 element changed" : `${changedCount} elements changed`}</span>

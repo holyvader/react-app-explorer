@@ -11,11 +11,14 @@
    with the current view raised as a pill, so the switch never reads as one of the view's own (flat)
    tabs beside it; the current one named, the others an icon (name and key in the tooltip). D25's
    one tab shape is for tab strips; this is a switch, like the toolbar's (above). */
-.rae-viewtabs--strip { align-self: center; align-items: stretch; height: calc(26px * var(--rae-text-scale, 1)); margin: 0 10px 0 7px; padding: 2px; gap: 2px; background: var(--chakra-colors-bg-muted); border: 1px solid var(--chakra-colors-border); border-radius: 7px; }
-.rae-viewtabs--strip .rae-viewtabs__tab { height: auto; border-radius: 5px; padding: 0 7px; color: var(--chakra-colors-fg-subtle); }
-.rae-viewtabs--strip .rae-viewtabs__tab:hover { background: var(--chakra-colors-bg-emphasized); }
-.rae-viewtabs--strip .rae-viewtabs__tab[data-on] { padding: 0 9px; background: var(--chakra-colors-panel-bg); color: var(--chakra-colors-fg); box-shadow: 0 1px 2px rgb(0 0 0 / 0.22), 0 0 0 1px var(--chakra-colors-border-emphasized); }
+.rae-viewtabs--strip { margin: 0 10px 0 7px; }
+/* (`seg`: the same switch elsewhere, e.g. the All changes dialog's views, every view named) */
+:is(.rae-viewtabs--strip, .rae-viewtabs--seg) { align-self: center; align-items: stretch; height: calc(26px * var(--rae-text-scale, 1)); padding: 2px; gap: 2px; background: var(--chakra-colors-bg-muted); border: 1px solid var(--chakra-colors-border); border-radius: 7px; }
+:is(.rae-viewtabs--strip, .rae-viewtabs--seg) .rae-viewtabs__tab { height: auto; border-radius: 5px; padding: 0 7px; color: var(--chakra-colors-fg-subtle); }
+:is(.rae-viewtabs--strip, .rae-viewtabs--seg) .rae-viewtabs__tab:hover { background: var(--chakra-colors-bg-emphasized); }
+:is(.rae-viewtabs--strip, .rae-viewtabs--seg) .rae-viewtabs__tab[data-on] { padding: 0 9px; background: var(--chakra-colors-panel-bg); color: var(--chakra-colors-fg); box-shadow: 0 1px 2px rgb(0 0 0 / 0.22), 0 0 0 1px var(--chakra-colors-border-emphasized); }
 .rae-viewtabs--strip .rae-viewtabs__tab:not([data-on]) .rae-viewtabs__label { display: none; }
+.rae-viewtabs--seg .rae-viewtabs__tab:not([data-on]) .rae-viewtabs__label { display: inline; }
 /* the view's own tabs start after a hairline */
 .rae-viewtabs--strip + .rae-rtree__tablist { border-left: 1px solid var(--chakra-colors-border); }
 /* narrower: only the current view keeps its name */
