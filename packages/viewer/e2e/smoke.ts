@@ -406,7 +406,7 @@ await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__
 await page.keyboard.press("Control+g");
 await page.locator(".rae-codev__palette-input").fill("2");
 await page.keyboard.press("Enter");
-await page.waitForFunction(() => document.querySelector(".rae-codev .cm-activeLineGutter")?.textContent === "2", null, { timeout: 5000 }).catch(() => fail("⌃G should put the caret on the line"));
+await page.waitForFunction(() => document.querySelector(".rae-codev .cm-lineNumbers .cm-activeLineGutter")?.textContent === "2", null, { timeout: 5000 }).catch(() => fail("⌃G should put the caret on the line"));
 // JSX editing in Settings.tsx: after `<` and a letter, ⌃Space offers a component to import, its props
 // beside the list; picking it fills the required one (`label=""`); renaming a tag renames its
 // partner; typing `>` closes the tag. Then the file's text again (nothing is saved).
