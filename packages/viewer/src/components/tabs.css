@@ -10,8 +10,11 @@
 .rae-tabstrip[data-fade="left"] { mask-image: linear-gradient(to left, #000 calc(100% - 16px), transparent); }
 .rae-tabstrip[data-fade="both"] { mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
 .rae-ttab { all: unset; box-sizing: border-box; position: relative; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 0 10px; border-right: 1px solid var(--chakra-colors-border); font-size: calc(12px * var(--rae-text-scale, 1)); line-height: 1; color: var(--chakra-colors-fg-subtle); cursor: pointer; white-space: nowrap; transition: color var(--rae-dur-hover) ease, background-color var(--rae-dur-hover) ease; }
-.rae-ttab:hover { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-subtle); }
-.rae-ttab[aria-selected="true"] { background: var(--chakra-colors-panel-bg); color: var(--chakra-colors-fg); font-weight: 500; box-shadow: inset 0 1px 0 var(--chakra-colors-selection-solid), inset 1px 0 0 var(--chakra-colors-border); }
+/* the shape's hover and selected look, shared by every strip: these tabs, the view tabs in the editor
+   strip, the bottom panel's and the secondary sidebar's (D25: never an underline) */
+.rae-ttab:hover, .rae-viewtabs--strip .rae-viewtabs__tab:hover, .rae-bpanel__tab:hover, .rae-sidetabs__tab:hover { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-subtle); }
+.rae-ttab[aria-selected="true"], .rae-viewtabs--strip .rae-viewtabs__tab[data-on], .rae-bpanel__tab[aria-selected="true"], .rae-sidetabs__tab[aria-selected="true"] { background: var(--chakra-colors-panel-bg); color: var(--chakra-colors-fg); box-shadow: inset 0 1px 0 var(--chakra-colors-selection-solid), inset 1px 0 0 var(--chakra-colors-border); }
+.rae-ttab[aria-selected="true"] { font-weight: 500; }
 .rae-ttab:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--chakra-colors-selection-solid); }
 .rae-ttab__name { overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
 .rae-ttab__muted { color: var(--chakra-colors-fg-muted); }

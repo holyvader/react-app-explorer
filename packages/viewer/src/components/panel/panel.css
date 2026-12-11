@@ -15,7 +15,7 @@
 .rae-bpanel__resize { position: absolute; top: -3px; left: 0; right: 0; height: 6px; cursor: row-resize; z-index: 2; touch-action: none; }
 .rae-bpanel__resize:hover { background: var(--chakra-colors-selection-solid); opacity: 0.6; transition: opacity var(--rae-dur-hover) var(--rae-ease); }
 .rae-bpanel__bar { display: flex; align-items: center; gap: 4px; height: calc(30px * var(--rae-text-scale, 1)); padding: 0 6px 0 8px; flex-shrink: 0; }
-.rae-bpanel__tabs { display: flex; align-items: stretch; align-self: stretch; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.rae-bpanel__tabs { display: flex; align-items: stretch; align-self: stretch; gap: 0; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .rae-bpanel__tab {
   all: unset;
   display: flex;
@@ -32,7 +32,7 @@
   transition: color var(--rae-dur-hover) var(--rae-ease);
 }
 .rae-bpanel__tab:hover { color: var(--chakra-colors-fg); }
-.rae-bpanel__tab[aria-selected="true"] { color: var(--chakra-colors-fg); box-shadow: inset 0 -1px 0 var(--chakra-colors-selection-solid); }
+/* the selected tab: the shared tab shape (tabs.css, D25) */
 .rae-bpanel__tab:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); outline-offset: -1.5px; }
 .rae-bpanel__count { min-width: 16px; padding: 0 4px; border-radius: 8px; background: var(--chakra-colors-bg-emphasized); color: var(--chakra-colors-fg-muted); font: 500 calc(10.5px * var(--rae-text-scale, 1))/16px var(--chakra-fonts-mono); text-align: center; letter-spacing: 0; }
 .rae-bpanel__body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
