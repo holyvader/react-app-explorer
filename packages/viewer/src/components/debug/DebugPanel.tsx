@@ -27,8 +27,8 @@ import "./debug.css";
 
 /*
  * The bottom panel's Debug tab (DevTools' Sources sidebar + Console, VS Code's Run and Debug):
- * the toolbar (F8 resume / pause, F10 step over, F11 into, ⇧F11 out), then Call stack, Scope,
- * Watch and Breakpoints on the left, the page's console (its own logs and the logpoints', told
+ * the toolbar (F8 resume / pause, F10 step over, F11 into, ⇧F11 out), then Scope, Watch, Call
+ * stack and Breakpoints on the left, the page's console (its own logs and the logpoints', told
  * apart by a badge) with an input on the right.
  */
 export function DebugPanel() {
@@ -43,9 +43,10 @@ export function DebugPanel() {
         <Toolbar status={status} />
         <StatusLine status={status} error={error} on={on} preview={preview} />
         <div className="rae-dbg__sections">
-          {paused && <CallStack frames={paused.frames} asyncFrom={paused.asyncFrom} />}
+          {/* VS Code's order: the variables first, the stack after */}
           {paused && <Scope />}
           <Watch />
+          {paused && <CallStack frames={paused.frames} asyncFrom={paused.asyncFrom} />}
           <Breakpoints />
         </div>
       </div>
@@ -74,9 +75,9 @@ function Toolbar({ status }: { status?: DebugStatus }) {
         value={status?.pauseOnExceptions ?? "none"}
         disabled={!can}
         options={[
-          { value: "none", label: "Exceptions: go on" },
-          { value: "uncaught", label: "Exceptions: uncaught" },
-          { value: "all", label: "Exceptions: all" },
+          { value: "none", label: "Pause on exceptions: never" },
+          { value: "uncaught", label: "Pause on exceptions: uncaught" },
+          { value: "all", label: "Pause on exceptions: all" },
         ]}
         onValueChange={(v) => setPauseOnExceptions(v as DebugStatus["pauseOnExceptions"])}
       />
@@ -312,6 +313,9 @@ function Breakpoints() {
   );
 }
 
+/** Rows the console draws (the latest); the rest are kept, counted. */
+const SHOWN_MAX = 300;
+
 const LEVEL_LABEL: Record<DebugConsoleEntry["level"], string> = { log: "", info: "info", warn: "warning", error: "error", debug: "debug", result: "" };
 
 function Console() {
@@ -345,11 +349,12 @@ function Console() {
         </label>
         <ActionIconButton label="Clear the console" icon={<IconClear />} size="2xs" color="fg.subtle" onClick={clearConsole} />
       </div>
-      <ol className="rae-dbg__log" aria-label="Console" aria-live="polite">
+      <ol className="rae-dbg__log" aria-label="Console">
         {shown.length === 0 && (
           <li className="rae-dbg__muted rae-dbg__pad">{filter === "logpoints" ? "No logpoint has logged yet." : "The page's console.log, warnings and errors show here, with your logpoints."}</li>
         )}
-        {shown.map((e) => (
+        {shown.length > SHOWN_MAX && <li className="rae-dbg__muted rae-dbg__pad">{shown.length - SHOWN_MAX} earlier entries not shown</li>}
+        {shown.slice(-SHOWN_MAX).map((e) => (
           <li key={e.seq} className={`rae-dbg__entry rae-dbg__entry--${e.level}${e.logpoint ? " rae-dbg__entry--lp" : ""}`}>
             {e.logpoint && (
               <span className="rae-dbg__lpbadge" title="Logged by your logpoint, not by the page's code">

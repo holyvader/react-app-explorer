@@ -576,7 +576,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           onClick={() => setInspect(!inspect)}
         />
         <ActionIconButton
-          label={debugOn ? "Debug: on. Select a component to see its live props, hooks and renders in the details, and edit its props" : "Debug: see the live props, hooks and render counts of the component you select"}
+          label={debugOn ? "Debug: on. Select a component to see its live props, hooks and renders in the details, and edit its props. Breakpoints and logpoints from the Code view's gutter stop or log this page (Debug tab, ⌘J)" : "Debug: see the live props, hooks and render counts of the component you select, and stop at breakpoints set in the Code view's gutter"}
           icon={<IconDebug />}
           size="2xs"
           variant={debugOn ? "subtle" : "ghost"}
@@ -669,8 +669,10 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       {pausedAt && (
         // over the page (not above it: the paused page can't lay itself out again)
         <div className="rae-pausedbar" role="status" style={{ top: (frame.current?.offsetTop ?? 0) + 8 }}>
-          Paused in {pausedAt.name}
-          {pausedAt.file ? ` (${shortSite(pausedAt.file, pausedAt.line)})` : ""}
+          <span className="rae-pausedbar__text">
+            Paused in {pausedAt.name}
+            {pausedAt.file ? ` (${shortSite(pausedAt.file, pausedAt.line)})` : ""}
+          </span>
           <ActionIconButton label="Resume (F8)" icon={<IconResume />} size="2xs" onClick={() => debugCommand("resume")} />
           <ActionIconButton label="Step over (F10)" icon={<IconStepOver />} size="2xs" onClick={() => debugCommand("stepOver")} />
         </div>

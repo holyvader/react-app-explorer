@@ -36,7 +36,7 @@
 
 /* The bottom panel's Debug tab (DebugPanel) */
 .rae-dbg { display: flex; height: 100%; min-height: 0; font-size: calc(12px * var(--rae-text-scale, 1)); }
-.rae-dbg__side { width: 340px; flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--chakra-colors-border-subtle); }
+.rae-dbg__side { width: min(340px, 48%); flex-shrink: 0; display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--chakra-colors-border-subtle); }
 .rae-dbg__toolbar { display: flex; align-items: center; gap: 2px; padding: 4px 6px; border-bottom: 1px solid var(--chakra-colors-border-subtle); }
 .rae-dbg__toolbar select { max-width: 170px; }
 .rae-dbg__spacer { flex: 1; }
@@ -101,6 +101,8 @@
 .rae-bpfield__hint { color: var(--chakra-colors-fg-subtle); font-size: calc(10.5px * var(--rae-text-scale, 1)); }
 
 /* The paused bar over the live preview (PreviewView) */
-.rae-pausedbar { position: absolute; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 12px; border-radius: 6px; background: #fdf2d5; color: #6b4a00; border: 1px solid #f5a623; box-shadow: var(--chakra-shadows-md); font-size: calc(12px * var(--rae-text-scale, 1)); font-weight: 500; white-space: nowrap; }
+.rae-pausedbar { position: absolute; left: 50%; transform: translateX(-50%); z-index: 5; display: flex; align-items: center; gap: 4px; padding: 3px 4px 3px 12px; border-radius: 6px; background: #fdf2d5; color: #6b4a00; border: 1px solid #f5a623; box-shadow: var(--chakra-shadows-md); font-size: calc(12px * var(--rae-text-scale, 1)); font-weight: 500; white-space: nowrap; max-width: calc(100% - 16px); box-sizing: border-box; }
+.rae-pausedbar__text { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rae-pausedbar > :not(.rae-pausedbar__text) { flex-shrink: 0; }
 .rae-pausedbar button { color: #6b4a00; }
 .rae-dbg__verbose { display: inline-flex; align-items: center; gap: 4px; color: var(--chakra-colors-fg-muted); font-size: calc(11px * var(--rae-text-scale, 1)); cursor: pointer; }

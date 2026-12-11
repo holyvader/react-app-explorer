@@ -1,7 +1,7 @@
 import type { DebugBreakpoint, DebugConsoleEntry, DebugEvent, DebugPaused, DebugStatus, LiveValue } from "@rae/schema";
 import { create } from "zustand";
 import { useExplorer } from "../store.ts";
-import { openCode } from "./codeEditor.ts";
+import { elementAtLine, openCode } from "./codeEditor.ts";
 import { showPanel, usePanel } from "./panel.ts";
 import { readSetting, writeSetting } from "./settings.ts";
 
@@ -127,9 +127,21 @@ function onEvent(e: DebugEvent | { type: "ping" }) {
       if (s.status) useDebugger.setState({ status: { ...s.status, bindings: e.bindings } });
       return;
     case "console":
-      useDebugger.setState({ console: s.console.length >= CONSOLE_MAX ? [...s.console.slice(-CONSOLE_MAX + 1), e.entry] : [...s.console, e.entry] });
+      // a page that logs a lot: entries are taken in every 100 ms, not one render each
+      pending.push(e.entry);
+      flushTimer ??= setTimeout(flushConsole, 100);
       return;
   }
+}
+
+let pending: DebugConsoleEntry[] = [];
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
+function flushConsole() {
+  flushTimer = undefined;
+  if (!pending.length) return;
+  const all = [...useDebugger.getState().console, ...pending];
+  pending = [];
+  useDebugger.setState({ console: all.length > CONSOLE_MAX ? all.slice(-CONSOLE_MAX) : all });
 }
 
 /** The topmost frame in the project's own code (a pause inside React shows where your code called it). */
@@ -143,8 +155,23 @@ function onPaused(p: DebugPaused) {
   const panel = usePanel.getState();
   if (!panel.open || panel.tab !== "debug") showPanel("debug");
   const f = p.frames[firstOwnFrame(p)];
-  if (f?.file && f.line) revealFrame(f.file, f.line);
+  if (f?.file && f.line) {
+    revealFrame(f.file, f.line);
+    selectPaused(f.file, f.line);
+  }
   void refreshWatches();
+}
+
+/**
+ * The component (or function) paused in is selected: the details show its live values, the
+ * diagram, Render and Calls views mark it.
+ */
+function selectPaused(file: string, line: number) {
+  const ex = useExplorer.getState();
+  const snap = ex.snapshot;
+  if (!snap) return;
+  const id = elementAtLine(snap, file, line);
+  if (id && snap.nodes[id]?.kind !== "module" && ex.selectedId !== id) ex.select(id);
 }
 
 /**
@@ -287,7 +314,10 @@ export function setPauseOnExceptions(state: DebugStatus["pauseOnExceptions"]) {
 export function selectFrame(i: number) {
   useDebugger.setState({ frame: i });
   const f = useDebugger.getState().status?.paused?.frames[i];
-  if (f?.file && f.line) revealFrame(f.file, f.line);
+  if (f?.file && f.line) {
+    revealFrame(f.file, f.line);
+    selectPaused(f.file, f.line);
+  }
   void refreshWatches();
 }
 
@@ -306,6 +336,7 @@ export async function evaluateInConsole(expression: string) {
 }
 
 export function clearConsole() {
+  pending = [];
   useDebugger.setState({ console: [] });
   void post("clearConsole").catch(() => {});
 }

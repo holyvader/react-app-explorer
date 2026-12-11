@@ -77,6 +77,8 @@ const plainGet: GetText = async (url) => {
 
 export function createResolver(upstream: string, self: string, root: string, get: GetText = plainGet): Resolver {
   const maps = new Map<string, Promise<SourceMap | null>>();
+  /** The last URL seen per script path (without its query). */
+  const latest = new Map<string, string>();
   const selfOrigin = parsed(self)?.origin;
   const upstreamOrigin = parsed(upstream)?.origin;
   const realRoot = (() => {
@@ -136,6 +138,13 @@ export function createResolver(upstream: string, self: string, root: string, get
   const mapOf = (script: string): Promise<SourceMap | null> => {
     let p = maps.get(script);
     if (!p) {
+      // a module saved again (HMR's `?t=`, Vite's `?v=`): the older version's map is let go
+      const path = script.replace(/[?#].*$/, "");
+      if (path !== script || latest.has(path)) {
+        const before = latest.get(path);
+        if (before && before !== script) maps.delete(before);
+        latest.set(path, script);
+      }
       p = (async () => {
         const code = await readScript(script);
         if (code === undefined) return null;

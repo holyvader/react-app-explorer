@@ -206,6 +206,26 @@ describe("a debugging session on the preview's frame", () => {
     expect(logs.find((l) => !l.logpoint)?.args).toEqual([{ t: "string", v: "hello" }]);
     expect(logs.find((l) => l.logpoint)).toMatchObject({ logpoint: "lp", args: [{ t: "number", v: 5 }], at: { file: "src/A.tsx", line: 9 } });
 
+    // stepping skips libraries: the ignore list went with the attach
+    const bb = b.sent.find((m) => m.method === "Debugger.setBlackboxPatterns");
+    expect(bb?.params?.patterns).toContain("/node_modules/");
+    expect(new RegExp((bb!.params!.patterns as string[])[1]!).test("http://x/node_modules/.vite/deps/react-dom.js")).toBe(true);
+
+    // a resume lets go of what the pause handed out
+    b.event("Debugger.resumed", {}, "S1");
+    await tick();
+    expect(b.sent.some((m) => m.method === "Runtime.releaseObjectGroup" && m.params?.objectGroup === "rae-pause")).toBe(true);
+
+    // HMR: the module saved again is bound again, its old version forgotten
+    const before = b.sent.filter((m) => m.method === "Debugger.setBreakpoint").length;
+    b.event("Debugger.scriptParsed", { scriptId: "s1b", url: "http://localhost:4001/src/A.tsx?t=123" }, "S1");
+    await tick();
+    expect(b.sent.filter((m) => m.method === "Debugger.setBreakpoint").length).toBe(before + 2);
+    const removedBefore = b.sent.filter((m) => m.method === "Debugger.removeBreakpoint").length;
+    await debugRequest({ op: "breakpoints", list: [] });
+    // only the live version's breakpoints are taken out (the old script's were dropped with it)
+    expect(b.sent.filter((m) => m.method === "Debugger.removeBreakpoint").length - removedBefore).toBe(2);
+
     // a step goes to the browser in the frame's session
     await debugRequest({ op: "stepOver" });
     expect(b.sent.some((m) => m.method === "Debugger.stepOver" && m.sessionId === "S1")).toBe(true);

@@ -20,6 +20,10 @@ import { browserSocketUrl, Cdp, type CdpEvent, socketTransport, type Transport }
 /** A logpoint's mark, first in its console.log: the console entry is the logpoint's, not the page's. */
 const LOGPOINT = "⁣rae-lp:";
 const CONSOLE_MAX = 1000;
+/** Scripts stepping never stops in (regexes on their URLs). */
+export const BLACKBOX = ["/node_modules/", "/\\.vite/deps/", "/@vite/", "/@react-refresh", "/_next/static/chunks/(webpack|framework|main)", "__rae_preview"];
+/** What a pause hands out (scope objects, evaluated values): let go on resume, so the page can free them. */
+const PAUSE_GROUP = "rae-pause";
 
 type Listener = (e: DebugEvent) => void;
 
@@ -187,6 +191,8 @@ class Debugger {
   }
 
   private async setup(cdp: Cdp, sessionId: string, targetId: string) {
+    // the console says where a new page starts (a reload, the preview opened again)
+    if (this.console.length) this.pushConsole({ level: "info", args: [{ t: "string", v: "─── page loaded ───" }] });
     this.session = sessionId;
     this.target = targetId;
     this.scripts.clear();
@@ -197,6 +203,8 @@ class Debugger {
       cdp.send("Runtime.enable", {}, sessionId),
       cdp.send("Debugger.enable", {}, sessionId),
       cdp.send("Debugger.setAsyncCallStackDepth", { maxDepth: 16 }, sessionId),
+      // stepping skips libraries and the bundler's code (DevTools' ignore list, VS Code's skipFiles)
+      cdp.send("Debugger.setBlackboxPatterns", { patterns: BLACKBOX }, sessionId).catch(() => {}),
       cdp.send("Debugger.setPauseOnExceptions", { state: this.pauseOnExceptions }, sessionId),
     ]);
     // a target that waited for us (the preview opened while attached) goes on
@@ -293,6 +301,9 @@ class Debugger {
         if (this.urls.size > 5000) this.urls.clear();
         this.urls.set(id, url);
         if (!this.isPreviewUrl(url) || /\/node_modules\/|\/@vite\/|\/@react-refresh|__rae_preview/.test(url)) return;
+        // a module saved again (HMR's `?t=`): the old version's entry goes (it no longer runs)
+        const path = url.replace(/[?#].*$/, "");
+        for (const [oldId, sc] of this.scripts) if (oldId !== id && sc.url !== url && sc.url.replace(/[?#].*$/, "") === path) this.forgetScript(oldId);
         this.scripts.set(id, { url, bound: new Map() });
         await this.bindScript(id);
         return;
@@ -302,6 +313,7 @@ class Debugger {
       case "Debugger.paused":
         return this.onPaused(e.params);
       case "Debugger.resumed":
+        void this.cdp?.send("Runtime.releaseObjectGroup", { objectGroup: PAUSE_GROUP }, this.session).catch(() => {});
         if (this.paused) {
           this.paused = undefined;
           this.emit({ type: "resumed" });
@@ -333,6 +345,13 @@ class Debugger {
     for (const id of this.scripts.keys()) await this.bindScript(id);
     this.emit({ type: "bindings", bindings: [...this.bindings.values()] });
     return this.status();
+  }
+
+  private forgetScript(id: string) {
+    const sc = this.scripts.get(id);
+    if (!sc) return;
+    for (const cdpId of sc.bound.values()) this.byCdp.delete(cdpId);
+    this.scripts.delete(id);
   }
 
   private async unbind(bpId: string) {
@@ -464,7 +483,7 @@ class Debugger {
     if (!cdp || !this.session) throw new Error("Not attached to the preview");
     const r = await cdp.send<{ result: { name: string; value?: RemoteObject; get?: RemoteObject; enumerable?: boolean; isOwn?: boolean }[]; internalProperties?: { name: string; value?: RemoteObject }[] }>(
       "Runtime.getProperties",
-      { objectId: ref, ownProperties: true, accessorPropertiesOnly: false, generatePreview: false },
+      { objectId: ref, ownProperties: true, accessorPropertiesOnly: false, generatePreview: false, objectGroup: PAUSE_GROUP },
       this.session,
     );
     const out: [string, LiveValue][] = [];
@@ -481,8 +500,8 @@ class Debugger {
     const cdp = this.cdp;
     if (!cdp || !this.session) throw new Error("Not attached to the preview");
     const r = frame
-      ? await cdp.send<{ result: RemoteObject; exceptionDetails?: { exception?: RemoteObject; text: string } }>("Debugger.evaluateOnCallFrame", { callFrameId: frame, expression, silent, throwOnSideEffect: false }, this.session)
-      : await cdp.send<{ result: RemoteObject; exceptionDetails?: { exception?: RemoteObject; text: string } }>("Runtime.evaluate", { expression, silent, replMode: true, userGesture: true }, this.session);
+      ? await cdp.send<{ result: RemoteObject; exceptionDetails?: { exception?: RemoteObject; text: string } }>("Debugger.evaluateOnCallFrame", { callFrameId: frame, expression, silent, throwOnSideEffect: false, objectGroup: PAUSE_GROUP }, this.session)
+      : await cdp.send<{ result: RemoteObject; exceptionDetails?: { exception?: RemoteObject; text: string } }>("Runtime.evaluate", { expression, silent, replMode: true, userGesture: true, objectGroup: this.paused ? PAUSE_GROUP : "rae-console" }, this.session);
     if (r.exceptionDetails) {
       const ex = r.exceptionDetails.exception;
       throw new Error(ex?.description?.split("\n")[0] ?? r.exceptionDetails.text);
@@ -518,6 +537,11 @@ class Debugger {
 
   clearConsole() {
     this.console = [];
+    // the page lets go of what it logged and what the console evaluated
+    if (this.cdp && this.session) {
+      void this.cdp.send("Runtime.discardConsoleEntries", {}, this.session).catch(() => {});
+      void this.cdp.send("Runtime.releaseObjectGroup", { objectGroup: "rae-console" }, this.session).catch(() => {});
+    }
   }
 }
 
