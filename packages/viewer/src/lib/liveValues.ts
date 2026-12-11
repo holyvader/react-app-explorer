@@ -1,4 +1,4 @@
-import type { HookUsage, LiveHook, LiveValue } from "@rae/schema";
+import type { HookUsage, LiveHook, LiveInstance, LiveValue } from "@rae/schema";
 
 /*
  * The live preview's Debug values (schema `LiveValue`: the page's capped copy of a value), shown in
@@ -56,6 +56,17 @@ export function preview(v: LiveValue, depth = 1): string {
       return `${name}{${shown.join(", ")}${v.entries.length > 3 || v.more ? ", …" : ""}}`;
     }
   }
+}
+
+/** A value to put on the clipboard: JSON when the page sent it whole, else its one-line preview. */
+export function copyText(v: LiveValue): string {
+  if (v.t === "string" && !v.cut) return v.v;
+  return isWhole(v) ? JSON.stringify(toPlain(v), null, 2) ?? "undefined" : preview(v, 2);
+}
+
+/** A value's path as code: `props.user.tags[0]`, `hooks[1]`. */
+export function pathText(path: { section: string; keys: (string | number)[] }): string {
+  return path.keys.reduce<string>((s, k) => (typeof k === "number" ? `${s}[${k}]` : /^[A-Za-z_$][\w$]*$/.test(k) ? `${s}.${k}` : `${s}[${JSON.stringify(k)}]`), path.section);
 }
 
 /** Children of a value that opens (an object's entries, an array's items), each with its key in the path. */
@@ -124,12 +135,15 @@ export interface PropShape {
   docs?: string;
   kind: "string" | "number" | "boolean" | "enum" | "function" | "node" | "array" | "object" | "other";
   values?: (string | number | boolean | null)[];
+  /** An object's properties (an array's item: one field named `[]`), what JSON is checked against. */
+  fields?: PropShape[];
   from?: string;
 }
 
 /** How a prop is edited in the form. `readOnly`: why it can't be (a function, an element, cut short). */
 export type PropField =
-  | { name: string; type: string; optional: boolean; docs?: string; from?: string; edit: "boolean" | "number" | "string" | "json" }
+  | { name: string; type: string; optional: boolean; docs?: string; from?: string; edit: "boolean" | "number" | "string" }
+  | { name: string; type: string; optional: boolean; docs?: string; from?: string; edit: "json"; shape?: PropShape }
   | { name: string; type: string; optional: boolean; docs?: string; from?: string; edit: "enum"; values: (string | number | boolean | null)[] }
   | { name: string; type: string; optional: boolean; docs?: string; from?: string; edit: "readOnly"; why: string };
 
@@ -189,11 +203,11 @@ export function fieldFor(name: string, shape: PropShape | undefined, value: Live
   if (shape?.kind === "boolean" || (!shape && value?.t === "boolean")) return { ...base, edit: "boolean" };
   if (shape?.kind === "number" || (!shape && value?.t === "number")) return { ...base, edit: "number" };
   if (shape?.kind === "string" || (!shape && value?.t === "string")) {
-    if (value?.t === "string" && value.cut) return { ...base, edit: "json" };
+    if (value?.t === "string" && value.cut) return { ...base, edit: "json", ...(shape ? { shape } : {}) };
     return { ...base, edit: "string" };
   }
   if (value && !isWhole(value) && value.t !== "undefined") return { ...base, edit: "readOnly", why: value.t === "more" || hiddenCount(value) ? "Too big to edit here" : "Holds values that can't be written as JSON" };
-  return { ...base, edit: "json" };
+  return { ...base, edit: "json", ...(shape ? { shape } : {}) };
 }
 
 function typeOfValue(v: LiveValue): string {
@@ -234,7 +248,55 @@ export function parseField(field: PropField, text: string): { value: unknown } |
     return { error: `Not valid JSON: ${(e as Error).message.replace(/^JSON\.parse: /, "")}` };
   }
   if (field.edit === "enum") return field.values.some((x) => x === parsed) ? { value: parsed } : { error: `One of ${field.values.map((x) => JSON.stringify(x)).join(", ")}` };
+  if (field.edit === "json" && field.shape) {
+    const err = checkShape(field.shape, parsed, field.name);
+    return err ? { error: err } : { value: parsed };
+  }
   return checkJson(field.type, parsed);
+}
+
+const nullable = (s: PropShape) => !!s.optional || /\bnull\b/.test(s.type) || !!s.values?.includes(null);
+const kindWord: Partial<Record<PropShape["kind"], string>> = { string: "a string", number: "a number", boolean: "true or false", array: "an array", object: "an object" };
+
+/**
+ * Why a JSON value doesn't fit a prop's type as the checker described it (`user.id`: a number, a key
+ * the type doesn't have, a required one missing), or undefined. Functions, elements and unknown types pass.
+ */
+export function checkShape(shape: PropShape, v: unknown, at: string): string | undefined {
+  if (v === null || v === undefined) return nullable(shape) ? undefined : `${at}: required (${shape.type})`;
+  const bad = (what: string) => `${at}: expected ${what}`;
+  switch (shape.kind) {
+    case "string":
+      return typeof v === "string" ? undefined : bad("a string");
+    case "number":
+      return typeof v === "number" ? undefined : bad("a number");
+    case "boolean":
+      return typeof v === "boolean" ? undefined : bad("true or false");
+    case "enum":
+      return shape.values?.some((x) => x === v) ? undefined : bad(`one of ${(shape.values ?? []).map((x) => JSON.stringify(x)).join(", ")}`);
+    case "array": {
+      if (!Array.isArray(v)) return bad("an array");
+      const item = shape.fields?.[0];
+      if (item) for (let i = 0; i < v.length; i++) {
+        const err = checkShape(item, v[i], `${at}[${i}]`);
+        if (err) return err;
+      }
+      return undefined;
+    }
+    case "object": {
+      if (typeof v !== "object" || Array.isArray(v)) return bad(kindWord.object!);
+      if (!shape.fields) return undefined;
+      const known = new Map(shape.fields.map((f) => [f.name, f]));
+      for (const k of Object.keys(v)) if (!known.has(k)) return `${at}.${k}: not in ${shape.type}`;
+      for (const f of shape.fields) {
+        const err = checkShape(f, (v as Record<string, unknown>)[f.name], `${at}.${f.name}`);
+        if (err) return err;
+      }
+      return undefined;
+    }
+    default:
+      return undefined;
+  }
 }
 
 /** A JSON value against the gist of its type as written: an array where one is expected, an object, a primitive. */
@@ -243,4 +305,22 @@ function checkJson(type: string, v: unknown): { value: unknown } | { error: stri
   if (/\[\]$|^(?:readonly )?(?:Readonly)?Array</.test(ty) && !Array.isArray(v)) return { error: "Expected an array" };
   if (/^\{|^[A-Z]\w*(?:<.*>)?$/.test(ty) && !/^(?:Date|String|Number|Boolean)$/.test(ty) && (v === null || typeof v !== "object" || Array.isArray(v))) return { error: "Expected an object" };
   return { value: v };
+}
+
+/**
+ * Why an instance rendered last time, in words: the props that changed, the state hooks that did (by
+ * their names), a context, or else its parent (it renders its children again whatever their props).
+ */
+export function renderReasons(live: LiveInstance, hooks: { hook: LiveHook; label: string }[]): string | undefined {
+  if (live.renders <= 1) return undefined;
+  if (live.byEdit) return "your edit (Edit…)";
+  const parts: string[] = [];
+  const props = live.changed ?? [];
+  if (props.length) parts.push(`${props.length === 1 ? "prop" : "props"} ${props.join(", ")} changed`);
+  const changed = new Set(live.changedHooks ?? []);
+  if (changed.has(-1)) parts.push("state changed");
+  const names = hooks.filter((h) => changed.has(h.hook.index)).map((h) => h.label);
+  if (names.length) parts.push(`state ${names.join(", ")} changed`);
+  if (live.contextChanged) parts.push("a context it reads changed");
+  return parts.length ? parts.join("; ") : "its parent rendered (no prop or state of its own changed)";
 }

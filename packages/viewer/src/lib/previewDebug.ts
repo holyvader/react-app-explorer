@@ -50,6 +50,12 @@ export function rendersByNode(counts: Map<number, number>, matched: Map<number, 
   return out;
 }
 
+/** Whether two render tallies are the same. */
+export function sameCounts(a: Record<string, number>, b: Record<string, number>): boolean {
+  const ka = Object.keys(a);
+  return ka.length === Object.keys(b).length && ka.every((k) => a[k] === b[k]);
+}
+
 /** Prop shapes per element (file + loc + snapshot), fetched once per snapshot. */
 const shapes = new Map<string, Promise<PropShape[] | undefined>>();
 export function fetchPropShapes(root: string, file: string, line: number, col: number, rev: string | undefined): Promise<PropShape[] | undefined> {

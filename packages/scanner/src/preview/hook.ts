@@ -49,7 +49,9 @@ export function raePreviewHook(viewers: string[]): void {
   let debug = false;
   let watch = new Set<number>();
   /** Per instance: renders since it mounted, the props changed in its last render, the fiber seen at the last commit. */
-  const renders = new Map<number, { n: number; changed: string[]; seen: any }>();
+  const renders = new Map<number, { n: number; changed: string[]; hooks: number[]; context: boolean; byEdit?: boolean; seen: any }>();
+  /** When the viewer last set an instance's props or state: the renders right after are that edit's. */
+  const editAt = new Map<number, number>();
   /** Renders already told the viewer (only changes are sent). */
   const rendersSaid = new Map<number, number>();
   /** Props set from the viewer, per instance (key → the value set): in effect while the prop still is that value. */
@@ -136,14 +138,25 @@ export function raePreviewHook(viewers: string[]): void {
           let id = idOfFiber(f);
           if (id === undefined) fiberIds.set(f, (id = nextId++));
           const r = renders.get(id);
-          if (!r) renders.set(id, { n: 1, changed: [], seen: f });
+          if (!r) renders.set(id, { n: 1, changed: [], hooks: [], context: false, seen: f });
           else if (r.seen !== f) {
             r.seen = f;
             if (f.flags & 1) {
               r.n++;
-              const before = f.alternate?.memoizedProps ?? {};
+              r.byEdit = (editAt.get(id) ?? 0) > Date.now() - 500;
+              // why: the props that changed, the hooks whose state did, a context it reads
+              const prev = f.alternate;
+              const before = prev?.memoizedProps ?? {};
               const now = f.memoizedProps ?? {};
               r.changed = [...new Set([...Object.keys(before), ...Object.keys(now)])].filter((k) => k !== "children" && before[k] !== now[k]);
+              r.hooks = [];
+              if (prev && f.tag !== 1) {
+                let a = prev.memoizedState;
+                let b = f.memoizedState;
+                for (let i = 0; a && b && typeof a === "object" && typeof b === "object" && "next" in b && i < 200; i++, a = a.next, b = b.next) if (b.queue && typeof b.queue.dispatch === "function" && a.memoizedState !== b.memoizedState) r.hooks.push(i);
+              } else if (prev && f.tag === 1 && prev.memoizedState !== f.memoizedState) r.hooks.push(-1);
+              r.context = false;
+              for (let c = f.dependencies?.firstContext, d = prev?.dependencies?.firstContext; c; c = c.next, d = d?.next) if (!d || c.memoizedValue !== d.memoizedValue) r.context = true;
             }
           }
         }
@@ -169,8 +182,14 @@ export function raePreviewHook(viewers: string[]): void {
     if (v instanceof Map) return `Map(${v.size})`;
     if (v instanceof Set) return `Set(${v.size})`;
     let n = 0;
-    for (const k in v) if (Object.prototype.hasOwnProperty.call(v, k)) n++;
-    return `${ctorName(v) ?? "Object"}(${n})`;
+    for (const k in v) if (Object.prototype.hasOwnProperty.call(v, k) && ++n > KEYS) break;
+    return `${ctorName(v) ?? "Object"}(${n > KEYS ? `${KEYS}+` : n})`;
+  };
+  /** The first `n` of an iterator, without copying the rest (a Map of 200k entries). */
+  const firstOf = <T,>(it: Iterator<T>, n: number): T[] => {
+    const out: T[] = [];
+    for (let r = it.next(); !r.done && out.length < n; r = it.next()) out.push(r.value);
+    return out;
   };
   const enc = (v: any, depth: number, seen: any[], str = STR): any => {
     switch (typeof v) {
@@ -199,13 +218,25 @@ export function raePreviewHook(viewers: string[]): void {
       if (depth <= 0) return { t: "more", hint: hintOf(v) };
       const down = [...seen, v];
       if (Array.isArray(v)) return { t: "array", len: v.length, items: v.slice(0, ITEMS).map((x) => enc(x, depth - 1, down, str)) };
-      if (v instanceof Map) return { t: "map", size: v.size, entries: [...v].slice(0, ITEMS).map(([k, x]) => [enc(k, depth - 1, down, str), enc(x, depth - 1, down, str)]) };
-      if (v instanceof Set) return { t: "set", size: v.size, items: [...v].slice(0, ITEMS).map((x) => enc(x, depth - 1, down, str)) };
-      const keys = Object.keys(v);
-      const out: any = { t: "object", entries: keys.slice(0, KEYS).map((k) => [k, enc(v[k], depth - 1, down, str)]) };
+      if (v instanceof Map) return { t: "map", size: v.size, entries: firstOf(v.entries(), ITEMS).map(([k, x]) => [enc(k, depth - 1, down, str), enc(x, depth - 1, down, str)]) };
+      if (v instanceof Set) return { t: "set", size: v.size, items: firstOf(v.values(), ITEMS).map((x) => enc(x, depth - 1, down, str)) };
+      // own enumerable keys, stopping past the cap (a 200k-key object isn't listed whole); a getter
+      // isn't run (it may do something): it's fetched only when opened
+      const entries: [string, any][] = [];
+      let more = 0;
+      for (const k in v) {
+        if (!Object.prototype.hasOwnProperty.call(v, k)) continue;
+        if (entries.length >= KEYS) {
+          if (++more >= 1000) break;
+          continue;
+        }
+        const d = Object.getOwnPropertyDescriptor(v, k);
+        entries.push([k, d && d.get ? { t: "more", hint: "(getter)" } : enc(d ? d.value : v[k], depth - 1, down, str)]);
+      }
+      const out: any = { t: "object", entries };
       const name = ctorName(v);
       if (name) out.name = name;
-      if (keys.length > KEYS) out.more = keys.length - KEYS;
+      if (more) out.more = more;
       return out;
     } catch {
       // a getter that throws, a revoked proxy
@@ -239,13 +270,23 @@ export function raePreviewHook(viewers: string[]): void {
     const f = liveFiber(inst);
     if (section === "props") return f.memoizedProps;
     if (section === "state") return f.tag === 1 ? f.memoizedState : undefined;
+    if (section === "contexts") return contextsOf(f).map((c) => c.value);
     return f.tag === 1 ? undefined : hooksOf(f).map((h) => h.raw);
+  };
+  /** The contexts a fiber read in its last render (useContext / use), by their display name. */
+  const contextsOf = (f: any): { name: string; value: unknown }[] => {
+    const out: { name: string; value: unknown }[] = [];
+    for (let c = f.dependencies?.firstContext; c && out.length < 30; c = c.next) out.push({ name: c.context?.displayName || "Context", value: c.memoizedValue });
+    return out;
   };
   const isFunctionComponent = (f: any) => f.tag === 0 || f.tag === 11 || f.tag === 15;
   const valuesOf = (inst: Inst): any => {
     const r = renders.get(inst.id);
     const out: any = { id: inst.id, renders: r?.n ?? 0 };
     if (r?.changed.length) out.changed = r.changed;
+    if (r?.hooks.length) out.changedHooks = r.hooks;
+    if (r?.context) out.contextChanged = true;
+    if (r?.byEdit) out.byEdit = true;
     if (inst.server) {
       const props = infoOf(inst)?.props;
       if (props) out.props = enc(props, DEPTH, []);
@@ -254,6 +295,8 @@ export function raePreviewHook(viewers: string[]): void {
     }
     const f = liveFiber(inst);
     out.props = enc(f.memoizedProps ?? {}, DEPTH, []);
+    const ctx = contextsOf(f);
+    if (ctx.length) out.contexts = ctx.map((c) => ({ name: c.name, value: enc(c.value, DEPTH - 1, []) }));
     if (f.tag === 1) out.state = enc(f.memoizedState, DEPTH, []);
     else if (isFunctionComponent(f)) out.hooks = hooksOf(f).map((h) => ({ kind: h.kind, index: h.index, value: enc(h.raw, DEPTH - 1, []) }));
     const set = overrides.get(inst.id);
@@ -328,13 +371,24 @@ export function raePreviewHook(viewers: string[]): void {
   };
 
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /** When the commits waiting to be reported began: a page that keeps rendering still reports every MAX_WAIT ms. */
+  let waitingSince = 0;
+  const MAX_WAIT = 250;
   const schedule = () => {
     clearTimeout(timer);
-    timer = setTimeout(report, 120);
+    const now = Date.now();
+    if (!waitingSince) waitingSince = now;
+    timer = setTimeout(report, now - waitingSince >= MAX_WAIT ? 0 : 120);
   };
 
   const report = async () => {
+    waitingSince = 0;
     collect();
+    // what's gone from the page is forgotten (its fibers, and the DOM they hold, can be collected)
+    for (const id of renders.keys()) if (!insts.has(id)) renders.delete(id);
+    for (const id of rendersSaid.keys()) if (!insts.has(id)) rendersSaid.delete(id);
+    for (const id of overrides.keys()) if (!insts.has(id)) overrides.delete(id);
+    for (const id of editAt.keys()) if (!insts.has(id)) editAt.delete(id);
     const frames = [...new Set([...insts.values()].map((i) => i.frame).filter((f): f is string => !!f && !siteCache.has(f)))];
     if (frames.length) {
       try {
@@ -715,7 +769,7 @@ export function raePreviewHook(viewers: string[]): void {
           found = false;
           break;
         }
-        v = v instanceof Map ? [...v.values()][k as number] : v instanceof Set ? [...v][k as number] : v[k];
+        v = v instanceof Map ? firstOf(v.values(), (k as number) + 1)[k as number] : v instanceof Set ? firstOf(v.values(), (k as number) + 1)[k as number] : v[k];
       }
       post({ type: "expanded", req: m.req, value: found ? enc(v, DEPTH, [], 10000) : undefined });
     } else if ((m.type === "setProps" || m.type === "setState") && typeof m.req === "number") {
@@ -727,6 +781,7 @@ export function raePreviewHook(viewers: string[]): void {
       else if (!r) error = "React's production build can't change props";
       else {
         const f = liveFiber(inst);
+        editAt.set(inst.id, Date.now());
         try {
           if (m.type === "setProps") {
             // one override of the whole props object: React builds each override from the props it last

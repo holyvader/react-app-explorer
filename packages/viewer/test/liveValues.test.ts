@@ -71,7 +71,7 @@ describe("live values: the Edit props form", () => {
     expect(isWhole(v)).toBe(true);
     expect(JSON.parse(initialText(user, v))).toEqual({ id: 1, tags: ["a"] });
     expect(parseField(user, '{"id": 2}')).toEqual({ value: { id: 2 } });
-    expect(parseField(user, "[1]")).toEqual({ error: "Expected an object" });
+    expect(parseField(user, "[1]")).toEqual({ error: "user: expected an object" });
     expect("error" in parseField(user, "{id: 2}")).toBe(true);
     const num = fieldFor("rank", { name: "rank", type: "number", kind: "number" }, n(10));
     expect(initialText(num, n(10))).toBe("10");
@@ -84,7 +84,7 @@ describe("live values: the Edit props form", () => {
     expect(parseField(tone, '"warn"')).toEqual({ value: "warn" });
     expect(parseField(tone, '"nope"')).toEqual({ error: 'One of "info", "warn"' });
     const tags = fieldFor("tags", { name: "tags", type: "string[]", kind: "array" }, undefined);
-    expect(parseField(tags, '"a"')).toEqual({ error: "Expected an array" });
+    expect(parseField(tags, '"a"')).toEqual({ error: "tags: expected an array" });
     expect(toPlain(obj([["a", { t: "null" }]]))).toEqual({ a: null });
   });
 });
@@ -93,4 +93,46 @@ test("renders add up per element over its instances", () => {
   const counts = new Map([[1, 3], [2, 2], [3, 5]]);
   const matched = new Map([[1, "a"], [2, "a"], [3, "b"]]);
   expect(rendersByNode(counts, matched)).toEqual({ a: 5, b: 5 });
+});
+
+describe("live values: iteration 1", () => {
+  test("JSON checked against the type's properties: wrong kinds, unknown and missing keys, items", async () => {
+    const { checkShape } = await import("../src/lib/liveValues.ts");
+    const user = { name: "user", type: "User", kind: "object" as const, fields: [
+      { name: "id", type: "number", kind: "number" as const },
+      { name: "nick", type: "string", optional: true, kind: "string" as const },
+      { name: "tags", type: "string[]", kind: "array" as const, fields: [{ name: "[]", type: "string", kind: "string" as const }] },
+    ] };
+    expect(checkShape(user, { id: 1, tags: [] }, "user")).toBeUndefined();
+    expect(checkShape(user, { id: "x", tags: [] }, "user")).toBe("user.id: expected a number");
+    expect(checkShape(user, { id: 1, tags: [], nome: 5 }, "user")).toBe("user.nome: not in User");
+    expect(checkShape(user, { tags: [] }, "user")).toBe("user.id: required (number)");
+    expect(checkShape(user, { id: 1, tags: ["a", 2] }, "user")).toBe("user.tags[1]: expected a string");
+    const f = fieldFor("user", user, undefined);
+    expect(parseField(f, '{"id": "x", "tags": []}')).toEqual({ error: "user.id: expected a number" });
+  });
+
+  test("why it rendered: props, named state, context, else the parent", async () => {
+    const { renderReasons } = await import("../src/lib/liveValues.ts");
+    const hooks = [{ hook: hook("state", 0), label: "open" }];
+    expect(renderReasons({ id: 1, renders: 1 }, hooks)).toBeUndefined();
+    expect(renderReasons({ id: 1, renders: 3, changed: ["rank"], changedHooks: [0] }, hooks)).toBe("prop rank changed; state open changed");
+    expect(renderReasons({ id: 1, renders: 3, contextChanged: true }, [])).toBe("a context it reads changed");
+    expect(renderReasons({ id: 1, renders: 3 }, [])).toBe("its parent rendered (no prop or state of its own changed)");
+  });
+
+  test("copy: JSON for whole values, the text of a string, a path as code", async () => {
+    const { copyText, pathText } = await import("../src/lib/liveValues.ts");
+    expect(copyText(obj([["a", n(1)]]))).toBe('{\n  "a": 1\n}');
+    expect(copyText(s("hi"))).toBe("hi");
+    expect(copyText({ t: "function", name: "f" })).toBe("ƒ f");
+    expect(pathText({ section: "props", keys: ["user", "tags", 0, "a-b"] })).toBe('props.user.tags[0]["a-b"]');
+  });
+
+  test("render tallies compare by value", async () => {
+    const { sameCounts } = await import("../src/lib/previewDebug.ts");
+    expect(sameCounts({ a: 1 }, { a: 1 })).toBe(true);
+    expect(sameCounts({ a: 1 }, { a: 2 })).toBe(false);
+    expect(sameCounts({ a: 1 }, { a: 1, b: 1 })).toBe(false);
+  });
 });

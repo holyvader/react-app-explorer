@@ -403,6 +403,8 @@ export function RenderTreeView() {
     if (row) row.scrollIntoView({ block: "center" });
     else if (selectedId) useExplorer.getState().focusInView(selectedId);
   };
+  // a render count shows once per element (at its first row): it's the element's, not a place's
+  const rendersShown = new Set<string>();
   const guides = (depth: number) => Array.from({ length: depth }, (_, i) => <span key={i} className="rae-rtree__guide" style={{ left: 16 + i * 18 }} aria-hidden />);
 
   return (
@@ -623,8 +625,8 @@ export function RenderTreeView() {
                 {diffOverlay && (r.depth === 0 || /^r\.\d+$/.test(r.key)) && changes.get(r.node.id) && <FileChangeBadges by={changes.get(r.node.id)!} snapshot={snapshot} />}
                 {!isOpen && r.branch && <span className="rae-rtree__count">{countBelow(r.node)} inside</span>}
                 {/* Debug in the live preview: how many times it rendered there (all its instances) */}
-                {liveRenders[r.node.id] !== undefined && (
-                  <span className="rae-renders" title={`Rendered ${liveRenders[r.node.id]} time${liveRenders[r.node.id] === 1 ? "" : "s"} in the live preview (all its instances, while Debug is on)`}>
+                {liveRenders[r.node.id] !== undefined && !rendersShown.has(r.node.id) && !!rendersShown.add(r.node.id) && (
+                  <span className="rae-renders" title={`${snapshot.nodes[r.node.id]?.name ?? "It"} rendered ${liveRenders[r.node.id]} time${liveRenders[r.node.id] === 1 ? "" : "s"} in the live preview (all its instances on the page together, counted while Debug is on; shown at its first row)`}>
                     ×{liveRenders[r.node.id]}
                   </span>
                 )}

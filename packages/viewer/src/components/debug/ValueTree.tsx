@@ -1,7 +1,8 @@
 import type { LivePath, LiveValue } from "@rae/schema";
-import { IconChevronDown, IconChevronRight } from "@rae/design-system/icons";
-import { type ReactNode, useState } from "react";
-import { childrenOf, hiddenCount, preview } from "../../lib/liveValues.ts";
+import { ContextMenu } from "@rae/design-system";
+import { IconChevronDown, IconChevronRight, IconCopy } from "@rae/design-system/icons";
+import { type ReactNode, useEffect, useState } from "react";
+import { childrenOf, copyText, hiddenCount, pathText, preview } from "../../lib/liveValues.ts";
 import { usePreviewDebug } from "../../lib/previewDebug.ts";
 
 /*
@@ -40,24 +41,31 @@ export function ValueRow({ inst, path, label, value: given, depth, badges, defau
   const [open, setOpen] = useState(defaultOpen);
   const [loaded, setLoaded] = useState<{ from: LiveValue; value: LiveValue | null }>();
   const [loading, setLoading] = useState(false);
-  // a value fetched for a `more` stands until the page sends another for this place
+  const [menu, setMenu] = useState<{ x: number; y: number }>();
+  // a value fetched for a `more` stands until the page sends another for this place, which is fetched
+  // again while the row is open (so an opened branch stays open and current)
   const value = loaded && loaded.from === given && loaded.value ? loaded.value : given;
   const kids = childrenOf(value);
   const opens = value.t === "more" || (kids !== undefined && (kids.length > 0 || hiddenCount(value) > 0));
+  const pathKey = JSON.stringify(path);
+  useEffect(() => {
+    if (!open || given.t !== "more" || loaded?.from === given) return;
+    const bridge = usePreviewDebug.getState().bridge;
+    if (!bridge) return;
+    let alive = true;
+    setLoading(true);
+    void bridge
+      .expand(inst, JSON.parse(pathKey) as LivePath)
+      .then((v) => alive && setLoaded({ from: given, value: v ?? null }))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [open, given, loaded, inst, pathKey]);
   const toggle = () => {
-    if (!opens) return;
-    const next = !open;
-    setOpen(next);
-    if (next && value.t === "more" && !loading) {
-      const bridge = usePreviewDebug.getState().bridge;
-      if (!bridge) return;
-      setLoading(true);
-      void bridge
-        .expand(inst, path)
-        .then((v) => setLoaded({ from: given, value: v ?? null }))
-        .finally(() => setLoading(false));
-    }
+    if (opens) setOpen(!open);
   };
+  const copy = (text: string) => void navigator.clipboard?.writeText(text).catch(() => undefined);
   const hidden = hiddenCount(value);
   return (
     <>
@@ -69,6 +77,10 @@ export function ValueRow({ inst, path, label, value: given, depth, badges, defau
         tabIndex={-1}
         style={{ paddingLeft: 4 + depth * 12 }}
         onClick={toggle}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenu({ x: e.clientX, y: e.clientY });
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " " || (e.key === "ArrowRight" && !open) || (e.key === "ArrowLeft" && open)) {
             e.preventDefault();
@@ -85,6 +97,17 @@ export function ValueRow({ inst, path, label, value: given, depth, badges, defau
         {open && kids ? <span className="rae-live__v rae-live__v--obj">{preview(value, 0)}</span> : <ValueText value={value} />}
         {badges}
       </div>
+      {/* beside the row, not in it: a pick in the menu mustn't bubble up as a click on the row */}
+      {menu && (
+      <ContextMenu
+        at={menu}
+        onClose={() => setMenu(undefined)}
+        entries={[
+          { type: "item", value: "copy", label: "Copy value", icon: <IconCopy size={14} />, onSelect: () => copy(copyText(value)) },
+          { type: "item", value: "path", label: "Copy path", hint: pathText(path), onSelect: () => copy(pathText(path)) },
+        ]}
+      />
+      )}
       {open && loading && (
         <div className="rae-live__row rae-live__row--note" style={{ paddingLeft: 20 + depth * 12 }}>
           Loading…

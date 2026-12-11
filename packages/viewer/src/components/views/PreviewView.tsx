@@ -2,7 +2,7 @@ import { ActionIconButton, Button, ContextMenu, type MenuEntry, Select, Spinner 
 import { IconBack, IconClose, IconDebug, IconDownload, IconForward, IconInspect, IconPlay, IconRestart, IconScreenshot, IconViewPreview } from "@rae/design-system/icons";
 import { motionMs } from "@rae/design-system/motion";
 import type { LiveValue, PreviewFromPage, PreviewItem, PreviewMark, PreviewShotStep, PreviewToPage, Snapshot } from "@rae/schema";
-import { rendersByNode, usePreviewDebug } from "../../lib/previewDebug.ts";
+import { rendersByNode, sameCounts, usePreviewDebug } from "../../lib/previewDebug.ts";
 import { type ShotAnswer, type ShotPage, shotName, takeShot } from "../../lib/previewShot.ts";
 import { useAgent } from "../../lib/agent.ts";
 import { freshOnScreen } from "../../lib/followClaude.ts";
@@ -186,6 +186,11 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   const debugReqs = useRef(new Map<number, (m: PreviewFromPage) => void>());
   const renderCounts = useRef(new Map<number, number>());
   const debugOn = usePreviewDebug((s) => s.on);
+  /** Renders per element into the store, only when they changed (the Render tree re-renders on each). */
+  const publishRenders = (matched: Map<number, string>) => {
+    const next = rendersByNode(renderCounts.current, matched);
+    if (!sameCounts(usePreviewDebug.getState().rendersByNode, next)) usePreviewDebug.setState({ rendersByNode: next });
+  };
   // the component under the pointer while picking: the diagram's tooltip over it (window coordinates)
   const [tip, setTip] = useState<TipState | null>(null);
   // where the frame starts (a reload starts where the page is); the page's own navigation doesn't touch it
@@ -257,6 +262,9 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       if (!m || m.rae !== "preview") return;
       if (m.type === "tree") {
         setPage({ href: m.href, items: m.items, lang: m.lang });
+        // instances gone from the page are forgotten
+        const on = new Set(m.items.map((i) => i.id));
+        for (const id of renderCounts.current.keys()) if (!on.has(id)) renderCounts.current.delete(id);
         const at = originOf(targetRef.current);
         setBuilds((b) => (b[at] === m.react ? b : { ...b, [at]: m.react }));
       }
@@ -290,7 +298,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
         usePreviewDebug.setState((s) => ({ values: { ...s.values, ...Object.fromEntries(m.items.map((i) => [i.id, i])) } }));
       } else if (m.type === "renders") {
         for (const [id, n] of m.counts) renderCounts.current.set(id, n);
-        usePreviewDebug.setState({ rendersByNode: rendersByNode(renderCounts.current, matchedRef.current) });
+        publishRenders(matchedRef.current);
       } else if (m.type === "expanded" || m.type === "applied") {
         debugReqs.current.get(m.req)?.(m);
         debugReqs.current.delete(m.req);
@@ -320,7 +328,8 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   }, [shownIds]);
 
   // ── Debug: the page counts renders and sends the values of the element shown (its instances) ──
-  const watchKey = debugOn && active ? shownIds.join(",") : "";
+  // (kept while another view is shown: the details show the values beside the Render tree, the diagram…)
+  const watchKey = debugOn ? shownIds.join(",") : "";
   useEffect(() => {
     const watch = watchKey ? watchKey.split(",").map(Number) : [];
     usePreviewDebug.setState({ watched: watch });
@@ -330,7 +339,7 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
     if (!debugOn) renderCounts.current.clear();
   }, [debugOn]);
   useEffect(() => {
-    if (debugOn) usePreviewDebug.setState({ rendersByNode: rendersByNode(renderCounts.current, matched) });
+    if (debugOn) publishRenders(matched);
   }, [debugOn, matched]);
   useEffect(() => {
     let req = 0;
@@ -566,7 +575,11 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           variant={debugOn ? "subtle" : "ghost"}
           aria-pressed={debugOn}
           disabled={!proxyUrl}
-          onClick={() => usePreviewDebug.getState().setOn(!debugOn)}
+          onClick={() => {
+            usePreviewDebug.getState().setOn(!debugOn);
+            // nothing to show yet: the next click on the page picks one
+            if (!debugOn && !shownIds.length) setInspect(true);
+          }}
         />
         <ActionIconButton
           label={shooting ? "Taking a screenshot…" : "Screenshot: the visible area, the whole page, the selected component or what has changed"}

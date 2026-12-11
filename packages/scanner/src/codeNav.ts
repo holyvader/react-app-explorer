@@ -1063,13 +1063,15 @@ export interface CodePropShape {
   docs?: string;
   kind: "string" | "number" | "boolean" | "enum" | "function" | "node" | "array" | "object" | "other";
   values?: (string | number | boolean | null)[];
+  /** An object's properties, one level (what a JSON value is checked against); an array's item, as one field named `[]`. */
+  fields?: CodePropShape[];
   /** Declared by a package (`react`'s DOM attributes), not the project. */
   from?: string;
 }
 
 const SHAPES_MAX = 60;
 
-async function shapeOf(project: Project, type: TsType, text: string): Promise<Pick<CodePropShape, "kind" | "values">> {
+async function shapeOf(project: Project, type: TsType, text: string, deep = 2): Promise<Pick<CodePropShape, "kind" | "values" | "fields">> {
   const { checker } = project;
   const all = type.isUnionType() ? await type.getTypes() : [type];
   const nullable = all.some((p) => p.flags & TypeFlags.Null);
@@ -1085,9 +1087,25 @@ async function shapeOf(project: Project, type: TsType, text: string): Promise<Pi
   if (/\b(?:ReactNode|ReactElement|JSX\.Element)\b/.test(text)) return { kind: "node" };
   const sigs = await Promise.all(parts.map((p) => checker.getSignaturesOfType(p, SignatureKind.Call)));
   if (sigs.every((x) => x.length)) return { kind: "function" };
-  if (/\[\]$|^(?:readonly )?\w*Array</.test(text)) return { kind: "array" };
-  if (parts.every((p) => p.flags & TypeFlags.Object || p.flags & TypeFlags.Intersection)) return { kind: "object" };
+  if (/\[\]$|^(?:readonly )?\w*Array</.test(text)) {
+    const item = deep > 0 && parts.length === 1 ? await parts[0]!.getNumberIndexType().catch(() => undefined) : undefined;
+    return item ? { kind: "array", fields: [await fieldShape(project, "[]", item, false, deep - 1)] } : { kind: "array" };
+  }
+  if (parts.every((p) => p.flags & TypeFlags.Object || p.flags & TypeFlags.Intersection)) {
+    if (deep <= 0 || parts.length !== 1) return { kind: "object" };
+    const props = (await checker.getPropertiesOfType(parts[0]!)).slice(0, 40);
+    const types = props.length ? await checker.getTypeOfSymbol([...props]) : [];
+    const fields = await Promise.all(props.map((p, i) => (types[i] ? fieldShape(project, p.name, types[i]!, !!(p.flags & SymbolFlags.Optional), deep - 1) : { name: p.name, type: "any", kind: "other" as const })));
+    return { kind: "object", fields };
+  }
   return { kind: "other" };
+}
+
+/** A property's shape (inside an object prop, `deep` levels further). */
+async function fieldShape(project: Project, name: string, type: TsType, optional: boolean, deep: number): Promise<CodePropShape> {
+  const raw = await project.checker.typeToString(type, undefined, TypeFormatFlags.UseAliasDefinedOutsideCurrentScope);
+  const text = optional ? raw.replace(/ \| undefined$/, "") : raw;
+  return { name, type: cut(text), ...(optional ? { optional } : {}), ...(await shapeOf(project, type, text, deep)) };
 }
 
 /** The props of the component named at a position, for the Edit props form (own first, then a package's). */
@@ -1119,7 +1137,9 @@ export function propShapes(root: string, file: string, line: number, col: number
           return { name: p.name, type: cut(text), ...(optional ? { optional } : {}), ...(docs ? { docs } : {}), ...(ty ? await shapeOf(project, ty, text) : { kind: "other" as const }), ...(pkg ? { from: pkg.replace(/^@types\//, "") } : {}) };
         }),
       );
-      return { props: out.sort((a, b) => Number(!!a.from) - Number(!!b.from)).slice(0, SHAPES_MAX) };
+      // every own prop; a package's (DOM attributes: hundreds) up to SHAPES_MAX
+      const own = out.filter((p) => !p.from);
+      return { props: [...own, ...out.filter((p) => p.from).slice(0, SHAPES_MAX)] };
     } catch (e) {
       return { error: (e as Error).message };
     }

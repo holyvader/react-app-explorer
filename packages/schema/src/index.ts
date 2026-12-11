@@ -933,6 +933,14 @@ export interface LiveInstance {
   renders: number;
   /** Props whose value changed in the last render (by identity). */
   changed?: string[];
+  /** Hooks (their index) whose state changed in the last render. */
+  changedHooks?: number[];
+  /** The last render came from an edit in the viewer (Edit: props or state set). */
+  byEdit?: boolean;
+  /** A context it reads changed in the last render. */
+  contextChanged?: boolean;
+  /** The contexts it reads (useContext / use), with their values now. */
+  contexts?: { name: string; value: LiveValue }[];
   /** Props set from the viewer (Edit props) still in effect: the parent hasn't rendered it again since. */
   overridden?: string[];
   /** Why it can't be edited (a server component, a production build). */
@@ -941,7 +949,7 @@ export interface LiveInstance {
 
 /** A path into an instance's values: its section, then keys and indexes (a Map's entry: its index). */
 export interface LivePath {
-  section: "props" | "state" | "hooks";
+  section: "props" | "state" | "hooks" | "contexts";
   keys: (string | number)[];
 }
 
