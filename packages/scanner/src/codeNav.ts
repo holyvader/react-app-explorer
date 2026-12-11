@@ -1051,6 +1051,81 @@ async function componentProps(project: Project, sym: TsSymbol, name: string): Pr
   return props.sort((a, b) => Number(!!a.optional) - Number(!!b.optional)).slice(0, PROPS_MAX);
 }
 
+/**
+ * A prop as the live preview's Edit props form needs it: how to edit its value (`kind`) and, for a
+ * union of literals (`"info" | "warn"`, `1 | 2`), the values it may take (`null` among them when it's
+ * nullable). Aliases are looked through: `tone: Tone` lists Tone's members.
+ */
+export interface CodePropShape {
+  name: string;
+  type: string;
+  optional?: boolean;
+  docs?: string;
+  kind: "string" | "number" | "boolean" | "enum" | "function" | "node" | "array" | "object" | "other";
+  values?: (string | number | boolean | null)[];
+  /** Declared by a package (`react`'s DOM attributes), not the project. */
+  from?: string;
+}
+
+const SHAPES_MAX = 60;
+
+async function shapeOf(project: Project, type: TsType, text: string): Promise<Pick<CodePropShape, "kind" | "values">> {
+  const { checker } = project;
+  const all = type.isUnionType() ? await type.getTypes() : [type];
+  const nullable = all.some((p) => p.flags & TypeFlags.Null);
+  const parts = all.filter((p) => !(p.flags & (TypeFlags.Undefined | TypeFlags.Null | TypeFlags.Void)));
+  if (!parts.length) return { kind: "other" };
+  if (parts.every((p) => p.flags & TypeFlags.BooleanLike)) return { kind: "boolean" };
+  if (parts.every((p) => p.isStringLiteralType() || p.isNumberLiteralType() || p.isBooleanLiteralType())) {
+    const values = parts.map((p) => (p as unknown as { value: string | number | boolean }).value);
+    return { kind: "enum", values: nullable ? [...values, null] : values };
+  }
+  if (parts.every((p) => p.flags & TypeFlags.StringLike)) return { kind: "string" };
+  if (parts.every((p) => p.flags & TypeFlags.NumberLike)) return { kind: "number" };
+  if (/\b(?:ReactNode|ReactElement|JSX\.Element)\b/.test(text)) return { kind: "node" };
+  const sigs = await Promise.all(parts.map((p) => checker.getSignaturesOfType(p, SignatureKind.Call)));
+  if (sigs.every((x) => x.length)) return { kind: "function" };
+  if (/\[\]$|^(?:readonly )?\w*Array</.test(text)) return { kind: "array" };
+  if (parts.every((p) => p.flags & TypeFlags.Object || p.flags & TypeFlags.Intersection)) return { kind: "object" };
+  return { kind: "other" };
+}
+
+/** The props of the component named at a position, for the Edit props form (own first, then a package's). */
+export function propShapes(root: string, file: string, line: number, col: number, rev?: string): Promise<{ props?: CodePropShape[]; error?: string }> {
+  return serial(root, async () => {
+    try {
+      const { project, node } = await prepare(root, file, line, col, rev);
+      const { checker } = project;
+      let sym = await checker.getSymbolAtLocation(node as never);
+      if (sym && sym.flags & SymbolFlags.Alias) sym = (await checker.getAliasedSymbol(sym)) ?? sym;
+      if (!sym) return { error: "no component here" };
+      const t = await checker.getTypeOfSymbol(sym);
+      const sig = t && (await checker.getSignaturesOfType(t, sym.flags & SymbolFlags.Class ? SignatureKind.Construct : SignatureKind.Call))[0];
+      const param = sig && (await sig.getParameters())[0];
+      if (!param) return { props: [] };
+      let pt = await checker.getTypeOfSymbol(param);
+      if (pt) pt = (await checker.getNonNullableType(pt)) ?? pt;
+      if (!pt) return { props: [] };
+      const list = (await checker.getPropertiesOfType(pt)).slice(0, 400);
+      const types = list.length ? await checker.getTypeOfSymbol([...list]) : [];
+      const out = await Promise.all(
+        list.map(async (p, i): Promise<CodePropShape> => {
+          const ty = types[i];
+          const optional = !!(p.flags & SymbolFlags.Optional);
+          const raw = ty ? await checker.typeToString(ty, undefined, TypeFormatFlags.UseAliasDefinedOutsideCurrentScope) : "any";
+          const text = optional ? raw.replace(/ \| undefined$/, "") : raw;
+          const pkg = (p.declarations ?? []).every((d) => d.path.includes("/node_modules/")) ? ([...(p.declarations?.[0]?.path ?? "").matchAll(/node_modules\/((?:@[^/]+\/)?[^/]+)/g)].at(-1)?.[1] ?? "lib") : undefined;
+          const docs = ((await checker.getDocumentationCommentOfSymbol(p).catch(() => "")) || "").split("\n")[0] || undefined;
+          return { name: p.name, type: cut(text), ...(optional ? { optional } : {}), ...(docs ? { docs } : {}), ...(ty ? await shapeOf(project, ty, text) : { kind: "other" as const }), ...(pkg ? { from: pkg.replace(/^@types\//, "") } : {}) };
+        }),
+      );
+      return { props: out.sort((a, b) => Number(!!a.from) - Number(!!b.from)).slice(0, SHAPES_MAX) };
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+  });
+}
+
 const KIND_NAMES: [number, string][] = [
   [SymbolFlags.Class, "class"],
   [SymbolFlags.Interface, "interface"],
@@ -1577,6 +1652,11 @@ export async function codeRequest(op: string, q: URLSearchParams, method = "GET"
     const name = q.get("name");
     if (!name) return { status: 400, body: { error: "name is required" } };
     return { status: 200, body: await completionDetail(resolve(p.root), p.file, p.line, p.col, name, p.rev, q.get("from") ?? undefined) };
+  }
+  if (op === "propShapes") {
+    const p = parseCodeNavQuery(q);
+    if ("error" in p) return { status: 400, body: p };
+    return { status: 200, body: await propShapes(resolve(p.root), p.file, p.line, p.col, p.rev) };
   }
   if (op === "signature") {
     const p = parseCodeNavQuery(q);

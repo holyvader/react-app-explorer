@@ -45,6 +45,15 @@ export function raePreviewHook(viewers: string[]): void {
   let capture: Map<number, { label: string; change?: string }> | undefined;
   /** The screenshot under way: the scroll to go back to, the fixed / sticky elements hidden after its first slice. */
   let shot: { x: number; y: number; hid: { el: HTMLElement; was: string; prio: string }[]; hiding: boolean; keep: Node[]; timer: ReturnType<typeof setTimeout> } | undefined;
+  /** Debug on (the viewer's toggle): renders are counted and the watched instances' values sent after each commit. */
+  let debug = false;
+  let watch = new Set<number>();
+  /** Per instance: renders since it mounted, the props changed in its last render, the fiber seen at the last commit. */
+  const renders = new Map<number, { n: number; changed: string[]; seen: any }>();
+  /** Renders already told the viewer (only changes are sent). */
+  const rendersSaid = new Map<number, number>();
+  /** Props set from the viewer, per instance (key → the value set): in effect while the prop still is that value. */
+  const overrides = new Map<number, Map<string, unknown>>();
 
   // only the viewers that started the proxy hear from this page, and only they are listened to
   const post = (msg: Record<string, unknown>) => {
@@ -54,6 +63,7 @@ export function raePreviewHook(viewers: string[]): void {
   // ── React's DevTools hook ────────────────────────────────────────────────────────────────────────
   const onCommit = (root: any) => {
     roots.add(root);
+    if (debug) countRenders(root);
     schedule();
   };
   const existing = w.__REACT_DEVTOOLS_GLOBAL_HOOK__;
@@ -109,6 +119,178 @@ export function raePreviewHook(viewers: string[]): void {
   };
   const idOfFiber = (f: any) => fiberIds.get(f) ?? (f.alternate ? fiberIds.get(f.alternate) : undefined);
   const hidden = (f: any) => f.tag === OFFSCREEN && f.memoizedState !== null;
+
+  // ── debug: renders and values ────────────────────────────────────────────────────────────────────
+  /**
+   * After a commit: each component whose fiber at its place is a new one that did work rendered (as
+   * React DevTools tells it: a skipped subtree keeps the very fibers seen last time). Its props that
+   * changed by identity are kept. At most MAX_FIBERS visited, so a huge page can't stall a commit.
+   */
+  const MAX_FIBERS = 20000;
+  const countRenders = (root: any) => {
+    let visited = 0;
+    const walk = (f: any) => {
+      for (; f && visited < MAX_FIBERS; f = f.sibling) {
+        visited++;
+        if (COMPONENT.has(f.tag) && nameOf(f.type)) {
+          let id = idOfFiber(f);
+          if (id === undefined) fiberIds.set(f, (id = nextId++));
+          const r = renders.get(id);
+          if (!r) renders.set(id, { n: 1, changed: [], seen: f });
+          else if (r.seen !== f) {
+            r.seen = f;
+            if (f.flags & 1) {
+              r.n++;
+              const before = f.alternate?.memoizedProps ?? {};
+              const now = f.memoizedProps ?? {};
+              r.changed = [...new Set([...Object.keys(before), ...Object.keys(now)])].filter((k) => k !== "children" && before[k] !== now[k]);
+            }
+          }
+        }
+        if (!hidden(f)) walk(f.child);
+      }
+    };
+    walk(root.current?.child);
+  };
+
+  /** Caps on a value sent: levels, keys / items per level, string length (an expand sends deeper / longer). */
+  const DEPTH = 3;
+  const KEYS = 50;
+  const ITEMS = 100;
+  const STR = 200;
+  const ctorName = (v: any): string | undefined => {
+    const proto = Object.getPrototypeOf(v);
+    if (proto === null || proto === Object.prototype) return undefined;
+    const n = proto?.constructor?.name;
+    return typeof n === "string" && n !== "Object" ? n : undefined;
+  };
+  const hintOf = (v: any): string => {
+    if (Array.isArray(v)) return `Array(${v.length})`;
+    if (v instanceof Map) return `Map(${v.size})`;
+    if (v instanceof Set) return `Set(${v.size})`;
+    let n = 0;
+    for (const k in v) if (Object.prototype.hasOwnProperty.call(v, k)) n++;
+    return `${ctorName(v) ?? "Object"}(${n})`;
+  };
+  const enc = (v: any, depth: number, seen: any[], str = STR): any => {
+    switch (typeof v) {
+      case "string":
+        return v.length > str ? { t: "string", v: v.slice(0, str), cut: v.length } : { t: "string", v };
+      case "number":
+        return { t: "number", v: Number.isFinite(v) ? v : String(v) };
+      case "bigint":
+        return { t: "bigint", v: String(v) };
+      case "boolean":
+        return { t: "boolean", v };
+      case "undefined":
+        return { t: "undefined" };
+      case "symbol":
+        return { t: "symbol", v: String(v.description ?? "") };
+      case "function":
+        return { t: "function", name: v.displayName || v.name || "" };
+    }
+    if (v === null) return { t: "null" };
+    try {
+      if (v.$$typeof === Symbol.for("react.transitional.element") || v.$$typeof === Symbol.for("react.element")) return { t: "element", name: nameOf(v.type) || (typeof v.type === "string" ? v.type : "") };
+      if (typeof Node !== "undefined" && v instanceof Node) return { t: "dom", name: v.nodeName.toLowerCase() };
+      if (v instanceof Date) return { t: "date", v: Number.isNaN(v.getTime()) ? "Invalid Date" : v.toISOString() };
+      if (typeof v.then === "function") return { t: "promise" };
+      if (seen.includes(v)) return { t: "cycle" };
+      if (depth <= 0) return { t: "more", hint: hintOf(v) };
+      const down = [...seen, v];
+      if (Array.isArray(v)) return { t: "array", len: v.length, items: v.slice(0, ITEMS).map((x) => enc(x, depth - 1, down, str)) };
+      if (v instanceof Map) return { t: "map", size: v.size, entries: [...v].slice(0, ITEMS).map(([k, x]) => [enc(k, depth - 1, down, str), enc(x, depth - 1, down, str)]) };
+      if (v instanceof Set) return { t: "set", size: v.size, items: [...v].slice(0, ITEMS).map((x) => enc(x, depth - 1, down, str)) };
+      const keys = Object.keys(v);
+      const out: any = { t: "object", entries: keys.slice(0, KEYS).map((k) => [k, enc(v[k], depth - 1, down, str)]) };
+      const name = ctorName(v);
+      if (name) out.name = name;
+      if (keys.length > KEYS) out.more = keys.length - KEYS;
+      return out;
+    } catch {
+      // a getter that throws, a revoked proxy
+      return { t: "undefined" };
+    }
+  };
+  /** A hook by its shape (React keeps no names): state with a dispatcher, an effect, a ref, a memo; else other. */
+  const hooksOf = (f: any): { kind: string; index: number; raw: any }[] => {
+    const out: { kind: string; index: number; raw: any }[] = [];
+    let i = 0;
+    for (let h = f.memoizedState; h && typeof h === "object" && "next" in h && i < 200; h = h.next, i++) {
+      const m = h.memoizedState;
+      if (h.queue && typeof h.queue.dispatch === "function") out.push({ kind: "state", index: i, raw: m });
+      else if (m && typeof m === "object" && "create" in m && "deps" in m) out.push({ kind: "effect", index: i, raw: m.deps });
+      else if (m && typeof m === "object" && !Array.isArray(m) && Object.keys(m).length === 1 && "current" in m) out.push({ kind: "ref", index: i, raw: m.current });
+      else if (Array.isArray(m) && m.length === 2 && (m[1] === null || Array.isArray(m[1]))) out.push({ kind: "memo", index: i, raw: m[0] });
+      else out.push({ kind: "other", index: i, raw: m });
+    }
+    return out;
+  };
+  /** A server component's _debugInfo entry (an instance with no fiber of its own). */
+  const infoOf = (inst: Inst): any => (inst.server ? inst.fibers[0]?._debugInfo?.find((e: any) => infoIds.get(e) === inst.id) : undefined);
+  /** The fiber holding an instance's values now (React swaps a fiber and its alternate each render). */
+  const liveFiber = (inst: Inst): any => {
+    const f = inst.fibers[0];
+    const r = f && renders.get(inst.id);
+    return r?.seen ?? f;
+  };
+  const sectionOf = (inst: Inst, section: string): any => {
+    if (inst.server) return section === "props" ? infoOf(inst)?.props : undefined;
+    const f = liveFiber(inst);
+    if (section === "props") return f.memoizedProps;
+    if (section === "state") return f.tag === 1 ? f.memoizedState : undefined;
+    return f.tag === 1 ? undefined : hooksOf(f).map((h) => h.raw);
+  };
+  const isFunctionComponent = (f: any) => f.tag === 0 || f.tag === 11 || f.tag === 15;
+  const valuesOf = (inst: Inst): any => {
+    const r = renders.get(inst.id);
+    const out: any = { id: inst.id, renders: r?.n ?? 0 };
+    if (r?.changed.length) out.changed = r.changed;
+    if (inst.server) {
+      const props = infoOf(inst)?.props;
+      if (props) out.props = enc(props, DEPTH, []);
+      out.readOnly = "A server component: its props come from the server and can't be set here";
+      return out;
+    }
+    const f = liveFiber(inst);
+    out.props = enc(f.memoizedProps ?? {}, DEPTH, []);
+    if (f.tag === 1) out.state = enc(f.memoizedState, DEPTH, []);
+    else if (isFunctionComponent(f)) out.hooks = hooksOf(f).map((h) => ({ kind: h.kind, index: h.index, value: enc(h.raw, DEPTH - 1, []) }));
+    const set = overrides.get(inst.id);
+    if (set) {
+      for (const [k, v] of set) if (f.memoizedProps?.[k] !== v) set.delete(k);
+      if (set.size) out.overridden = [...set.keys()];
+      else overrides.delete(inst.id);
+    }
+    if (!editor()) out.readOnly = "React's production build can't change props";
+    return out;
+  };
+  /** React's DevTools overrides (development builds only). */
+  const editor = (): any => {
+    for (const r of w.__REACT_DEVTOOLS_GLOBAL_HOOK__?.renderers?.values?.() ?? []) if (r && typeof r.overrideProps === "function") return r;
+    return undefined;
+  };
+  let valuesSaid = "";
+  const sendValues = (force = false) => {
+    if (!debug || !watch.size) return;
+    const items = [...watch].map((id) => insts.get(id)).filter((i): i is Inst => !!i).map(valuesOf);
+    const text = JSON.stringify(items);
+    if (!force && text === valuesSaid) return;
+    valuesSaid = text;
+    post({ type: "values", items });
+  };
+  const sendRenders = () => {
+    if (!debug) return;
+    const counts: [number, number][] = [];
+    for (const id of insts.keys()) {
+      const n = renders.get(id)?.n ?? 0;
+      if (rendersSaid.get(id) !== n) {
+        rendersSaid.set(id, n);
+        counts.push([id, n]);
+      }
+    }
+    if (counts.length) post({ type: "renders", counts });
+  };
 
   const collect = () => {
     const next = new Map<number, Inst>();
@@ -170,6 +352,8 @@ export function raePreviewHook(viewers: string[]): void {
       lastSent = text;
       post({ type: "tree", href: location.href, items, react: reactBuild(), lang });
     }
+    sendRenders();
+    sendValues();
     paint();
   };
 
@@ -510,6 +694,63 @@ export function raePreviewHook(viewers: string[]): void {
     } else if (m.type === "shot" && typeof m.req === "number") {
       const req = m.req;
       void shotStep(m).then((answer) => post({ type: "shot", req, ...answer }));
+    } else if (m.type === "debug") {
+      const was = debug;
+      debug = !!m.on;
+      watch = new Set((Array.isArray(m.watch) ? m.watch : []).filter((id: unknown): id is number => typeof id === "number"));
+      if (debug && !was) {
+        // counting starts now: what's on screen has rendered once as far as the viewer knows
+        rendersSaid.clear();
+        for (const r of roots) countRenders(r);
+        sendRenders();
+      }
+      if (!debug) renders.clear();
+      sendValues(true);
+    } else if (m.type === "expand" && typeof m.req === "number") {
+      const inst = insts.get(m.id);
+      let v: any = inst && m.path ? sectionOf(inst, m.path.section) : undefined;
+      let found = v !== undefined;
+      for (const k of (m.path?.keys ?? []) as (string | number)[]) {
+        if (v == null) {
+          found = false;
+          break;
+        }
+        v = v instanceof Map ? [...v.values()][k as number] : v instanceof Set ? [...v][k as number] : v[k];
+      }
+      post({ type: "expanded", req: m.req, value: found ? enc(v, DEPTH, [], 10000) : undefined });
+    } else if ((m.type === "setProps" || m.type === "setState") && typeof m.req === "number") {
+      const inst = insts.get(m.id);
+      const r = editor();
+      let error: string | undefined;
+      if (!inst) error = "The component isn't on the page any more";
+      else if (inst.server) error = "A server component's props come from the server";
+      else if (!r) error = "React's production build can't change props";
+      else {
+        const f = liveFiber(inst);
+        try {
+          if (m.type === "setProps") {
+            // one override of the whole props object: React builds each override from the props it last
+            // rendered with, so a second call before that render would drop the first
+            const set = overrides.get(inst.id) ?? new Map<string, unknown>();
+            const next: Record<string, unknown> = { ...(f.memoizedProps ?? {}) };
+            for (const k of (Array.isArray(m.remove) ? m.remove : []) as string[]) {
+              delete next[k];
+              set.delete(k);
+            }
+            for (const [k, v] of Object.entries((m.props ?? {}) as Record<string, unknown>)) {
+              next[k] = v;
+              set.set(k, v);
+            }
+            r.overrideProps(f, [], next);
+            overrides.set(inst.id, set);
+          } else if (f.tag === 1) f.stateNode?.setState?.(m.value);
+          else if (typeof r.overrideHookState === "function" && typeof m.hook === "number") r.overrideHookState(f, m.hook, [], m.value);
+          else error = "This state can't be set";
+        } catch (e) {
+          error = e instanceof Error ? e.message : String(e);
+        }
+      }
+      post({ type: "applied", req: m.req, ...(error ? { error } : {}) });
     } else if (m.type === "history") {
       history.go(m.go === -1 ? -1 : 1);
     } else if (m.type === "select") {

@@ -101,6 +101,7 @@ export {
   ChartNoAxesGantt as IconViewStack,
   AppWindow as IconViewPreview,
   SquareMousePointer as IconInspect,
+  Bug as IconDebug,
   Tags as IconLabels,
   Pencil as IconEdit,
   Download as IconDownload,

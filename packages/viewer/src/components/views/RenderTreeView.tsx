@@ -12,6 +12,7 @@ import { CHANGE_LETTER, CHANGE_WORD, changeOf } from "../../lib/diff.ts";
 import { displayName } from "../../lib/displayName.ts";
 import { KIND_META, nodeIcon } from "../../lib/kinds.tsx";
 import { goBack, goForward } from "../../lib/selectionHistory.ts";
+import { usePreviewDebug } from "../../lib/previewDebug.ts";
 import { useExplorer, useRelationFilter } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
 import { followInView } from "./follow.ts";
@@ -121,6 +122,7 @@ const handedTo = (k: StackNode, uid: number) => !!k.handedAs?.some((h) => h.uid 
  */
 export function RenderTreeView() {
   const snapshot = useExplorer((s) => s.snapshot);
+  const liveRenders = usePreviewDebug((s) => s.rendersByNode);
   const index = useExplorer((s) => s.index);
   const canBack = useExplorer((s) => s.stackPast.length > 0);
   const canForward = useExplorer((s) => s.stackFuture.length > 0);
@@ -620,6 +622,12 @@ export function RenderTreeView() {
                 {/* a top-level one: what its tree's files went through, one badge per kind */}
                 {diffOverlay && (r.depth === 0 || /^r\.\d+$/.test(r.key)) && changes.get(r.node.id) && <FileChangeBadges by={changes.get(r.node.id)!} snapshot={snapshot} />}
                 {!isOpen && r.branch && <span className="rae-rtree__count">{countBelow(r.node)} inside</span>}
+                {/* Debug in the live preview: how many times it rendered there (all its instances) */}
+                {liveRenders[r.node.id] !== undefined && (
+                  <span className="rae-renders" title={`Rendered ${liveRenders[r.node.id]} time${liveRenders[r.node.id] === 1 ? "" : "s"} in the live preview (all its instances, while Debug is on)`}>
+                    ×{liveRenders[r.node.id]}
+                  </span>
+                )}
                 {/* what it uses, as counts: a click lists them (a pick shows its details) */}
                 {uses.length > 0 && (
                   <span className="rae-rtree__uses">
