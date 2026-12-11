@@ -1,3 +1,4 @@
+import { SegmentedControl } from "@rae/design-system";
 import { IconClose, IconCode, IconViewPreview } from "@rae/design-system/icons";
 import { VIEWS } from "../../lib/views.tsx";
 import { useExplorer } from "../../store.ts";
@@ -30,12 +31,13 @@ export function BesideTab() {
   const v = VIEWS.find((x) => x.value === beside);
   if (!v) return null;
   return (
-    <div className="rae-viewtabs rae-viewtabs--strip" role="tablist" aria-label="View beside">
-      <button type="button" role="tab" aria-selected className="rae-viewtabs__tab" data-on="" title="Make it the main view" onClick={() => useExplorer.getState().setViewMode(v.value)}>
-        {v.icon}
-        <span className="rae-viewtabs__label">{v.label}</span>
-      </button>
-    </div>
+    <SegmentedControl
+      label="View beside"
+      className="rae-viewswitch"
+      value={v.value}
+      onValueChange={() => useExplorer.getState().setViewMode(v.value)}
+      options={[{ value: v.value, label: v.label, icon: v.icon, title: "Make it the main view" }]}
+    />
   );
 }
 

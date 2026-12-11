@@ -1,4 +1,4 @@
-import { ActionIconButton, Spinner } from "@rae/design-system";
+import { ActionIconButton, SegmentedControl, Spinner } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight, IconFile, IconOpen, IconRescan, IconUndo, IconViewDiagram } from "@rae/design-system/icons";
 import type { GitStatusFile, Snapshot } from "@rae/schema";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -65,10 +65,17 @@ export function ChangesView() {
         }
       >
         <div className="rae-scm">
-          <div className="rae-scm__against" role="radiogroup" aria-label="Compare the files with">
+          <div className="rae-scm__against">
             <span className="rae-scm__against-label">Against</span>
-            <AgainstButton value="head" current={against} label="HEAD" hint="The last commit: your uncommitted changes" />
-            <AgainstButton value="base" current={against} label={status?.repo?.defaultBranch ?? "base branch"} hint="The base branch from where yours started (as a pull request shows it): your branch's commits and uncommitted changes" />
+            <SegmentedControl
+              label="Compare the files with"
+              value={against}
+              onValueChange={(v) => v !== against && setAgainst(v as Against)}
+              options={[
+                { value: "head", label: <span className="rae-scm__ref">HEAD</span>, title: "The last commit: your uncommitted changes" },
+                { value: "base", label: <span className="rae-scm__ref">{status?.repo?.defaultBranch ?? "base branch"}</span>, title: "The base branch from where yours started (as a pull request shows it): your branch's commits and uncommitted changes" },
+              ]}
+            />
             {loading && !status && <Spinner size="xs" />}
           </div>
           {!mine || (!status && !error) ? (
@@ -115,14 +122,6 @@ export function ChangesView() {
         <CompareSideView />
       </ExplorerSection>
     </div>
-  );
-}
-
-function AgainstButton({ value, current, label, hint }: { value: Against; current: Against; label: string; hint: string }) {
-  return (
-    <button type="button" role="radio" aria-checked={current === value} className="rae-scm__seg" data-on={current === value || undefined} title={hint} onClick={() => current !== value && setAgainst(value)}>
-      {label}
-    </button>
   );
 }
 

@@ -17,7 +17,8 @@ import { displayName } from "../../lib/displayName.ts";
 import { KIND_META } from "../../lib/kinds.tsx";
 import { useGitStatus } from "../../lib/gitStatus.ts";
 import { usePersistentState } from "../../lib/settings.ts";
-import { useExplorer, useRelationFilter } from "../../store.ts";
+import { useExplorer, useRelationFilter, type ViewMode } from "../../store.ts";
+import { VIEWS } from "../../lib/views.tsx";
 import { RelationFilters } from "../canvas/CanvasChrome.tsx";
 import { useCanvasEdges } from "../canvas/edges.ts";
 import { EdgeLabelLayer } from "../canvas/edgeLabelLayer.ts";
@@ -50,6 +51,8 @@ import "./git.css";
  */
 
 type ViewKind = "diagram" | "render" | "calls" | "code";
+/** The dialog's views, each as the app's own view of the same kind (its name and icon). */
+const CHANGE_VIEWS: [ViewKind, ViewMode][] = [["diagram", "diagram"], ["render", "tree"], ["calls", "calls"], ["code", "code"]];
 type Scope = { kind: "all" } | { kind: "file"; path: string } | { kind: "el"; id: string; path: string };
 
 const LETTER: Record<GitStatusFile["status"], string> = { modified: "M", added: "A", untracked: "U", deleted: "D", renamed: "R" };
@@ -168,12 +171,10 @@ function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: Gr
             label="View"
             value={view}
             onValueChange={(v) => setView(v as ViewKind)}
-            options={[
-              { value: "diagram", label: "Diagram" },
-              { value: "render", label: "Render tree" },
-              { value: "calls", label: "Call tree" },
-              { value: "code", label: "Code" },
-            ]}
+            options={CHANGE_VIEWS.map(([value, of]) => {
+              const v = VIEWS.find((x) => x.value === of)!;
+              return { value, label: v.label, icon: v.icon };
+            })}
           />
           <span className="rae-allch__scope" title="What the view shows: pick a file or an element on the left">
             {scopeLabel}

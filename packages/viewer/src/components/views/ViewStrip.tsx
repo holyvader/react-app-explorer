@@ -14,7 +14,7 @@ export function ViewStrip({ children, tools, label, views = true }: { children?:
   const pane = usePane();
   return (
     <div className="rae-rtree__tabs">
-      {views && (pane === "beside" ? <BesideTab /> : <ViewTabs strip />)}
+      {views && (pane === "beside" ? <BesideTab /> : <ViewTabs />)}
       <div className="rae-rtree__tablist" role="tablist" aria-label={label}>
         {children}
       </div>

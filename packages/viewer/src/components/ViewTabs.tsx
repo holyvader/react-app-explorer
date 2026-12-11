@@ -1,17 +1,16 @@
-import { ContextMenu, type MenuEntry, Tooltip } from "@rae/design-system";
+import { ContextMenu, type MenuEntry, SegmentedControl } from "@rae/design-system";
 import { useState } from "react";
 import { MOD, VIEWS } from "../lib/views.tsx";
 import { isBesideView, useExplorer, type ViewMode } from "../store.ts";
 import "./viewTabs.css";
 
 /*
- * The main views as tabs: the first tabs of every view's editor tab strip (`strip`, the views are
- * editor tabs), formerly in the toolbar's middle: icon and name each, the current one on a raised
- * background (eased in). Narrower than 1600px only the current one keeps its name (the others: icon,
- * name in the tooltip). ⌘1 – ⌘5 switch from anywhere (App.tsx, `viewByKey` in lib/views.tsx).
+ * The main views as a switch (the app's one SegmentedControl, never tabs) at the start of every
+ * view's editor tab strip: the current one named, the others an icon (name and key in the tooltip),
+ * the view open beside outlined. ⌘1 – ⌘5 switch from anywhere (App.tsx, `viewByKey` in lib/views.tsx).
  */
 
-export function ViewTabs({ strip }: { strip?: boolean }) {
+export function ViewTabs() {
   const mode = useExplorer((s) => s.viewMode);
   const beside = useExplorer((s) => s.beside);
   // right-click Code or Live preview: open it beside the view (VS Code's "Open to the Side")
@@ -27,43 +26,35 @@ export function ViewTabs({ strip }: { strip?: boolean }) {
       : [{ type: "item", value: "side", label: "Open to the side", hint: v === "code" ? `${MOD}\\` : undefined, onSelect: () => st.setBeside(v) }];
   };
   return (
-    <div className={strip ? "rae-viewtabs rae-viewtabs--strip" : "rae-viewtabs"} role="tablist" aria-label="View">
-      {VIEWS.map((v, i) => {
-        const on = v.value === mode;
-        return (
-          <Tooltip
-            key={v.value}
-            content={
-              <span>
-                <b>{v.label}</b> · {MOD}
-                {i + 1}
-                <br />
-                {v.hint}
-              </span>
-            }
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={on}
-              aria-label={v.label}
-              className="rae-viewtabs__tab"
-              data-on={on || undefined}
-              data-beside={v.value === beside || undefined}
-              onClick={() => useExplorer.getState().setViewMode(v.value)}
-              onContextMenu={(e) => {
-                if (!isBesideView(v.value)) return;
-                e.preventDefault();
-                setMenu({ view: v.value, at: { x: e.clientX, y: e.clientY } });
-              }}
-            >
-              {v.icon}
-              <span className="rae-viewtabs__label rae-narrow-hide">{v.label}</span>
-            </button>
-          </Tooltip>
-        );
-      })}
+    <>
+      <SegmentedControl
+        label="View"
+        className="rae-viewswitch"
+        compact
+        labelClassName="rae-narrow-hide"
+        value={mode}
+        onValueChange={(v) => useExplorer.getState().setViewMode(v as ViewMode)}
+        onSegmentContextMenu={(v, e) => {
+          if (!isBesideView(v as ViewMode)) return;
+          e.preventDefault();
+          setMenu({ view: v as ViewMode, at: { x: e.clientX, y: e.clientY } });
+        }}
+        options={VIEWS.map((v, i) => ({
+          value: v.value,
+          label: v.label,
+          icon: v.icon,
+          marked: v.value === beside,
+          tooltip: (
+            <span>
+              <b>{v.label}</b> · {MOD}
+              {i + 1}
+              <br />
+              {v.hint}
+            </span>
+          ),
+        }))}
+      />
       <ContextMenu at={menu?.at ?? null} onClose={() => setMenu(undefined)} entries={menu ? menuEntries(menu.view) : []} />
-    </div>
+    </>
   );
 }

@@ -1,7 +1,8 @@
 import { chakra, Flex, Text, type FlexProps } from "@chakra-ui/react";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import { textPx } from "../textSize.ts";
 import { tokenVar } from "../tokens.ts";
+import { Tooltip } from "./Tooltip.tsx";
 
 export interface ToggleItem {
   value: string;
@@ -54,8 +55,9 @@ export function SegmentedToggles({
           whiteSpace="nowrap"
           cursor="pointer"
           color={it.on ? "fg" : "fg.subtle"}
-          bg={it.on && !vertical ? "border" : "transparent"}
-          _hover={{ color: "fg", bg: it.on && !vertical ? "border.emphasized" : "bg.muted" }}
+          bg={it.on && !vertical ? "panel.bg" : "transparent"}
+          boxShadow={it.on && !vertical ? "0 1px 2px rgb(0 0 0 / 0.22), 0 0 0 1px var(--chakra-colors-border-emphasized)" : undefined}
+          _hover={{ color: "fg", bg: it.on && !vertical ? "panel.bg" : "bg.muted" }}
           _focusVisible={{ outline: "1.5px solid var(--chakra-colors-selection-solid)", outlineOffset: "0" }}
         >
           {it.color && <Swatch color={it.color} shape={it.shape} on={it.on} />}
@@ -83,50 +85,115 @@ function Swatch({ color, shape = "square", on }: { color: string; shape?: Toggle
 export interface SegmentOption {
   value: string;
   label: ReactNode;
+  /** Drawn before the label. */
+  icon?: ReactNode;
   /** Shown but not pickable (say why in `title`). */
   disabled?: boolean;
-  /** The segment's tooltip (the browser's). */
+  /** The segment's tooltip: plain text (the browser's), or `tooltip` for a rich one. */
   title?: string;
+  tooltip?: ReactNode;
+  /** A second state short of chosen (e.g. the view open beside): an outlined segment. */
+  marked?: boolean;
 }
 
 /**
- * One choice of a few, side by side (a radio group drawn as a segmented control). `tone` colours the
- * chosen segment with a colour token family (`diff.changed` → its `solid` / `subtle` / `fg`); without
- * it the chosen segment is raised in the neutral `border` tone.
+ * THE switch of the app: one choice of a few, side by side (a radio group drawn as a segmented
+ * control): a rounded inset well, the chosen segment raised as a pill. Every mode switch uses it
+ * (the views in each editor strip, the All changes dialog, diff Split / Inline, settings…), so a
+ * switch never looks like a tab. `tone` colours the chosen segment with a colour token family
+ * (`diff.changed` → its `fg` / `subtle`). `compact`: segments not chosen show only their icon (name
+ * in the tooltip). `labelClassName` goes on every label (e.g. a class that hides it when narrow).
  */
-export function SegmentedControl({ value, options, onValueChange, label, tone }: { value: string; options: SegmentOption[]; onValueChange: (value: string) => void; label: string; tone?: string }) {
+export function SegmentedControl({
+  value,
+  options,
+  onValueChange,
+  label,
+  tone,
+  compact,
+  labelClassName,
+  className,
+  onSegmentContextMenu,
+}: {
+  value: string;
+  options: SegmentOption[];
+  onValueChange: (value: string) => void;
+  label: string;
+  tone?: string;
+  compact?: boolean;
+  labelClassName?: string;
+  className?: string;
+  onSegmentContextMenu?: (value: string, e: MouseEvent) => void;
+}) {
   return (
-    <Flex role="radiogroup" aria-label={label} align="center" gap="0.5" p="0.5" rounded="7px" bg={tone ? `${tone}.subtle` : "bg.muted"} flexShrink={0}>
+    <Flex
+      role="radiogroup"
+      aria-label={label}
+      className={className}
+      align="stretch"
+      alignSelf="center"
+      gap="2px"
+      p="2px"
+      h={textPx(28)}
+      boxSizing="border-box"
+      rounded="7px"
+      borderWidth="1px"
+      borderColor={tone ? "transparent" : "border"}
+      bg={tone ? `${tone}.subtle` : "bg.muted"}
+      flexShrink={0}
+    >
       {options.map((o) => {
         const on = o.value === value;
-        return (
+        const named = !compact || on || !o.icon;
+        const button = (
           <chakra.button
             key={o.value}
             type="button"
             role="radio"
             aria-checked={on}
+            aria-label={typeof o.label === "string" ? o.label : undefined}
             disabled={o.disabled}
-            title={o.title}
+            title={o.tooltip ? undefined : o.title}
+            data-on={on || undefined}
             onClick={() => onValueChange(o.value)}
-            h="6"
-            px="2.5"
-            rounded="5px"
-            // centred on its own line box: placed in a heading (a dialog's title) it would inherit its line height
+            onContextMenu={onSegmentContextMenu ? (e) => onSegmentContextMenu(o.value, e) : undefined}
             display="inline-flex"
             alignItems="center"
+            gap="6px"
+            px={on ? "9px" : "7px"}
+            rounded="5px"
             lineHeight="1"
             fontSize={textPx(12)}
+            fontWeight={on ? "semibold" : "medium"}
             whiteSpace="nowrap"
             cursor="pointer"
-            fontWeight={on ? "semibold" : "normal"}
-            color={on ? (tone ? "bg" : "fg") : tone ? `${tone}.fg` : "fg.muted"}
-            bg={on ? (tone ? `${tone}.fg` : "border.emphasized") : "transparent"}
-            _hover={on || o.disabled ? undefined : { color: tone ? `${tone}.fg` : "fg", bg: tone ? "blackAlpha.200" : "border" }}
+            color={on ? (tone ? "bg" : "fg") : o.marked ? "fg.muted" : tone ? `${tone}.fg` : "fg.subtle"}
+            bg={on ? (tone ? `${tone}.fg` : "panel.bg") : "transparent"}
+            boxShadow={
+              on && !tone
+                ? "0 1px 2px rgb(0 0 0 / 0.22), 0 0 0 1px var(--chakra-colors-border-emphasized)"
+                : o.marked
+                  ? "inset 0 0 0 1px var(--chakra-colors-border-emphasized)"
+                  : undefined
+            }
+            // hover eases; the switch itself is instant
+            transition={on ? undefined : "background-color var(--rae-dur-hover, 100ms) ease, color var(--rae-dur-hover, 100ms) ease"}
+            _hover={on || o.disabled ? undefined : { color: tone ? `${tone}.fg` : "fg", bg: tone ? "blackAlpha.200" : "bg.emphasized" }}
             _disabled={{ opacity: 0.4, cursor: "default" }}
             _focusVisible={{ outline: "1.5px solid var(--chakra-colors-selection-solid)", outlineOffset: "1px" }}
+            // the label's box trimmed to cap height and baseline, so the text sits in the optical middle
+            css={{ "& svg": { flexShrink: 0 }, "& > span": { textBox: "trim-both cap alphabetic" } }}
           >
-            {o.label}
+            {o.icon}
+            {named && <span className={labelClassName}>{o.label}</span>}
           </chakra.button>
+        );
+        return o.tooltip ? (
+          <Tooltip key={o.value} content={o.tooltip}>
+            {button}
+          </Tooltip>
+        ) : (
+          button
         );
       })}
     </Flex>

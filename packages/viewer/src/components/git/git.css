@@ -97,10 +97,6 @@
 .rae-scm { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: auto; }
 .rae-scm__against { display: flex; align-items: center; gap: 4px; padding: 4px 10px 6px; font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-subtle); }
 .rae-scm__against-label { margin-right: 2px; }
-.rae-scm__seg { all: unset; cursor: pointer; padding: 1px 8px; border-radius: 4px; border: 1px solid var(--chakra-colors-border); color: var(--chakra-colors-fg-muted); font-family: var(--chakra-fonts-mono); font-size: calc(11px * var(--rae-text-scale, 1)); max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rae-scm__seg:hover { color: var(--chakra-colors-fg); }
-.rae-scm__seg[data-on] { color: var(--chakra-colors-fg); border-color: var(--chakra-colors-selection-solid); background: color-mix(in oklab, var(--chakra-colors-selection-solid) 14%, transparent); }
-.rae-scm__seg:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); }
 .rae-scm__note { padding: 6px 12px; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); }
 .rae-scm__group { padding: 6px 10px 2px; font-size: calc(11px * var(--rae-text-scale, 1)); font-weight: 600; color: var(--chakra-colors-fg-muted); }
 .rae-scm__group-n { font-weight: 400; color: var(--chakra-colors-fg-subtle); margin-left: 2px; }
@@ -195,3 +191,4 @@
 .rae-allch__file-note { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); }
 /* the box has the border and the corners: the diff inside fills it and grows with it (the list scrolls) */
 .rae-cdiff.rae-allch__file-code { border: 0; border-radius: 0; max-height: none; overflow-x: auto; overflow-y: visible; }
+.rae-scm__ref { display: block; text-box: trim-both cap alphabetic; max-width: 120px; overflow: hidden; text-overflow: ellipsis; font-family: var(--chakra-fonts-mono); }

@@ -1,22 +1,5 @@
-/* The view tabs (ViewTabs.tsx) in the toolbar's middle. */
-.rae-viewtabs { display: flex; gap: 2px; padding: 3px; flex-shrink: 0; background: var(--chakra-colors-bg-subtle); border: 1px solid var(--chakra-colors-border); border-radius: 8px; }
-.rae-viewtabs__tab { all: unset; box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 6px; cursor: pointer; white-space: nowrap; color: var(--chakra-colors-fg-muted); font: 500 calc(12.5px * var(--rae-text-scale, 1)) var(--chakra-fonts-body); }
-.rae-viewtabs__tab svg { flex-shrink: 0; }
-/* hover eases; switching views is instant (no transition on the tab turning current) */
-.rae-viewtabs__tab:not([data-on]) { transition: background-color var(--rae-dur-hover) ease, color var(--rae-dur-hover) ease; }
-.rae-viewtabs__tab:hover { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-muted); }
-.rae-viewtabs__tab:focus-visible { outline: 2px solid var(--chakra-colors-accent-solid, var(--chakra-colors-blue-solid)); outline-offset: 1px; }
-.rae-viewtabs__tab[data-on] { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-emphasized); }
-/* in the editor tab strip (`strip`): the views as its first tabs, flat, full height; the current one
-   named, the others an icon (name and key in the tooltip); a rule after them */
-.rae-viewtabs--strip { padding: 0 4px 0 0; gap: 0; background: none; border: 0; border-right: 1px solid var(--chakra-colors-border); border-radius: 0; align-items: stretch; }
-.rae-viewtabs--strip .rae-viewtabs__tab { height: auto; border-radius: 0; padding: 0 9px; color: var(--chakra-colors-fg-subtle); }
-.rae-viewtabs--strip .rae-viewtabs__tab[data-on] { background: none; color: var(--chakra-colors-fg); box-shadow: inset 0 -2px 0 var(--chakra-colors-selection-solid); }
-.rae-viewtabs--strip .rae-viewtabs__tab:not([data-on]) .rae-viewtabs__label { display: none; }
-/* narrower: only the current view keeps its name */
-@media (max-width: 1599px) {
-  .rae-viewtabs__tab:not([data-on]) { padding: 0 8px; }
-  .rae-viewtabs__tab:not([data-on]) .rae-viewtabs__label { display: none; }
-}
-/* the view shown beside the main one (store `beside`): marked under its icon; a click swaps the two */
-.rae-viewtabs--strip .rae-viewtabs__tab[data-beside] { color: var(--chakra-colors-fg-muted); box-shadow: inset 0 -2px 0 var(--chakra-colors-border-emphasized); }
+/* The views' switch (ViewTabs.tsx, BesideTab) at the start of every editor tab strip: the design
+   system's SegmentedControl (the app's one switch), set in from the strip's edge; the view's own
+   tabs start after a hairline. */
+.rae-viewswitch { margin: 0 10px 0 7px; }
+.rae-viewswitch + .rae-rtree__tablist { border-left: 1px solid var(--chakra-colors-border); }
