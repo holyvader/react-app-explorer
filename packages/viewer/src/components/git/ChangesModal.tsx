@@ -59,8 +59,11 @@ const DIAGRAM_MAX = 160;
 /** What every changed file's changes touch, read once the window opens (and again when the list changes). */
 function useAllChanges(snapshot: Snapshot, status: GitStatus | undefined, open: boolean) {
   const sha = status?.compared?.sha;
-  const files = useMemo(() => status?.files ?? [], [status]);
-  const key = `${snapshot.rootDir}|${sha}|${files.map((f) => `${f.path}:${f.status}:${f.additions}/${f.deletions}`).join(",")}`;
+  // git status is asked again every few seconds and comes back as a new object each time: everything
+  // below follows what it says (the key), not the object, or the views would be redrawn on every poll
+  const key = `${snapshot.rootDir}|${sha}|${(status?.files ?? []).map((f) => `${f.path}:${f.from ?? ""}:${f.status}:${f.additions}/${f.deletions}`).join(",")}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` names what's read
+  const files = useMemo(() => status?.files ?? [], [key]);
   const [loaded, setLoaded] = useState<{ key: string; byFile: Map<string, ChangedElement[]> }>();
   useEffect(() => {
     if (!open || !sha) return;
@@ -300,6 +303,8 @@ const nodeTypes = { card: CardNode, frame: FrameNode };
 const edgeTypes = { condition: ConditionEdge };
 const NO_REVIEW = new Map();
 const NO_IDS: ReadonlySet<string> = new Set();
+/** Before the first layout (one array: a new one each render would redraw forever). */
+const NOTHING_PLACED: PlacedElement[] = [];
 const BIG_FILE = { lines: Number.POSITIVE_INFINITY, functions: Number.POSITIVE_INFINITY };
 
 /** One hop of relations around the changes (not containment): what they use and what uses them. */
@@ -332,26 +337,30 @@ function ChangesDiagram({ snapshot, index, ids, changes }: { snapshot: Snapshot;
     const context = new Set(visible.filter((id) => !changes.has(id)));
     return { graph, context, cut };
   }, [snapshot, index, ids, around, filter, changes, folders, routes]);
-  const [laidOut, setLaidOut] = useState<{ graph: DrawnGraph; placed: PlacedElement[] }>();
+  const scope = `${[...ids].sort().join("|")}|${around}`;
+  const [laidOut, setLaidOut] = useState<{ graph: DrawnGraph; placed: PlacedElement[]; scope: string }>();
   useEffect(() => {
     let live = true;
     if (!graph.elements.length) return;
     layoutOffThread(graph, null, "thorough", layoutMode, "allChanges")
-      .then((placed) => live && setLaidOut({ graph, placed }))
+      .then((placed) => live && setLaidOut({ graph, placed, scope }))
       .catch(() => {
         /* superseded by a newer layout */
       });
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `scope` goes with `graph`
   }, [graph, layoutMode]);
-  const placed = useMemo(() => (laidOut?.graph === graph ? laidOut.placed : []), [laidOut, graph]);
+  // until a new layout is ready the last one stays drawn (with its own graph), so nothing blinks
+  const shown = laidOut ?? { graph, placed: NOTHING_PLACED };
+  const placed = shown.placed;
   const zoom = useStore((s) => s.transform[2]);
   const lod = lodOf(zoom);
   const collapse = useMemo(() => collapseFrames(placed, "none"), [placed]);
-  const related = useRelated([], graph);
+  const related = useRelated([], shown.graph);
   const flowNodes = useCanvasNodes({ snapshot, index, placed, filter, showDiff: false, collapse, selection: [], related, bigFile: BIG_FILE, review: NO_REVIEW, appearing: NO_IDS });
-  const edges = useCanvasEdges({ graph, placed, showDiff: false, collapse, related, lod, appearing: NO_IDS });
+  const edges = useCanvasEdges({ graph: shown.graph, placed, showDiff: false, collapse, related, lod, appearing: NO_IDS });
   // marked like a comparison: A / M from the working tree's changes; what's only context is dimmed
   const flowLaid = useMemo<ElementFlowNode[]>(
     () => flowNodes.map((n) => ({ ...n, draggable: true, className: context.has(n.id) && n.type === "card" ? "rae-allch__context" : undefined, data: { ...n.data, change: changes.get(n.id) } }) as ElementFlowNode),
@@ -380,7 +389,8 @@ function ChangesDiagram({ snapshot, index, ids, changes }: { snapshot: Snapshot;
         <LabelsContext.Provider value={zoom >= 1}>
           <EdgeLabelLayer.Provider value={labelLayer}>
             <ReactFlow<ElementFlowNode, Edge>
-              key={`${[...ids].join("|")}|${around}|${placed.length > 0}`}
+              // a new scope fits the view once its first layout is in; a re-layout keeps the view
+              key={laidOut?.scope ?? "none"}
               colorMode={colorMode}
               proOptions={{ hideAttribution: true }}
               nodes={nodes}
