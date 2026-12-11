@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import type { Snapshot, ThreadRecord } from "@rae/schema";
-import { useAgent } from "../src/lib/agent.ts";
+import { followRefresh, useAgent } from "../src/lib/agent.ts";
 import { runLoop } from "../src/lib/agentLoop.ts";
 import { claudeWorking } from "../src/lib/watch.ts";
 import { discardThreadsOf, selectThread, threadsOfProjects, useThreads } from "../src/lib/threads.ts";
@@ -160,6 +160,15 @@ describe("conversations are saved in every path (B1)", () => {
     expect(claudeWorking("/p/app")).toBe(true);
     expect(claudeWorking("/elsewhere")).toBe(false);
     await main;
+    expect(claudeWorking("/p")).toBe(false);
+  });
+
+  test("the watcher also holds back while a turn's last refresh is still being read, after its stream ended", async () => {
+    expect(claudeWorking("/p")).toBe(false);
+    const landing = followRefresh({ type: "refresh", file: "late.json", files: [], typed: true, ms: 0, nodeCount: 0 });
+    // no turn runs any more, but its refresh hasn't reached the screen: a plain read now would wipe Claude's changes
+    expect(claudeWorking("/p")).toBe(true);
+    await landing;
     expect(claudeWorking("/p")).toBe(false);
   });
 

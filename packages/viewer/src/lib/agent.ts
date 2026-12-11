@@ -152,6 +152,9 @@ function publish(tick: Tick) {
 }
 
 /** Puts a `refresh` event's snapshot under the open diagram (ignored if another project or view is open by then). */
+/** A turn's refresh is still being read onto the screen (its last one lands after the turn's stream ends). */
+export const followLoading = () => !!loading || !!queued;
+
 export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Promise<void> {
   if (queued && queued.file === e.file) {
     for (const f of e.files) queued.files.add(f);

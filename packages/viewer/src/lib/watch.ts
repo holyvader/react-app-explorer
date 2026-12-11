@@ -3,7 +3,7 @@ import { readNdjson, type ScanSettings } from "./api.ts";
 import { diffRequestOf, read } from "./projects.ts";
 import { isScanning } from "./scanJob.ts";
 import { useExplorer } from "../store.ts";
-import { refreshClaudeChanges, turnWorkingIn } from "./agent.ts";
+import { followLoading, refreshClaudeChanges, turnWorkingIn } from "./agent.ts";
 import { homeSnapshot, markHomeStale } from "./workspace.ts";
 
 /** What a viewer's watch stream says (servers' `/api/watch`, scanner/src/watch.ts). */
@@ -33,10 +33,10 @@ export function followed(s: Snapshot | undefined): { dir: string; settings: Pick
 
 /**
  * Claude is working in the project's folder (any of its threads there, shown or not: S5): its own refresh events read the open snapshot again as it edits
- * (and the last one at the turn's end), so the watcher keeps out of it — its read would replace the
+ * (and the last one at the turn's end, read after its stream ends: followLoading), so the watcher keeps out of it — its read would replace the
  * snapshot under them, and the diagram, the trees and the preview would lose the turn's live follow.
  */
-export const claudeWorking = (dir: string) => turnWorkingIn(dir);
+export const claudeWorking = (dir: string) => turnWorkingIn(dir) || followLoading();
 
 let current: { key: string; stop: AbortController } | undefined;
 let pending = false;
