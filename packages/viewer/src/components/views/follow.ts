@@ -2,7 +2,7 @@ import { FOLDER_PREFIX } from "../../graph/drawn.ts";
 import { biggestRoot, placeHolds, rootHolding, stackRoots } from "../../graph/renderStack.ts";
 import { isStackView, relationFilterOf, useExplorer, type ViewMode } from "../../store.ts";
 import { showDetails } from "./showDetails.ts";
-import { openNodeInCode } from "../../lib/codeEditor.ts";
+import { codeBeside, openNodeInCode } from "../../lib/codeEditor.ts";
 
 /**
  * A tree row clicked while the render stack is the main view: go there in it. Already in the part
@@ -37,10 +37,12 @@ export function openLinked(id: string, opts: Parameters<ReturnType<typeof useExp
   if (st.viewMode === "code") openNodeInCode(id);
 }
 
-/** "Open in Render tree" (the details' bar, Live preview's menu): that view, at the element. */
+/** "Open in Render tree" (the details' bar, Live preview's menu): that view, at the element; Show in ▸ Code with Code beside opens it there. */
 export function openInView(id: string, mode: ViewMode) {
   const st = useExplorer.getState();
   st.setDetailsOpen(true);
+  // Code already beside the view: it opens there, the view stays (showDetails opens it in Code)
+  if (mode === "code" && codeBeside()) return void showDetails(id);
   if (st.viewMode !== mode) st.setViewMode(mode);
   openLinked(id);
 }

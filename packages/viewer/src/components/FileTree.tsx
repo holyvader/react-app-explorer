@@ -7,7 +7,7 @@ import { relationFilterOf, TREE_WIDTH, useExplorer } from "../store.ts";
 import { withContents } from "../graph/folder.ts";
 import { ChangesList } from "./ChangesList.tsx";
 import { followInView } from "./views/follow.ts";
-import { fileNodeId, openNodeInCode, useCodeEditor } from "../lib/codeEditor.ts";
+import { fileNodeId, openInCodeBeside, openNodeInCode, useCodeEditor } from "../lib/codeEditor.ts";
 import { useTreeReveal } from "../lib/treeReveal.ts";
 import { hasCallTree } from "../graph/callTree.ts";
 import { ElementTree } from "./picker/ElementTree.tsx";
@@ -117,7 +117,8 @@ export function FileTree() {
       const st = useExplorer.getState();
       // the Code view (main, or beside another view): its file opens in a tab, at the element, so both
       // views show the same place
-      if (st.viewMode === "code" || st.beside === "code") openNodeInCode(id);
+      if (st.viewMode === "code") openNodeInCode(id);
+      else openInCodeBeside(id);
       // (selected and centred on the diagram only while it's the main view)
       if (st.viewMode === "diagram" && onDiagram.has(id)) {
         st.inspect(undefined);
