@@ -373,23 +373,32 @@ function ChangesDiagram({ snapshot, index, ids, changes, onOpen }: { snapshot: S
     return { graph, context, cut };
   }, [snapshot, index, ids, around, filter, changes, folders, routes]);
   const scope = `${[...ids].sort().join("|")}|${around}`;
-  const [laidOut, setLaidOut] = useState<{ graph: DrawnGraph; placed: PlacedElement[]; scope: string }>();
+  // the layout follows what's drawn (elements and where they nest), never which relations are shown:
+  // toggling a relation redraws the edges over the same places, so a settled diagram stays as it is
+  const elementsKey = useMemo(() => graph.elements.map((e) => `${e.id}<${e.parent ?? ""}`).join("|"), [graph]);
+  const [laidOut, setLaidOut] = useState<{ placed: PlacedElement[]; scope: string; elementsKey: string }>();
+  const graphNow = useRef(graph);
+  graphNow.current = graph;
   useEffect(() => {
     let live = true;
-    if (!graph.elements.length) return;
-    layoutOffThread(graph, null, "thorough", layoutMode, "allChanges")
-      .then((placed) => live && setLaidOut({ graph, placed, scope }))
+    const g = graphNow.current;
+    if (!g.elements.length) return;
+    layoutOffThread(g, null, "thorough", layoutMode, "allChanges")
+      .then((placed) => live && setLaidOut({ placed, scope, elementsKey }))
       .catch(() => {
         /* superseded by a newer layout */
       });
     return () => {
       live = false;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `scope` goes with `graph`
-  }, [graph, layoutMode]);
-  // until a new layout is ready the last one stays drawn (with its own graph), so nothing blinks
-  const shown = laidOut ?? { graph, placed: NOTHING_PLACED };
-  const placed = shown.placed;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `scope` goes with `elementsKey`
+  }, [elementsKey, layoutMode]);
+  // until a new layout is ready the last one stays drawn, so nothing blinks; the edges are the
+  // current graph's when the elements match (a relation toggled), else the ones laid out with them
+  const [laidGraph, setLaidGraph] = useState<DrawnGraph>(graph);
+  if (laidOut?.elementsKey === elementsKey && laidGraph !== graph) setLaidGraph(graph);
+  const placed = laidOut?.placed ?? NOTHING_PLACED;
+  const shown = { graph: laidOut?.elementsKey === elementsKey ? graph : laidGraph };
   const zoom = useStore((s) => s.transform[2]);
   const lod = lodOf(zoom);
   const collapse = useMemo(() => collapseFrames(placed, "none"), [placed]);
@@ -401,12 +410,18 @@ function ChangesDiagram({ snapshot, index, ids, changes, onOpen }: { snapshot: S
     () => flowNodes.map((n) => ({ ...n, draggable: true, className: context.has(n.id) && n.type === "card" ? "rae-allch__context" : undefined, data: { ...n.data, change: changes.get(n.id) } }) as ElementFlowNode),
     [flowNodes, changes, context],
   );
-  // cards move (dragged here only: nothing is saved); a new layout puts them back
+  // cards move (dragged here only: nothing is saved); a new layout puts them back, anything else
+  // (a relation toggled, a change re-read) keeps where they were dragged to
   const [nodes, setNodes] = useState(flowLaid);
-  const [laid, setLaid] = useState(flowLaid);
-  if (laid !== flowLaid) {
-    setLaid(flowLaid);
-    setNodes(flowLaid);
+  const [laid, setLaid] = useState({ flowLaid, placed });
+  if (laid.flowLaid !== flowLaid) {
+    const relaid = laid.placed !== placed;
+    setLaid({ flowLaid, placed });
+    if (relaid) setNodes(flowLaid);
+    else {
+      const at = new Map(nodes.map((n) => [n.id, n.position]));
+      setNodes(flowLaid.map((n) => (at.has(n.id) ? { ...n, position: at.get(n.id)! } : n)));
+    }
   }
   const onNodesChange = useCallback((changes: NodeChange<ElementFlowNode>[]) => setNodes((ns) => applyNodeChanges(changes, ns)), []);
   const shell = useRef<HTMLDivElement>(null);
