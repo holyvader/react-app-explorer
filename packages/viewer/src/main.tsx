@@ -27,6 +27,12 @@ if (import.meta.env.DEV || import.meta.env.VITE_RAE_HANDLE) (window as unknown a
 // (tests: a file of the project in the Code view, `__raeCode.openCode({ file, line, col })`)
 if (import.meta.env.DEV) void import("./lib/codeEditor.ts").then((m) => ((window as unknown as { __raeCode: { openCode: typeof m.openCode } }).__raeCode = { openCode: m.openCode }));
 
+// (tests: the code store, project reads, the workspace pair, the scripts store, the open projects, Claude and its threads)
+if (import.meta.env.DEV)
+  void Promise.all([import("./lib/codeEditor.ts"), import("./lib/projects.ts"), import("./lib/workspace.ts"), import("./lib/scripts.ts"), import("./lib/openProjects.ts"), import("./lib/agent.ts"), import("./lib/threads.ts")]).then(([c, p, w, sc, op, ag, th]) =>
+    Object.assign(window as unknown as Record<string, unknown>, { __raeCodeStore: c.useCodeEditor, __raeProjects: { read: p.read }, __raeWorkspace: w.useWorkspace, __raeScripts: sc.useScripts, __raeOpen: op.useOpenProjects, __raeAgent: ag.useAgent, __raeThreads: th.useThreads }),
+  );
+
 // errors outside rendering (event handlers, promises): a notice, not silence
 watchUncaughtErrors((message) => useExplorer.getState().notify(message));
 

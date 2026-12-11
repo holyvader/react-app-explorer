@@ -1,6 +1,7 @@
 import { Box, Button, chakra, Flex, Kbd, Popover, Text, textPx } from "@rae/design-system";
-import { IconChevronDown, IconFolder, IconFolderOpen, IconRescan, IconSearch, IconSettings } from "@rae/design-system/icons";
-import { diffRequestOf, openView, read } from "../lib/projects.ts";
+import { IconChevronDown, IconFolder, IconPlus, IconFolderOpen, IconRescan, IconSearch, IconSettings } from "@rae/design-system/icons";
+import { diffRequestOf, read } from "../lib/projects.ts";
+import { switchTo } from "../lib/openProjects.ts";
 import type { Framework } from "@rae/schema";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { SnapshotList } from "../lib/api.ts";
@@ -22,6 +23,8 @@ export interface FolderSwitcherProps {
   onBrowse: () => void;
   /** Manage projects: remove the ones no longer needed. */
   onManage: () => void;
+  /** Two or more projects are open (their tabs show the names): the trigger is a `+`. */
+  compact?: boolean;
 }
 
 type Item = { key: string; run: () => void };
@@ -31,7 +34,7 @@ type Item = { key: string; run: () => void };
  * (click or ⌘O) a search over the recently scanned folders: pick one to open its newest snapshot,
  * paste a path and press Enter to scan it, rescan the current one, browse, or manage projects.
  */
-export function FolderSwitcher({ list, onScanPath, onBrowse, onManage }: FolderSwitcherProps) {
+export function FolderSwitcher({ list, onScanPath, onBrowse, onManage, compact }: FolderSwitcherProps) {
   const snapshot = useExplorer((s) => s.snapshot);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -70,7 +73,7 @@ export function FolderSwitcher({ list, onScanPath, onBrowse, onManage }: FolderS
   const items: Item[] = [
     ...(asPath ? [{ key: "path", run: () => onScanPath(asPath) }] : []),
     // a recent project: what was last read of it at once, refreshed behind it
-    ...recent.map((f) => ({ key: f.dir, run: () => void openView(f.dir, { kind: "worktree" }) })),
+    ...recent.map((f) => ({ key: f.dir, run: () => void switchTo(f.dir) })),
     { key: "browse", run: onBrowse },
     { key: "manage", run: onManage },
   ];
@@ -83,7 +86,11 @@ export function FolderSwitcher({ list, onScanPath, onBrowse, onManage }: FolderS
   const hover = (key: string) => setActive(Math.max(0, items.findIndex((i) => i.key === key)));
 
   const name = currentDir ? projectName(currentDir) : undefined;
-  const trigger = (
+  const trigger = compact ? (
+    <Flex as="button" align="center" justify="center" w="26px" h="26px" flexShrink={0} rounded="l2" cursor="pointer" color="fg.subtle" _hover={{ bg: "bg.muted", color: "fg" }} aria-haspopup="dialog" aria-label={`Open a project (${MOD}O)`} title={`Open a project (${MOD}O)`}>
+      <IconPlus size={15} />
+    </Flex>
+  ) : (
     <Flex
       as="button"
       align="center"

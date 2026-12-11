@@ -3,7 +3,7 @@ import { readNdjson, type ScanSettings } from "./api.ts";
 import { diffRequestOf, read } from "./projects.ts";
 import { isScanning } from "./scanJob.ts";
 import { useExplorer } from "../store.ts";
-import { refreshClaudeChanges, useAgent } from "./agent.ts";
+import { followLoading, refreshClaudeChanges, turnWorkingIn } from "./agent.ts";
 import { homeSnapshot, markHomeStale } from "./workspace.ts";
 
 /** What a viewer's watch stream says (servers' `/api/watch`, scanner/src/watch.ts). */
@@ -32,11 +32,11 @@ export function followed(s: Snapshot | undefined): { dir: string; settings: Pick
 }
 
 /**
- * Claude is working on the project: its own refresh events read the open snapshot again as it edits
- * (and the last one at the turn's end), so the watcher keeps out of it — its read would replace the
+ * Claude is working in the project's folder (any of its threads there, shown or not: S5): its own refresh events read the open snapshot again as it edits
+ * (and the last one at the turn's end, read after its stream ends: followLoading), so the watcher keeps out of it — its read would replace the
  * snapshot under them, and the diagram, the trees and the preview would lose the turn's live follow.
  */
-const claudeWorking = () => useAgent.getState().running;
+export const claudeWorking = (dir: string) => turnWorkingIn(dir) || followLoading();
 
 let current: { key: string; stop: AbortController } | undefined;
 let pending = false;
@@ -57,7 +57,7 @@ async function refresh() {
       while (isScanning(useExplorer.getState().scan)) await new Promise((ok) => setTimeout(ok, 500));
       pending = false;
       const target = followed(useExplorer.getState().snapshot);
-      if (!target || !useExplorer.getState().watchFiles || claudeWorking()) break;
+      if (!target || !useExplorer.getState().watchFiles || claudeWorking(target.dir)) break;
       if (target.away) {
         markHomeStale();
         break;
@@ -75,7 +75,7 @@ async function follow(key: string, dir: string, stop: AbortController) {
       const res = await fetch(`/api/watch?path=${encodeURIComponent(dir)}`, { signal: stop.signal });
       if (!res.ok || !res.body) throw new Error(`watch: ${res.status}`);
       await readNdjson<WatchEvent>(res.body, (e) => {
-        if (e.type === "changed" && current?.key === key && !claudeWorking()) void refresh();
+        if (e.type === "changed" && current?.key === key && !claudeWorking(dir)) void refresh();
       });
     } catch {
       if (stop.signal.aborted) return;

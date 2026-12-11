@@ -9,11 +9,12 @@ export interface ScannedFolder {
   framework?: Framework;
 }
 
-/** The snapshot list grouped by scanned folder, most recently scanned first. */
+/** The snapshot list grouped by scanned folder, most recently scanned first (thread worktrees left out). */
 export function scannedFolders(list: SnapshotList | undefined): ScannedFolder[] {
   const byDir = new Map<string, ScannedFolder>();
+  const trees = list?.threadsRoot ? list.threadsRoot.replace(/[\\/]+$/, "") + "/" : undefined;
   for (const s of list?.snapshots ?? []) {
-    if (!s.rootDir) continue;
+    if (!s.rootDir || (trees && s.rootDir.replace(/\\/g, "/").startsWith(trees.replace(/\\/g, "/")))) continue;
     const f = byDir.get(s.rootDir);
     if (!f) byDir.set(s.rootDir, { dir: s.rootDir, latest: s, count: 1, framework: s.framework });
     else {

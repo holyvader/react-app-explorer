@@ -1,6 +1,8 @@
 import { keyHint } from "../lib/keymap.ts";
 import { ActionIconButton, Box, BrandMark, Flex, Kbd, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
+import { ProjectTabs } from "./ProjectTabs.tsx";
+import { useOpenProjects } from "../lib/openProjects.ts";
 import { GitControls } from "./git/GitControls.tsx";
 import { IconAgent, IconSearch } from "@rae/design-system/icons";
 import { openPalette } from "../lib/codeEditor.ts";
@@ -28,11 +30,14 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
   // a quiet refresh in the background: a small note instead of the progress card
   const updating = useExplorer((s) => !!s.scan?.quiet && (s.scan.phase === "structure" || s.scan.phase === "types"));
   const hasProject = useExplorer((s) => !!s.snapshot);
+  const openCount = useOpenProjects((s) => s.order.length);
 
   return (
     <Flex align="center" gap="2" pl="3" pr="2" h="38px" flexShrink={0} minW="0" bg="panel.bg" borderBottomWidth="1px" borderColor="border">
       {/* the project (switch, refresh, open another), then git (branch, compare); a comparison's controls are on the Git bar under this one */}
-      <Flex flex="1 1 0" minW="0" align="center" gap="1">
+      {/* the left part takes what it needs (the project tabs scroll inside it: D8); the command
+          center gives way first, the right part keeps its size */}
+      <Flex flex="1 1 auto" minW="0" align="center" gap="1">
         <Flex align="center" gap="8px" flexShrink={0} mr="1">
           <BrandMark size={20} />
           <Text fontSize={textPx(12.5)} fontWeight="bold" letterSpacing="0.04em" color="fg" aria-label="React App Explorer" title="React App Explorer" hideBelow="xl">
@@ -40,7 +45,7 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
           </Text>
         </Flex>
         <Divider />
-        <FolderSwitcher list={list} onScanPath={onScanPath} onBrowse={onScan} onManage={onManageSnapshots} />
+        <ProjectTabs switcher={<FolderSwitcher list={list} onScanPath={onScanPath} onBrowse={onScan} onManage={onManageSnapshots} compact={openCount > 1} />} />
         <GitControls />
         {updating && (
           <Tooltip content="Reading the latest changes in the background: they show when it's done">
@@ -54,7 +59,7 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
       {/* the command center: quick open in every view */}
       {hasProject && <CommandCenter />}
 
-      <Flex flex="1 1 0" minW="0" justify="flex-end" align="center" gap="2">
+      <Flex flex="1 0 auto" justify="flex-end" align="center" gap="2">
         <ToolGroup>
           <AgentButton />
         </ToolGroup>
@@ -70,7 +75,7 @@ function CommandCenter() {
       as="button"
       align="center"
       gap="2"
-      flex="0 1 360px"
+      flex="0 1000 360px"
       minW="150px"
       h="26px"
       px="2.5"

@@ -1,5 +1,6 @@
 import { INSTALL_SCRIPT, type RunEvent, type RunSummary, type ScriptsInfo } from "@rae/schema";
 import { create } from "zustand";
+import { branchFollowing } from "./branchRun.ts";
 
 /*
  * package.json scripts of the open folder (the server's /api/scripts, scanner/src/scripts.ts): the
@@ -51,6 +52,8 @@ export function portOf(url: string): string {
   }
 }
 const following = new Map<string, AbortController>();
+/** Each folder's console as it was left (another project on screen): its scripts, runs and selection. */
+const cache = new Map<string, { info: ScriptsInfo; runs: Record<string, RunView>; selected?: string }>();
 
 const post = async (path: string, body: unknown) => {
   const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -106,15 +109,53 @@ export const useScripts = create<ScriptsState>((set, get) => {
     }
   };
 
+  /**
+   * One output stream at a time (A6: the page's connections are few): the selected script's run.
+   * The others' state comes from polling the list while they run.
+   */
+  const followSelected = () => {
+    const { runs, selected, info } = get();
+    // Run this branch's follower holds the one log stream (A28): the console polls meanwhile
+    const pick = branchFollowing() ? undefined : runs[selected ?? ""] ?? runs[firstScript(info?.scripts) ?? ""] ?? Object.values(runs).find((r) => r.summary.status === "running");
+    for (const [id, a] of following) {
+      if (id === pick?.summary.id) continue;
+      a.abort();
+      following.delete(id);
+    }
+    if (pick) void follow(pick.summary);
+    schedulePoll();
+  };
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  const schedulePoll = () => {
+    clearTimeout(pollTimer);
+    const { runs } = get();
+    if (!Object.values(runs).some((r) => r.summary.status === "running" && !following.has(r.summary.id))) return;
+    pollTimer = setTimeout(async () => {
+      const dir = get().dir;
+      if (!dir) return;
+      const data = (await fetch(`/api/scripts?path=${encodeURIComponent(dir)}`).then((r) => r.json()).catch(() => undefined)) as { runs?: RunSummary[] } | undefined;
+      if (get().dir !== dir || !data?.runs) return schedulePoll();
+      for (const r of data.runs) {
+        const v = get().runs[r.script];
+        if (v?.summary.id === r.id && !following.has(r.id) && (v.summary.status !== r.status || v.summary.url !== r.url)) set((s) => ({ runs: { ...s.runs, [r.script]: { ...v, summary: r } } }));
+      }
+      schedulePoll();
+    }, 3000);
+  };
+
   return {
     runs: {},
     open: false,
 
     load: async (dir) => {
       if (dir === get().dir && (get().info || get().error)) return;
+      // the folder left: kept as it was (A31), so its console is the same on return
+      const was = get();
+      if (was.dir && was.info) cache.set(was.dir, { info: was.info, runs: was.runs, selected: was.selected });
       for (const a of following.values()) a.abort();
       following.clear();
-      set({ dir, info: undefined, error: undefined, runs: {}, selected: undefined });
+      const kept = dir ? cache.get(dir) : undefined;
+      set({ dir, info: kept?.info, error: undefined, runs: kept?.runs ?? {}, selected: kept?.selected });
       if (!dir) return;
       try {
         const res = await fetch(`/api/scripts?path=${encodeURIComponent(dir)}`);
@@ -122,11 +163,12 @@ export const useScripts = create<ScriptsState>((set, get) => {
         if (get().dir !== dir) return;
         if ("error" in data) return set({ error: data.error });
         const { runs, ...info } = data;
-        // the newest run of each script (the list comes newest first)
+        // the newest run of each script (the list comes newest first), with the output already read of a kept one
         const latest = new Map<string, RunSummary>();
         for (const r of runs) if (!latest.has(r.script)) latest.set(r.script, r);
-        set({ info, runs: Object.fromEntries([...latest].map(([script, summary]) => [script, { summary, log: "", next: 0 }])) });
-        for (const r of latest.values()) void follow(r);
+        const before = get().runs;
+        set({ info, runs: Object.fromEntries([...latest].map(([script, summary]) => [script, before[script]?.summary.id === summary.id ? { ...before[script]!, summary } : { summary, log: "", next: 0 }])) });
+        followSelected();
       } catch (e) {
         if (get().dir === dir) set({ error: (e as Error).message });
       }
@@ -141,7 +183,7 @@ export const useScripts = create<ScriptsState>((set, get) => {
         // another project opened meanwhile: its scripts aren't this one's (the run is the server's, found again on return)
         if (get().dir !== dir) return;
         upsert(summary);
-        void follow(summary);
+        followSelected();
       } catch (e) {
         if (get().dir !== dir) return;
         const now = Date.now();
@@ -188,7 +230,10 @@ export const useScripts = create<ScriptsState>((set, get) => {
       if (!run.summary.id.startsWith("failed-")) await fetch("/api/scripts/dismiss", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: run.summary.id }) }).catch(() => {});
     },
 
-    show: (script) => set((s) => ({ open: true, selected: script ?? s.selected ?? firstScript(s.info?.scripts) })),
+    show: (script) => {
+      set((s) => ({ open: true, selected: script ?? s.selected ?? firstScript(s.info?.scripts) }));
+      followSelected();
+    },
     close: () => set({ open: false }),
   };
 });

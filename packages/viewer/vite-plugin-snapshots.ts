@@ -8,7 +8,8 @@ import { gitFetch, gitOverview, gitPull, isBranchName, gitRequests, gitReviewThr
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopRun } from "../scanner/src/scripts.ts";
 import { startPreview } from "../scanner/src/preview/proxy.ts";
 import { freePort, portListeners } from "../scanner/src/ports.ts";
-import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, runAgent, stopAgent } from "../scanner/src/agent.ts";
+import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, resolveTurn, runAgent, stopAgent, threadRunning } from "../scanner/src/agent.ts";
+import { historyTarget, isIndexedRoot, sweepThreads, threadsRequest, THREADS_BODY_MAX, threadsRootFor, type ThreadsCtx } from "../scanner/src/threads.ts";
 import type { RefreshResult } from "../scanner/src/refresh.ts";
 import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot, refreshWithDiff } from "../scanner/src/sessionDiff.ts";
 import { libraryRequest } from "../scanner/src/agentLibrary.ts";
@@ -23,14 +24,26 @@ import { SCAN_VERSION } from "../scanner/src/version.ts";
 const SOURCE_FILE = /\.(tsx?|jsx?|mjs|cjs|mts|cts)$/;
 const SKIP_DIRS = new Set(["node_modules", ".git", ".next", "dist", "build", "out", "coverage", ".turbo", ".explorer"]);
 
-function readBody(req: IncomingMessage): Promise<string> {
+/** A request's body as text; with `max`, capped while it is read (A23): rejects with `TOO_LARGE`. */
+function readBody(req: IncomingMessage, max = Infinity): Promise<string> {
   return new Promise((ok, fail) => {
+    if (Number(req.headers["content-length"] ?? 0) > max) return fail(new Error(TOO_LARGE));
     let data = "";
-    req.on("data", (c) => (data += c));
+    let n = 0;
+    req.on("data", (c: Buffer) => {
+      n += c.length;
+      if (n > max) {
+        req.removeAllListeners("data");
+        req.resume();
+        return fail(new Error(TOO_LARGE));
+      }
+      data += c;
+    });
     req.on("end", () => ok(data));
     req.on("error", fail);
   });
 }
+const TOO_LARGE = "Request body too large";
 
 const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
 
@@ -83,7 +96,9 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *                    AgentEvents; `snapshot` is read again as files change: `bun cli.ts --refresh`)
  *   POST /api/agent/permission {id, allow, message?} / stop {} / discard {path, baseline, files?, snapshot?} → { restored, refresh?: {file, diff} }
  *   GET /api/agent/library?path= → AgentLibrary; POST /api/agent/library/save | delete (agentLibrary.ts)
- *   GET /api/agent/history?path= / PUT {path, history}: the Claude panel's conversations, per project
+ *   GET /api/agent/history?path=&thread= / PUT {path, history, thread?}: the Claude panel's conversations, per project and thread
+ *   GET /api/threads?path= → {threads, limit, self?}; POST /api/threads {path, title, isolated} / finish {path, id, action}
+ *                    (scanner/src/threads.ts; bodies capped at 64 KB)
  * Directory comes from RAE_SNAPSHOTS (absolute, or relative to the repo root).
  * Dev-only and local: it exposes the filesystem to the page, so never deploy this server.
  */
@@ -105,6 +120,14 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       .filter((f) => f.endsWith(".json") && f !== "index.json")
       .map((file) => ({ file, createdAt: statSync(join(dir, file)).mtime.toISOString() }))
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  };
+
+  // Claude threads: worktrees in this data folder's own temp folder (or RAE_THREADS_DIR), records beside the snapshots
+  const threadsCtx: ThreadsCtx = { threadsRoot: threadsRootFor(dirname(dir), false), dataDir: dirname(dir), running: threadRunning, workingIn: (d) => !!agentRunning(d), knownRoot: (d) => isIndexedRoot(listIndex(), d) };
+  void sweepThreads(threadsCtx).catch(() => {});
+  const libraryBusy = (body: unknown) => {
+    const p = (body as { path?: unknown } | undefined)?.path;
+    return typeof p === "string" ? agentRunning(p, { config: true }) : agentRunning();
   };
 
   const cli = join(repoRoot, "packages/scanner/src/cli.ts");
@@ -250,7 +273,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           // the Changes view's selected files: [{file, from?}]
           const many = Array.isArray(body.files) && body.files.length <= 5000 && body.files.every((x) => !!x && typeof x === "object" && typeof (x as { file?: unknown }).file === "string" && (x as { file: string }).file && ((x as { from?: unknown }).from === undefined || typeof (x as { from?: unknown }).from === "string")) ? (body.files as { file: string; from?: string }[]) : undefined;
           if (body.files !== undefined && !many) return json(res, 400, { error: "files must be a list of {file, from?}" });
-          if (agentRunning()) return json(res, 409, { error: "Claude is working on the project: stop it first" });
+          if (agentRunning(at)) return json(res, 409, { error: "Claude is working on the project: stop it first" });
           if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
           try {
             // one file (the Changes view), else the whole project folder
@@ -423,11 +446,12 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           if (req.method === "GET") {
             const q = url.searchParams.get("path");
             if (!q) return json(res, 400, { error: "path is required" });
-            return json(res, 200, readHistory(historyDir, resolve(q)));
+            const h = historyTarget(threadsCtx, resolve(q), url.searchParams.get("thread"));
+            return json(res, 200, readHistory(historyDir, h.root, h.thread));
           }
           if (req.method !== "PUT") return json(res, 405, { error: "GET or PUT only" });
           if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
-          let body: { path?: unknown; history?: unknown };
+          let body: { path?: unknown; history?: unknown; thread?: unknown };
           try {
             body = JSON.parse(await readBody(req));
           } catch {
@@ -437,7 +461,8 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           const history = parseHistory(body.history);
           if ("error" in history) return json(res, 400, history);
           try {
-            writeHistory(historyDir, resolve(body.path), history);
+            const h = historyTarget(threadsCtx, resolve(body.path), typeof body.thread === "string" ? body.thread : undefined);
+            writeHistory(historyDir, h.root, history, h.thread);
             return json(res, 200, { ok: true });
           } catch (e) {
             return json(res, 413, { error: (e as Error).message });
@@ -453,7 +478,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
               body = undefined;
             }
           }
-          const r = libraryRequest(url.pathname.slice("/library".length), req.method, url.searchParams, req.headers["content-type"] ?? "", body, { running: agentRunning() });
+          const r = libraryRequest(url.pathname.slice("/library".length), req.method, url.searchParams, req.headers["content-type"] ?? "", body, { running: libraryBusy(body) });
           return json(res, r.status, r.body);
         }
         if (top && req.method === "GET") {
@@ -468,14 +493,14 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
         } catch {
           return json(res, 400, { error: "Invalid JSON body" });
         }
-        if (url.pathname === "/stop") return json(res, 200, { stopped: stopAgent() });
+        if (url.pathname === "/stop") return json(res, 200, { stopped: stopAgent(typeof body.path === "string" ? { path: body.path, thread: typeof body.thread === "string" ? body.thread : undefined } : undefined, threadsCtx) });
         if (url.pathname === "/discard") {
           if (typeof body.path !== "string" || typeof body.baseline !== "string") return json(res, 400, { error: "path and baseline are required" });
           const files = parseDiscardFiles(body.files);
           if (files && "error" in files) return json(res, 400, files);
           const snapshot = parseDiscardSnapshot(body.snapshot);
           if (snapshot && typeof snapshot === "object") return json(res, 400, snapshot);
-          if (agentRunning()) return json(res, 409, { error: "Claude is still working: stop it first" });
+          if (agentRunning(body.path)) return json(res, 409, { error: "Claude is still working: stop it first" });
           if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
           const baseline = getBaseline(body.baseline, resolve(body.path));
           if (!baseline) return json(res, 404, { error: "That conversation's starting point is gone (the server restarted): nothing to discard against" });
@@ -490,7 +515,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           if (typeof body.path !== "string" || typeof body.baseline !== "string") return json(res, 400, { error: "path and baseline are required" });
           const snapshot = parseDiscardSnapshot(body.snapshot);
           if (!snapshot || typeof snapshot === "object") return json(res, 400, snapshot ?? { error: "snapshot is required" });
-          if (agentRunning()) return json(res, 409, { error: "Claude is working: its own refreshes follow the project" });
+          if (agentRunning(body.path)) return json(res, 409, { error: "Claude is working: its own refreshes follow the project" });
           if (running) return json(res, 409, { error: "A project is opening: try again when it's open" });
           const baseline = getBaseline(body.baseline, resolve(body.path));
           if (!baseline) return json(res, 404, { error: "That conversation's starting point is gone (the server restarted)" });
@@ -508,7 +533,8 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
         const parsed = parseAgentRequest(body);
         if ("error" in parsed) return json(res, 400, parsed);
         if (!existsSync(resolve(parsed.path))) return json(res, 400, { error: `Path not found: ${parsed.path}` });
-        if (agentRunning()) return json(res, 409, { error: `Claude is already working in ${agentRunning()}: stop it first` });
+        const turn = resolveTurn({ ...parsed, path: resolve(parsed.path) }, threadsCtx);
+        if ("error" in turn) return json(res, turn.status, { error: turn.error });
         res.statusCode = 200;
         res.setHeader("Content-Type", "application/x-ndjson");
         res.setHeader("Cache-Control", "no-store");
@@ -517,8 +543,24 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
         res.on("close", () => abort.abort());
         await runAgent({ ...parsed, path: resolve(parsed.path) }, (e) => {
           if (!res.writableEnded) res.write(JSON.stringify(e) + "\n");
-        }, { signal: abort.signal, onLog: (m) => server.config.logger.info(m), refresh: refreshSnapshot, snapshotsDir: dir });
+        }, { signal: abort.signal, onLog: (m) => server.config.logger.info(m), refresh: refreshSnapshot, snapshotsDir: dir, threads: threadsCtx });
         if (!res.writableEnded) res.end();
+      });
+
+      // Claude threads (scanner/src/threads.ts): the same routes as the desktop app's server
+      server.middlewares.use("/api/threads", async (req, res) => {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        let body: unknown;
+        if (req.method === "POST") {
+          try {
+            body = JSON.parse(await readBody(req, THREADS_BODY_MAX));
+          } catch (e) {
+            if ((e as Error).message === TOO_LARGE) return json(res, 413, { error: TOO_LARGE });
+            body = undefined;
+          }
+        }
+        const r = await threadsRequest(url.pathname === "/" ? "" : url.pathname, req.method ?? "GET", url.searchParams, req.headers["content-type"] ?? "", body, threadsCtx);
+        return json(res, r.status, r.body);
       });
 
       server.middlewares.use("/api/fs", (req, res) => {
@@ -608,7 +650,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
         }
         res.setHeader("Content-Type", "application/json");
         if (url === "/" || url === "") {
-          res.end(JSON.stringify({ dir, snapshots: listIndex(), scanVersion: SCAN_VERSION }));
+          res.end(JSON.stringify({ dir, threadsRoot: threadsCtx.threadsRoot, snapshots: listIndex(), scanVersion: SCAN_VERSION }));
           return;
         }
         let file: string;

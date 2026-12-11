@@ -1,0 +1,35 @@
+/*
+ * One tab shape for every tab strip (D25: the editor tab's): flat, the strip's full height, others
+ * fg.subtle with a bg.subtle hover; the selected one raised on panel.bg with a 1px top selection line
+ * and side hairlines. Never an underline. Strips scroll sideways when the tabs don't fit (D8, D10):
+ * tabs never squeeze.
+ */
+.rae-tabstrip { display: flex; align-items: stretch; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+.rae-tabstrip::-webkit-scrollbar { display: none; }
+.rae-tabstrip[data-fade="right"] { mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent); }
+.rae-tabstrip[data-fade="left"] { mask-image: linear-gradient(to left, #000 calc(100% - 16px), transparent); }
+.rae-tabstrip[data-fade="both"] { mask-image: linear-gradient(to right, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
+.rae-ttab { all: unset; box-sizing: border-box; position: relative; display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; padding: 0 10px; border-right: 1px solid var(--chakra-colors-border); font-size: calc(12px * var(--rae-text-scale, 1)); line-height: 1; color: var(--chakra-colors-fg-subtle); cursor: pointer; white-space: nowrap; transition: color var(--rae-dur-hover) ease, background-color var(--rae-dur-hover) ease; }
+/* the shape's hover and selected look, shared by every strip: these tabs, the bottom panel's and the secondary
+   sidebar's (D25: never an underline). The view modes in the editor strip are a segmented switch, not
+   tabs, and keep their own look (viewTabs.css). */
+.rae-ttab:hover, .rae-bpanel__tab:hover, .rae-sidetabs__tab:hover { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-subtle); }
+.rae-ttab[aria-selected="true"], .rae-bpanel__tab[aria-selected="true"], .rae-sidetabs__tab[aria-selected="true"] { background: var(--chakra-colors-panel-bg); color: var(--chakra-colors-fg); box-shadow: inset 0 1px 0 var(--chakra-colors-selection-solid), inset 1px 0 0 var(--chakra-colors-border); }
+.rae-ttab[aria-selected="true"] { font-weight: 500; }
+.rae-ttab:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--chakra-colors-selection-solid); }
+.rae-ttab__name { overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+.rae-ttab__muted { color: var(--chakra-colors-fg-muted); }
+.rae-ttab__end { all: unset; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 4px; color: var(--chakra-colors-fg-subtle); cursor: pointer; }
+.rae-ttab__end:hover { background: var(--chakra-colors-bg-emphasized); color: var(--chakra-colors-fg); }
+.rae-ttab__end[data-unsaved] .rae-ttab__x { display: none; }
+.rae-ttab__end:not([data-unsaved]) .rae-ttab__dot { display: none; }
+.rae-ttab:not(:hover):not(:focus-within) .rae-ttab__end:not([data-unsaved]) { visibility: hidden; }
+.rae-ttab:hover .rae-ttab__end[data-unsaved] .rae-ttab__x, .rae-ttab:focus-within .rae-ttab__end[data-unsaved] .rae-ttab__x { display: inline; }
+.rae-ttab:hover .rae-ttab__end[data-unsaved] .rae-ttab__dot, .rae-ttab:focus-within .rae-ttab__end[data-unsaved] .rae-ttab__dot { display: none; }
+.rae-ttab__dot { width: 8px; height: 8px; border-radius: 4px; background: var(--chakra-colors-fg-muted); }
+/* the title bar's project tabs: 28px inside the 38px bar */
+/* its own width is the tabs' (width, set by ProjectTabs.tsx), never what they ask for when the title bar
+   is short (`contain`): it then scrolls, down to the active tab's width (its min-width) */
+.rae-projtabs { height: 38px; flex: 0 1 auto; contain: inline-size; }
+.rae-projtabs .rae-ttab { padding: 0 8px 0 10px; font-size: calc(12.5px * var(--rae-text-scale, 1)); font-weight: 400; }
+.rae-projtabs .rae-ttab[aria-selected="true"] { font-weight: 500; }

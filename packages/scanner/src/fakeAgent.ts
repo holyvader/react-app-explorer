@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { HookCallback, Options, query as sdkQuery, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 /*
@@ -14,6 +14,8 @@ import type { HookCallback, Options, query as sdkQuery, SDKMessage } from "@anth
  *   [[todos]]                      TodoWrite twice (all pending → the first completed)
  *   [[verdict done|changes [turn=N]]]  `VERDICT: DONE` / `VERDICT: CHANGES\n- fix it`
  *   [[sleep <ms>]]                 waits (a stop ends it)
+ *   [[where]]                      `fake-where {cwd, worktree, branch, configRoot}` (no git process: `.git` read as a file)
+ *   [[settings]]                   `fake-settings {model, permissionMode, effort, instructions}` (the user's settings as sent)
  *
  * `turn=N` acts only when the prompt's `Iteration N of` / `Review round N` marker says N (none = 1).
  */
@@ -62,12 +64,51 @@ export function echoOptions(o: Options): string {
     disallowedTools: o.disallowedTools,
     skillOverrides: settings?.skillOverrides,
     resume: o.resume,
+    effort: o.effort,
   };
   const sorted = Object.fromEntries(Object.keys(picked).sort().filter((k) => picked[k] !== undefined).map((k) => [k, picked[k]]));
   return `fake-options ${JSON.stringify(sorted)}`;
 }
 
 let edits = 0;
+
+/** The marker line the user's extra instructions follow in the appended system prompt (scanner/src/agent.ts). */
+export const INSTRUCTIONS_MARK = "Instructions from the user's settings:";
+
+/** Where a turn runs: its cwd, whether that is a linked worktree (`.git` is a file), its branch (HEAD), the config root. */
+export function whereOf(o: Options): { cwd: string; worktree: boolean; branch: string | null; configRoot: string | null } {
+  const cwd = o.cwd ?? process.cwd();
+  let worktree = false;
+  let branch: string | null = null;
+  for (let d = cwd; ; d = dirname(d)) {
+    const dot = join(d, ".git");
+    if (existsSync(dot)) {
+      try {
+        let gitDir = dot;
+        if (statSync(dot).isFile()) {
+          worktree = true;
+          const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(dot, "utf8"));
+          gitDir = m ? resolve(d, m[1]!.trim()) : dot;
+        }
+        const head = readFileSync(join(gitDir, "HEAD"), "utf8");
+        branch = /^ref: refs\/heads\/(.+)$/m.exec(head)?.[1]?.trim() ?? null;
+      } catch {
+        /* unreadable: no branch */
+      }
+      break;
+    }
+    if (dirname(d) === d) break;
+  }
+  return { cwd, worktree, branch, configRoot: o.projectConfigRoot ?? null };
+}
+
+/** The settings a turn ran with, as `[[settings]]` reports them. */
+export function settingsOf(o: Options): { model: string | null; permissionMode: string | null; effort: string | null; instructions: string } {
+  const sp = o.systemPrompt;
+  const append = sp && typeof sp === "object" && "append" in sp ? (sp.append ?? "") : "";
+  const at = append.indexOf(INSTRUCTIONS_MARK);
+  return { model: o.model ?? null, permissionMode: o.permissionMode ?? null, effort: (o.effort as string | undefined) ?? null, instructions: at < 0 ? "" : append.slice(at + INSTRUCTIONS_MARK.length).trim() };
+}
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((ok, fail) => {
@@ -154,6 +195,10 @@ async function* run(prompt: string, o: Options): AsyncGenerator<SDKMessage> {
       yield toolResult(two);
     } else if (d.name === "verdict") {
       yield text((last = d.args[0] === "done" ? "VERDICT: DONE" : "VERDICT: CHANGES\n- fix it"));
+    } else if (d.name === "where") {
+      yield text((last = `fake-where ${JSON.stringify(whereOf(o))}`));
+    } else if (d.name === "settings") {
+      yield text((last = `fake-settings ${JSON.stringify(settingsOf(o))}`));
     } else if (d.name === "sleep") {
       await sleep(Math.min(Number(d.args[0]) || 0, 60_000), signal);
     }

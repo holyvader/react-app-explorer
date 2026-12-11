@@ -1,7 +1,8 @@
-import { Spinner } from "@rae/design-system";
+import { StateDot } from "@rae/design-system";
 import { IconLocate } from "@rae/design-system/icons";
 import { useEffect, useRef, useState } from "react";
 import { useAgent } from "../../lib/agent.ts";
+import { openFromSummary, screenKey, summarySegments, threadsWithState, useThreads } from "../../lib/threads.ts";
 import { PILL_DWELL_MS } from "../../lib/followClaude.ts";
 import { StatusIcon } from "../StatusBar.tsx";
 
@@ -46,26 +47,46 @@ function useDwell<T>(value: T, ms: number): T {
   return shown;
 }
 
+/** The summary's segments for the project on screen (D11): Main alone and idle reads "Claude · idle". */
+function useSegments(): ReturnType<typeof summarySegments> | undefined {
+  useThreads((s) => s.byProject);
+  useAgent((s) => s.running);
+  useAgent((s) => s.items);
+  const key = screenKey();
+  if (!key) return undefined;
+  return summarySegments(threadsWithState(key.root));
+}
+
 /**
- * The status bar's Claude pill, in every view: while a turn or a loop runs, what Claude is doing (a
- * click opens the Claude tab) and the Follow Claude toggle; otherwise only the toggle, and only when
- * the conversation has changes. It never counts files (the changes list does) and isn't a live region.
+ * The status bar's Claude summary (D11), in every view with a project open: one button, "Claude"
+ * and the non-zero counts by state ("Claude · 1 needs you · 2 working · 3 idle", "Claude · idle"),
+ * with the one spinner on the working count (D2) and, while a turn runs, what Claude is doing. A
+ * click opens the Claude tab on the longest-waiting needs-you thread and focuses the thread strip.
+ * Then the Follow Claude toggle (D5). It isn't a live region.
  */
 export function ClaudeActivity() {
+  const segments = useSegments();
   const follow = useAgent((s) => s.follow);
-  const hasChanges = useAgent((s) => s.changed.length > 0);
-  const busy = useAgent((s) => s.running || !!s.loopRun);
   const now = useActivityText();
   const shown = useDwell(now, PILL_DWELL_MS);
-  if (!busy && !hasChanges && !shown.text) return null;
+  if (!segments) return null;
+  // what Claude is doing, when it says more than the working count does
+  const detail = shown.text && shown !== WORKING ? shown.text : "";
+  const summary = ["Claude", ...segments.map((x) => x.text)].join(" · ");
+  const name = `${summary}${detail ? ` — ${detail}` : ""}`;
   return (
     <div role="group" aria-label="Claude activity" className="rae-status__ai">
-      {shown.text && (
-        <button type="button" className="rae-status__ai-text" data-waiting={shown.waiting || undefined} title="Show the Claude tab" onClick={() => useAgent.getState().setOpen(true)}>
-          {!shown.waiting && <Spinner size="xs" />}
-          <span className="rae-status__clip">{shown.text}</span>
-        </button>
-      )}
+      <button type="button" className="rae-status__ai-text" data-summary="" data-waiting={shown.waiting || undefined} aria-label={name} title={`${name}\nShow Claude's threads`} onClick={openFromSummary}>
+        <span className="rae-status__ai-word">Claude</span>
+        {segments.map((x) => (
+          <span key={x.state} className="rae-status__ai-seg" data-state={x.state}>
+            <span aria-hidden>·</span>
+            <StateDot state={x.state} size={6} spin={x.state === "working"} />
+            {x.text}
+          </span>
+        ))}
+        {detail && <span className="rae-status__clip">— {detail}</span>}
+      </button>
       <StatusIcon label="Follow Claude" icon={<IconLocate />} pressed={follow} onClick={() => useAgent.getState().setFollow(!follow)} />
     </div>
   );

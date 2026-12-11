@@ -43,6 +43,11 @@ export interface ProjectHost {
   relist: (file?: string, quiet?: boolean) => Promise<void> | void;
 }
 let host: ProjectHost | undefined;
+let liveHook: (dir: string) => boolean = () => false;
+/** lib/openProjects.ts: whether a project is kept in a slot. */
+export const registerLiveCheck = (fn: (dir: string) => boolean) => {
+  liveHook = fn;
+};
 /** The app registers how it lists and loads snapshots (App.tsx). */
 export const registerProjectHost = (h: ProjectHost) => {
   host = h;
@@ -84,7 +89,11 @@ export async function read(dir: string, settings: Pick<ScanSettings, "latest" | 
     (file) => {
       // quiet: replaces what's on screen only if it's still this view (nothing loaded yet — the start's
       // cached copy still on its way — counts as this view: the copy it reads again is pruned next)
-      if (quiet && useExplorer.getState().snapshot && !stillShowing(dir, settings)) return void host?.relist();
+      if (quiet && useExplorer.getState().snapshot && !stillShowing(dir, settings)) {
+        // a project kept in a tab in the background: its slot takes the fresh read (lib/openProjects.ts)
+        if (!settings.diff && !settings.latest && liveHook(dir)) void host?.load(file, true);
+        return void host?.relist();
+      }
       void host?.relist(file, quiet);
     },
     { quiet: quiet && !outdated, reason: outdated ? "outdated" : undefined },

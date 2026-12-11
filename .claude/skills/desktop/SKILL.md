@@ -96,6 +96,16 @@ description: Build, run or change the desktop app (Electron, packages/desktop) a
   and of `~/.claude` (read-only), plus four built-ins passed as `agents`; POST /library/save | /library/delete
   write only inside the project's `.claude/` (names `^[a-z0-9][a-z0-9-]{0,63}$`, no symlinks on the path, create
   via O_EXCL + link → 409 when it exists, 409 while Claude works). Both servers call the same handler.
+- **Claude threads** (`scanner/src/threads.ts`, `threadsRequest`; both servers call it): GET /api/threads?path=
+  (Main + the project's records, `self` when the path is a thread's worktree), POST /api/threads {path, title,
+  isolated} (≤ 12; isolated → branch `rae/<slug>-<id6>` + a locked linked worktree under the app data's
+  `threads/<repoHash>/<id>/tree`, hooks off), POST /api/threads/finish {path, id, action: apply|keep|discard}
+  (apply = `git apply` of the branch's diff; keep/discard compare-and-swap on the branch, never a non-`rae/`
+  branch, only `git worktree remove`; one finish per thread at a time, no turn meanwhile → 409); bodies capped
+  at 64 KB → 413. Dev worktrees: `<tmp>/rae-threads/<hash of the data folder>`; the start-up sweep removes only
+  trees whose marker names its own data folder and whose record is finished.
+  Records: `thread-records/<rootHash>.json`. Turns take `thread` (one session per `{root, thread}`, ≤ 3 running →
+  429), `effort`, `instructions`; history per thread (`<hash>-<thread>.json`). `/api/snapshots` returns `threadsRoot`.
 - Turns take `mode` (ask → default + no edit/Bash tools, plan → plan, edit → acceptEdits), `agent`,
   `skillsOff` (→ `settings.skillOverrides`). In plan mode `ExitPlanMode` becomes a `plan` event and the turn is
   interrupted (it ends as "Plan ready"); TodoWrite becomes `todos` events.

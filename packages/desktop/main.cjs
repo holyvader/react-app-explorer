@@ -2,7 +2,7 @@
 // built viewer, one Bun executable), waits for it to print its URL and points the window there. The
 // page talks to the sidecar over HTTP like it does to Vite in development — no Node or Electron API
 // is exposed to it (no preload, context isolation and the sandbox on).
-const { app, BrowserWindow, Menu, shell } = require("electron");
+const { app, BrowserWindow, dialog, Menu, shell } = require("electron");
 const { spawn } = require("node:child_process");
 const { mkdirSync } = require("node:fs");
 const path = require("node:path");
@@ -122,6 +122,12 @@ function createWindow() {
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, devTools: !app.isPackaged },
   });
   win.once("ready-to-show", () => win.show());
+  // the page asks before going away while Claude threads are working (beforeunload): Electron
+  // doesn't show the browser's prompt, so the app asks
+  win.webContents.on("will-prevent-unload", (e) => {
+    const choice = dialog.showMessageBoxSync(win, { type: "question", buttons: ["Leave", "Stay"], defaultId: 1, cancelId: 1, message: "Claude is still working", detail: "Leaving stops the turns that are running. Their conversations are kept." });
+    if (choice === 0) e.preventDefault();
+  });
   // links to other sites open in the browser, not in the app — web links only: the page shows
   // scanned projects' content, and any other scheme would hand a URL to another app
   win.webContents.setWindowOpenHandler(({ url }) => {

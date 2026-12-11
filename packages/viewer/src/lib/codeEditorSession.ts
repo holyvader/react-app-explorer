@@ -71,10 +71,13 @@ export const session: {
 } = { files: new Map(), bases: new Map(), views: new Map() };
 const files = session.files;
 
+/** Projects kept in a slot (lib/openProjects.ts): their texts are never pruned here (A1). */
+export const liveRoots = { has: (_root: string) => false };
+
 // a tab closed (or another project): its state goes; a text no group has open goes too
 useCodeEditor.subscribe((s, prev) => {
   if (s.tabs === prev.tabs && s.other === prev.other && s.root === prev.root && s.side === prev.side) return;
-  for (const [k, f] of files) if (f.root !== s.root || !groupAt(s, f.side)?.tabs.includes(f.file)) files.delete(k);
+  for (const [k, f] of files) if (f.root !== s.root ? !liveRoots.has(f.root) : !groupAt(s, f.side)?.tabs.includes(f.file)) files.delete(k);
   const keys = new Set([...files.values()].map((f) => f.key));
   for (const k of session.bases.keys()) if (!keys.has(k)) session.bases.delete(k);
 });

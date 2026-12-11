@@ -30,7 +30,9 @@ import { FORMAT_ON_SAVE_KEY } from "../../lib/formatter.ts";
 import { usePersistentState } from "../../lib/settings.ts";
 import { type Keymap, KEYMAPS, useKeymap } from "../../lib/keymap.ts";
 import { useExplorer } from "../../store.ts";
-import { useAgent } from "../../lib/agent.ts";
+import { MODE_LABEL, MODEL_CHOICES, MODES, useAgent } from "../../lib/agent.ts";
+import { type AiScope, applyAiToComposer, readProjectAi, readUserAi, useAiVersion, writeAi } from "../../lib/aiSettings.ts";
+import { screenKey } from "../../lib/threads.ts";
 import { EDITOR_LANGUAGES, resetEditorThemes, setEditorDefaultTheme, setEditorLanguageTheme, useEditorThemes } from "../../lib/editorThemes.ts";
 import { EditorPreview, TokenCustomizer } from "./EditorColours.tsx";
 import { languageValue, useDefaultOptions, useLanguageOptions } from "../../lib/editorThemeOptions.ts";
@@ -139,6 +141,19 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
   const layoutMode = useExplorer((s) => s.layoutMode);
   const watchFiles = useExplorer((s) => s.watchFiles);
   const allowBypass = useAgent((s) => s.allowBypass);
+  // Claude's settings, for me or for the project on screen (a thread's workspace: its project's)
+  useAiVersion((v) => v.n);
+  useExplorer((s) => s.snapshot?.rootDir);
+  const aiRoot = screenKey()?.root;
+  const [aiScope, setAiScope] = useState<AiScope>("user");
+  const scope: AiScope = aiRoot ? aiScope : "user";
+  const mine = readUserAi();
+  const ai = scope === "user" ? mine : readProjectAi(aiRoot!);
+  const setAi = (patch: Partial<typeof ai>) => {
+    writeAi(scope, aiRoot, { ...ai, ...patch });
+    applyAiToComposer(aiRoot);
+  };
+  const aiFirst = (mineValue: string | undefined, label: (v: string) => string) => ({ value: "", label: scope === "user" ? "Claude Code's default" : `Use my default (${mineValue ? label(mineValue) : "Claude Code's"})` });
   const hasDiagram = useExplorer((s) => s.visible.length > 0);
   const { setShowAssets, setAnimateEdges, setConfirmAbove, setAddWithFile, setBigFile, setLayoutMode, clear, setSettingsOpen } = useExplorer.getState();
 
@@ -218,6 +233,43 @@ export function SettingsModal({ onLibraries }: { onLibraries: () => void }) {
       hint: "Saved changes re-read the project in the background: only the files that changed (the working tree, or a comparison with uncommitted changes)",
       keywords: "watch watcher rescan refresh reload live auto files changes",
       switch: { checked: watchFiles, onChange: (on: boolean) => useExplorer.getState().setWatchFiles(on) },
+    },
+    ...(aiRoot
+      ? [
+          {
+            id: "ai-scope",
+            section: "Claude" as const,
+            label: "Settings for",
+            hint: scope === "user" ? "Every project, unless a project sets its own" : `Only ${aiRoot.split("/").pop()}: each field set here wins over yours`,
+            keywords: "claude ai scope user project me",
+            control: <SegmentedControl label="Settings for" value={scope} onValueChange={(v) => setAiScope(v as AiScope)} options={[{ value: "user", label: "Me" }, { value: "project", label: `This project (${aiRoot.split("/").pop()})` }]} />,
+          },
+        ]
+      : []),
+    {
+      id: "ai-model",
+      section: "Claude",
+      label: "Model",
+      hint: "The model a new conversation starts with (the composer's picker changes it for the conversation)",
+      keywords: "claude ai model opus sonnet haiku",
+      control: <Select value={ai.model ?? ""} onValueChange={(v) => setAi({ model: v || undefined })} options={[aiFirst(mine.model, (v) => v), ...MODEL_CHOICES.map((m) => ({ value: m, label: m }))]} width="210px" size="xs" label="Model" />,
+    },
+    {
+      id: "ai-mode",
+      section: "Claude",
+      label: "Default mode",
+      hint: "The composer's mode for a new conversation",
+      keywords: "claude ai mode permissions plan ask edit auto default",
+      control: (
+        <Select
+          value={ai.mode ?? ""}
+          onValueChange={(v) => setAi({ mode: v || undefined })}
+          options={[aiFirst(mine.mode, (v) => MODE_LABEL[v as keyof typeof MODE_LABEL] ?? v), ...MODES.filter((m) => m !== "bypass" || allowBypass).map((m) => ({ value: m, label: MODE_LABEL[m] }))]}
+          width="210px"
+          size="xs"
+          label="Default mode"
+        />
+      ),
     },
     {
       id: "allow-bypass",

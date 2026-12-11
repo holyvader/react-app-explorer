@@ -35,6 +35,42 @@ export interface AgentTurn {
   mode?: AgentMode;
   agent?: string;
   skillsOff?: string[];
+  /** The thread (default Main). */
+  thread?: string;
+  effort?: string;
+  instructions?: string;
+}
+
+/**
+ * How turns reach threads (lib/threads.ts fills these in): the thread on screen, and how a thread's
+ * conversation changes wherever it is kept. Without threads loaded: the open project's Main.
+ */
+export const threadHooks = {
+  key: (): { root: string; thread: string } | undefined => {
+    const root = useExplorer.getState().snapshot?.rootDir;
+    return root ? { root, thread: "main" } : undefined;
+  },
+  update: (_root: string, _thread: string, fn: (c: AgentState) => Partial<AgentState>) => useAgent.setState(fn),
+  get: (_root: string, _thread: string): AgentState => useAgent.getState(),
+  /** A turn ended (the thread's tab may become "done, not seen yet"). */
+  ended: (_root: string, _thread: string) => {},
+  /** The folder a thread's turns run in (an isolated thread's worktree: lib/threads.ts). */
+  cwdOf: (root: string, _thread: string): string => root,
+  /** AI settings for a turn (lib/aiSettings.ts). */
+  settings: (_root: string): { model?: string; effort?: string; instructions?: string } => ({}),
+};
+/** The running turns, by `<root>\n<thread>` (each its own stream: a switch never aborts one). */
+const turns = new Map<string, AbortController>();
+export const turnRunning = (root: string, thread: string) => turns.has(`${root}\n${thread}`);
+const within = (a: string, b: string) => a === b || b.startsWith(a.endsWith("/") ? a : `${a}/`);
+/** Whether any turn runs in `dir` (or a folder inside it, or one it's inside): any thread, on screen or not (S5). */
+export function turnWorkingIn(dir: string): boolean {
+  for (const k of turns.keys()) {
+    const [root, thread] = k.split("\n") as [string, string];
+    const cwd = threadHooks.cwdOf(root, thread);
+    if (within(cwd, dir) || within(dir, cwd)) return true;
+  }
+  return false;
 }
 
 /** Runs one turn; resolves when the stream ends (after `done`). Aborting the signal stops the session. */
@@ -57,8 +93,8 @@ const post = async (path: string, body: unknown) => {
 /** Answers a `permission` event. */
 export const answerPermission = (id: string, allow: boolean, message?: string) => post("/api/agent/permission", { id, allow, message }).then(() => undefined);
 
-/** Stops the running session (its stream then ends with `cancelled`, `done`). */
-export const stopAgent = () => post("/api/agent/stop", {}).then((d) => (d as { stopped?: boolean }).stopped === true);
+/** Stops a thread's session (its stream then ends with `cancelled`, `done`). */
+export const stopAgent = (path?: string, thread?: string) => post("/api/agent/stop", path ? { path, thread } : {}).then((d) => (d as { stopped?: boolean }).stopped === true);
 
 // Refreshes are loaded in order; while one loads, newer ones wait and are merged: only the newest
 // snapshot is shown, with every changed file since the last one shown (new elements come from those).
@@ -116,6 +152,9 @@ function publish(tick: Tick) {
 }
 
 /** Puts a `refresh` event's snapshot under the open diagram (ignored if another project or view is open by then). */
+/** A turn's refresh is still being read onto the screen (its last one lands after the turn's stream ends). */
+export const followLoading = () => !!loading || !!queued;
+
 export function followRefresh(e: Extract<AgentEvent, { type: "refresh" }>): Promise<void> {
   if (queued && queued.file === e.file) {
     for (const f of e.files) queued.files.add(f);
@@ -323,6 +362,8 @@ export interface SendOverrides {
   resume?: string | null;
   mode?: AgentMode;
   agent?: string;
+  /** The thread a turn goes to when it isn't the one on screen (the agent loop's, S6): its events go to it wherever it is. */
+  target?: { root: string; thread: string };
 }
 
 /** How a turn ended, for the loop. */
@@ -336,7 +377,7 @@ export interface TurnOutcome {
 /** Skills switched off, per project (`rae.agentSkillsOff`: { [rootDir]: names }). */
 export const skillsOffFor = (root: string | undefined): string[] => (root ? (readSetting<Record<string, string[]>>(SKILLS_OFF_KEY, {})[root] ?? []) : []);
 
-interface AgentState extends Conversation {
+export interface AgentState extends Conversation {
   open: boolean;
   /** Whether Claude Code can be started here (asked when the panel first opens). */
   status?: AgentStatus;
@@ -349,7 +390,8 @@ interface AgentState extends Conversation {
   checkStatus: (refresh?: boolean) => Promise<void>;
   /** Sends a message about the open project: a new session, or the same one continued (`over`: one turn's mode, agent, session). */
   send: (prompt: string, over?: SendOverrides) => Promise<TurnOutcome>;
-  stop: () => Promise<void>;
+  /** Stops the turn of the thread on screen, or of `target` (the agent loop's). */
+  stop: (target?: { root: string; thread: string }) => Promise<void>;
   answer: (id: string, allow: boolean) => Promise<void>;
   /** A new conversation (not while a turn runs). */
   reset: () => void;
@@ -375,8 +417,9 @@ interface AgentState extends Conversation {
   startedAt?: string;
   /** The project's conversations before this one, newest first (read-only, the History tab). */
   past: AgentConversationRecord[];
-  /** The project whose history is loaded (saves go to it). */
+  /** The project whose history is loaded (saves go to it), and its thread. */
   historyFor?: string;
+  historyThread?: string;
   /** The panel shows the History (and, when set, that past conversation). */
   historyOpen: boolean;
   viewing?: string;
@@ -384,8 +427,8 @@ interface AgentState extends Conversation {
   /** The panel shows Agents & skills (it and History replace each other). */
   libraryOpen: boolean;
   showLibrary: (open: boolean) => void;
-  /** Loads a project's conversations: the one going on comes back, the ones before it go to History. */
-  loadHistory: (rootDir: string) => Promise<void>;
+  /** Loads a thread's conversations: the one going on comes back, the ones before it go to History. */
+  loadHistory: (rootDir: string, thread?: string) => Promise<void>;
   /** Leaves the current selection out of the next message (or takes it back in). */
   toggleSelection: () => void;
   /** Follow Claude: the views go where it edits (`rae.agentFollow`). */
@@ -425,7 +468,6 @@ interface AgentState extends Conversation {
   addLoopItem: (item: Omit<Extract<AgentItem, { kind: "loop" }>, "kind">) => void;
 }
 
-let turn: AbortController | undefined;
 /** Texts put in the composer so far (each `insert` is told apart by its number). */
 let inserts = 0;
 
@@ -486,28 +528,33 @@ export const useAgent = create<AgentState>((set, get) => ({
   insertText: (text) => set((s) => ({ insert: { text, n: ++inserts }, focusToken: s.focusToken + 1, historyOpen: false, libraryOpen: false })),
   addLoopItem: (item) => set((s) => ({ items: [...s.items, { kind: "loop", ...item }] })),
 
-  loadHistory: async (rootDir) => {
-    if (get().running) return; // a turn is going on: its conversation stays (loaded once it ends)
+  loadHistory: async (rootDir, thread = "main") => {
     // what's waiting to be saved goes to its own project first
     if (saveTimer) saveNow();
-    try {
-      const res = await fetch(`/api/agent/history?path=${encodeURIComponent(rootDir)}`);
-      const h = (await res.json()) as AgentHistory;
-      if (get().running || useExplorer.getState().snapshot?.rootDir !== rootDir) return;
-      const c = h.current;
-      set({
-        ...EMPTY_CONVERSATION,
-        ...(c ? fromRecord(c) : { conversationId: newId(), startedAt: undefined }),
-        past: h.past ?? [],
-        project: rootDir,
-        historyFor: rootDir,
-        viewing: undefined,
-        skillsOff: skillsOffFor(rootDir),
-      });
-    } catch {
-      // the history can't be read: a fresh conversation, saved from now on
-      set({ ...EMPTY_CONVERSATION, conversationId: newId(), startedAt: undefined, past: [], project: rootDir, historyFor: rootDir, skillsOff: skillsOffFor(rootDir) });
+    const onScreen = () => {
+      const k = threadHooks.key();
+      return k?.root === rootDir && k.thread === thread;
+    };
+    const h = await fetchHistory(rootDir, thread);
+    if (!onScreen()) return;
+    const s = get();
+    if (loadedFor(s, rootDir, thread)) return; // a send loaded it first
+    // a conversation already going on (sent before the history arrived): it stays, the kept one goes to the past (B1)
+    if (s.items.length || s.running) {
+      set(mergeKept(s, h, rootDir, thread));
+      if (s.items.length) scheduleSave();
+      return;
     }
+    set({
+      ...EMPTY_CONVERSATION,
+      ...(h.current ? fromRecord(h.current) : { conversationId: newId(), startedAt: undefined }),
+      past: h.past ?? [],
+      project: rootDir,
+      historyFor: rootDir,
+      historyThread: thread,
+      viewing: undefined,
+      skillsOff: skillsOffFor(rootDir),
+    });
   },
 
   setOpen: (open) => {
@@ -528,76 +575,96 @@ export const useAgent = create<AgentState>((set, get) => ({
     const text = prompt.trim();
     const first = useExplorer.getState().snapshot;
     const stopped: TurnOutcome = { ok: false, stopped: true };
-    if (!text || !first || get().running) return stopped;
-    // another project: its own conversation (kept with it) comes back first
-    if (get().historyFor !== first.rootDir) await get().loadHistory(first.rootDir);
-    if (!get().startedAt) set({ startedAt: new Date().toISOString() });
+    const key = over.target ?? threadHooks.key();
+    if (!text || !first || !key || turnRunning(key.root, key.thread)) return stopped;
+    const tk = `${key.root}\n${key.thread}`;
+    const main = key.thread === "main" && key.root === first.rootDir;
+    // the thread's conversation, on screen (useAgent) or kept in the background (lib/threads.ts)
+    const cur = () => threadHooks.get(key.root, key.thread);
+    const apply = (fn: (c: AgentState) => Partial<AgentState>) => threadHooks.update(key.root, key.thread, fn);
+    // its kept history first: what this turn writes is saved with it, never over it (B1)
+    await ensureHistory(key.root, key.thread);
+    if (turnRunning(key.root, key.thread)) return stopped;
+    if (!cur().startedAt) apply(() => ({ startedAt: new Date().toISOString() }));
     // Claude edits the working tree: a branch or a comparison on screen can't show its edits, so the
     // working tree opens first (its cached snapshot at once) and the diagram follows from there
-    if (isComparison(first) || first.commit) {
+    if (main && (isComparison(first) || first.commit)) {
       set((s) => ({ items: [...s.items, { kind: "note", text: "Opened the working tree: Claude edits it, and the diagram follows its edits there." }] }));
       await openView(first.rootDir, { kind: "worktree" }, { refresh: false }).catch(() => {});
     }
     const { snapshot, snapshotName } = useExplorer.getState();
     if (!snapshot) return stopped;
-    const follow = !isComparison(snapshot) && !snapshot.commit;
-    turn = new AbortController();
-    // what's attached, then what's selected on the diagram (unless left out), each once
+    const follow = main && !isComparison(snapshot) && !snapshot.commit;
+    const turn = new AbortController();
+    turns.set(tk, turn);
+    // what's attached, then what's selected on the diagram (unless left out), each once (the panel's thread only)
+    const shown = threadHooks.key();
+    const onScreen = !over.target || (shown?.root === key.root && shown.thread === key.thread);
     const selection = useExplorer.getState().selection;
-    const selected = get().selectionOff === selectionKey(selection) ? [] : selectionRefs(snapshot, selection, get().refs).slice(0, SELECTION_MAX);
-    const refs = [...get().refs, ...selected];
+    const selected = !onScreen || get().selectionOff === selectionKey(selection) ? [] : selectionRefs(snapshot, selection, get().refs).slice(0, SELECTION_MAX);
+    const refs = onScreen ? [...get().refs, ...selected] : [];
     const mode = over.mode ?? get().mode;
     const agent = sendableAgent(over.agent ?? (get().agentName || undefined));
-    const resume = over.resume === null ? undefined : (over.resume ?? get().sessionId);
-    const model = get().modelChoice || undefined;
+    const resume = over.resume === null ? undefined : (over.resume ?? cur().sessionId);
+    // AI settings (user < project < the thread's composer: lib/aiSettings.ts)
+    const ai = threadHooks.settings(key.root);
+    const model = get().modelChoice || ai.model || undefined;
     const skillsOff = sendableSkillsOff(get().skillsOff);
-    set((s) => ({ running: true, refs: [], selectionOff: undefined, revising: false, activeFile: undefined, items: [...s.items, { kind: "user", text, ...(refs.length ? { refs } : {}), ...(agent ? { agent } : {}) }] }));
+    if (onScreen) set({ refs: [], selectionOff: undefined, revising: false });
+    apply((s) => ({ running: true, activeFile: undefined, items: [...s.items, { kind: "user", text, ...(refs.length ? { refs } : {}), ...(agent ? { agent } : {}) }] }));
     let outcome: TurnOutcome = { ok: false, stopped: false };
     let lastText: string | undefined;
-    followTurnStart();
+    if (follow) followTurnStart();
     try {
       await runAgentTurn(
         {
-          path: snapshot.rootDir,
+          path: key.root,
           prompt: withRefs(text, refs),
           resume,
           mode,
+          ...(key.thread !== "main" ? { thread: key.thread } : {}),
           ...(agent ? { agent } : {}),
           ...(model ? { model } : {}),
+          ...(ai.effort ? { effort: ai.effort } : {}),
+          ...(ai.instructions ? { instructions: ai.instructions } : {}),
           ...(skillsOff.length ? { skillsOff } : {}),
-          ...(follow && snapshotName ? { snapshot: snapshotName, baseline: get().baseline?.id } : {}),
+          ...(follow && snapshotName ? { snapshot: snapshotName, baseline: cur().baseline?.id } : {}),
         },
         (e) => {
-          if (e.type === "refresh") void followRefresh(e);
+          if (e.type === "refresh" && follow) void followRefresh(e);
           if (e.type === "text") lastText = e.text;
           if (e.type === "result") outcome = { ok: e.ok, stopped: false };
           if (e.type === "cancelled") outcome = { ok: false, stopped: true };
-          set((s) => ({ ...reduceAgent(s, e), activeFile: nextActiveFile(s.activeFile, e) }));
+          apply((s) => ({ ...reduceAgent(s, e), activeFile: nextActiveFile(s.activeFile, e) }));
           // Claude Code started in another mode than asked: said once, in the conversation
           const mismatch = e.type === "session" ? modeMismatch(mode, e.permissionMode) : undefined;
-          if (mismatch) set((s) => ({ items: [...s.items, { kind: "error", text: mismatch }] }));
+          if (mismatch) apply((s) => ({ items: [...s.items, { kind: "error", text: mismatch }] }));
         },
         turn.signal,
       );
     } catch (e) {
-      if (!turn?.signal.aborted) set((s) => reduceAgent(s, { type: "error", message: (e as Error).message }));
-      outcome = { ok: false, stopped: !!turn?.signal.aborted };
+      if (!turn.signal.aborted) apply((s) => reduceAgent(s, { type: "error", message: (e as Error).message }));
+      outcome = { ok: false, stopped: turn.signal.aborted };
     } finally {
-      turn = undefined;
-      set((s) => ({ running: false, activeFile: undefined, ...(s.draft ? reduceAgent(s, { type: "done" }) : {}) }));
-      await followTurnEnd();
+      turns.delete(tk);
+      apply((s) => ({ running: false, activeFile: undefined, ...(s.draft ? reduceAgent(s, { type: "done" }) : {}) }));
+      threadHooks.ended(key.root, key.thread);
+      if (follow) await followTurnEnd();
     }
     // a plan ends a turn well, whatever followed it
-    const items = get().items;
+    const items = cur().items;
     const end = items.at(-1);
     if (end?.kind === "end" && end.plan) outcome = { ok: true, stopped: false };
     return { ...outcome, lastText };
   },
 
   // the server stops the session; the stream then ends by itself (cancelled, done)
-  stop: async () => {
+  stop: async (target) => {
+    const key = target?.root ? target : threadHooks.key();
+    if (!key) return;
+    const turn = turns.get(`${key.root}\n${key.thread}`);
     try {
-      if (!(await stopAgent())) turn?.abort();
+      if (!(await stopAgent(key.root, key.thread))) turn?.abort();
     } catch {
       turn?.abort();
     }
@@ -766,20 +833,54 @@ export function fromRecord(r: AgentConversationRecord) {
   return { conversationId: r.id, startedAt: r.startedAt, items, sessionId: r.sessionId, baseline: r.baseline, changed: r.changed ?? [], todos: r.todos };
 }
 
+/** Whether a conversation holds its thread's kept history (loaded, so it may be saved over it). */
+export const loadedFor = (c: { historyFor?: string; historyThread?: string }, root: string, thread: string) => c.historyFor === root && (c.historyThread ?? "main") === thread;
+
+/** A thread's kept history (none when it can't be read: a fresh conversation, saved from now on). */
+async function fetchHistory(root: string, thread: string): Promise<AgentHistory> {
+  try {
+    const h = (await (await fetch(`/api/agent/history?path=${encodeURIComponent(root)}&thread=${encodeURIComponent(thread)}`)).json()) as AgentHistory;
+    return { ...(h.current ? { current: h.current } : {}), past: Array.isArray(h.past) ? h.past : [] };
+  } catch {
+    return { past: [] };
+  }
+}
+
+/** The kept history under a live conversation: the live one stays on, the kept one goes to the past. */
+function mergeKept(c: { conversationId: string }, h: AgentHistory, root: string, thread: string): Partial<AgentState> {
+  const kept = h.current && h.current.id !== c.conversationId && h.current.items.length ? [h.current] : [];
+  return { past: [...kept, ...h.past].slice(0, HISTORY_KEPT), historyFor: root, historyThread: thread };
+}
+
+/** Loads a thread's kept history into its conversation (on screen or in the background) unless it's there. */
+export async function ensureHistory(root: string, thread: string): Promise<void> {
+  if (loadedFor(threadHooks.get(root, thread), root, thread)) return;
+  const h = await fetchHistory(root, thread);
+  threadHooks.update(root, thread, (c) => {
+    if (loadedFor(c, root, thread)) return {};
+    if (c.items.length || c.running) return mergeKept(c, h, root, thread);
+    return { ...(h.current ? fromRecord(h.current) : {}), past: h.past, historyFor: root, historyThread: thread };
+  });
+}
+
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
-/** Saves the project's conversations now. */
-function saveNow(keepalive = false) {
+/** Saves the conversation on screen now (a switch of thread or project flushes what's waiting: S7). */
+export function saveNow(keepalive = false) {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   const s = useAgent.getState();
   if (!s.historyFor) return;
   const history: AgentHistory = { ...(s.items.length ? { current: toRecord(s) } : {}), past: s.past };
-  const body = JSON.stringify({ path: s.historyFor, history });
+  const body = JSON.stringify({ path: s.historyFor, ...(s.historyThread && s.historyThread !== "main" ? { thread: s.historyThread } : {}), history });
   // keepalive (the page going away) carries at most 64 KB: a bigger history goes as usual
   void fetch("/api/agent/history", { method: "PUT", headers: { "Content-Type": "application/json" }, body, keepalive: keepalive && body.length < 60_000 }).catch(() => {});
 }
 // a reload (or the window closing) right after a turn: what's waiting is saved on the way out
-if (typeof window !== "undefined") window.addEventListener("pagehide", () => saveTimer && saveNow(true));
+if (typeof window !== "undefined") for (const ev of ["pagehide", "beforeunload"]) window.addEventListener(ev, () => saveTimer && saveNow(true));
+/** Saves now what's waiting to be saved, if anything. */
+export function flushSave(keepalive = false) {
+  if (saveTimer) saveNow(keepalive);
+}
 /** Saves a moment after a change (a turn's events come in bursts). */
 function scheduleSave() {
   clearTimeout(saveTimer);
@@ -787,24 +888,10 @@ function scheduleSave() {
 }
 
 useAgent.subscribe((s, prev) => {
+  // a swap of threads (lib/threads.ts) changes historyFor / historyThread with the items: not a change to save
+  if (s.historyFor !== prev.historyFor || s.historyThread !== prev.historyThread) return;
   if (s.historyFor && (s.items !== prev.items || s.past !== prev.past || s.sessionId !== prev.sessionId || s.baseline !== prev.baseline || s.changed !== prev.changed || s.todos !== prev.todos)) scheduleSave();
-  // a turn ended while another project was opened: that one's conversation comes now
-  if (prev.running && !s.running) {
-    const root = useExplorer.getState().snapshot?.rootDir;
-    if (root && root !== s.historyFor) void s.loadHistory(root);
-  }
 });
-
-// a project opened (or the page loaded on one): its conversations come back
-useExplorer.subscribe((s, prev) => {
-  const root = s.snapshot?.rootDir;
-  if (root && root !== prev.snapshot?.rootDir && root !== useAgent.getState().historyFor) void useAgent.getState().loadHistory(root);
-});
-
-// the module came after the project (rare): load it now
-{
-  const root = useExplorer.getState().snapshot?.rootDir;
-  if (root) void useAgent.getState().loadHistory(root);
-}
+// (a project opened: lib/threads.ts swaps its thread's conversation in, loading its history the first time)
 // the panel was left open last time: whether Claude Code is there is asked now (opening it asks otherwise)
 if (useAgent.getState().open) void useAgent.getState().checkStatus();

@@ -48,6 +48,8 @@ const KEYS = {
   claude: isMac ? "⌃⌘I" : "Ctrl+Alt+I",
   /** The Claude composer: Ask → Plan → Edit (VS Code chat's key). */
   modeCycle: `${MOD}.`,
+  /** The open projects, most recently used first (App.tsx; the desktop app: a browser keeps Ctrl+Tab). */
+  switchProject: isMac ? "⌃Tab" : "Ctrl+Tab",
 } as const;
 export type KeyAction = keyof typeof KEYS;
 
