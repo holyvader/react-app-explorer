@@ -1,5 +1,5 @@
 import { readSetting, writeSetting } from "./settings.ts";
-import { type LoopPhase, useAgent } from "./agent.ts";
+import { type LoopPhase, type SendOverrides, threadHooks, useAgent } from "./agent.ts";
 import { useScripts } from "./scripts.ts";
 import { create } from "zustand";
 
@@ -109,11 +109,13 @@ export const useLoop = create<LoopStore>((set) => ({
 
 /** The script the loop is running now, to stop it. */
 let checking: string | undefined;
+/** The thread the loop runs in: bound when it starts, whatever is shown later (S6). */
+let bound: { root: string; thread: string } | undefined;
 
 /** Stop loop: the turn or the script going on stops, and the loop with it. */
 export async function stopLoop() {
   useLoop.setState({ stopRequested: true });
-  if (useAgent.getState().running) await useAgent.getState().stop();
+  if (bound && threadHooks.get(bound.root, bound.thread).running) await useAgent.getState().stop(bound);
   if (checking) await useScripts.getState().stop(checking);
 }
 
@@ -136,19 +138,24 @@ async function runCheckScript(script: string): Promise<{ code: number | null; lo
 
 /** Runs a loop: the user's prompt, then check → fix turns until it passes, the maximum, a stop or a failed turn. */
 export async function runLoop(config: LoopConfig, prompt: string, workerAgent?: string) {
-  const a = () => useAgent.getState();
+  const key = threadHooks.key();
+  if (!key) return;
+  // the loop's thread, on screen or not: every turn, item and session goes to it (S6)
+  const a = () => threadHooks.get(key.root, key.thread);
+  const send = (text: string, over: SendOverrides) => useAgent.getState().send(text, { ...over, target: key });
   if (useLoop.getState().running || a().running) return;
+  bound = key;
   const max = Math.min(MAX_ITERATIONS, Math.max(1, Math.round(config.max)));
   useLoop.setState({ running: true, stopRequested: false, armed: undefined });
   let state: LoopState = { iteration: 1, max };
   const show = (phase: LoopPhase, detail?: string) => {
     useAgent.setState({ loopRun: { iteration: state.iteration, max, phase } });
-    a().addLoopItem({ iteration: state.iteration, max, phase, ...(detail ? { detail } : {}) });
+    threadHooks.update(key.root, key.thread, (s) => ({ items: [...s.items, { kind: "loop", iteration: state.iteration, max, phase, ...(detail ? { detail } : {}) }] }));
   };
   const stopped = () => useLoop.getState().stopRequested;
   // the worker changes things in the mode picked (Ask before edits, Auto…); from Read only or Plan, in Accept edits
   const workMode = a().mode === "ask" || a().mode === "plan" ? "edit" : a().mode;
-  const work = (text: string) => a().send(text, { mode: workMode, ...(workerAgent ? { agent: workerAgent } : {}) });
+  const work = (text: string) => send(text, { mode: workMode, ...(workerAgent ? { agent: workerAgent } : {}) });
   try {
     show("work");
     const r = await work(prompt);
@@ -171,8 +178,8 @@ export async function runLoop(config: LoopConfig, prompt: string, workerAgent?: 
         } else {
           // a separate session (the reviewer's), then the worker's goes on where it was
           const worker = a().sessionId;
-          const review = await a().send(reviewPrompt(state.iteration, prompt, a().changed), { resume: null, agent: config.until.agent, mode: "ask" });
-          useAgent.setState({ sessionId: worker });
+          const review = await send(reviewPrompt(state.iteration, prompt, a().changed), { resume: null, agent: config.until.agent, mode: "ask" });
+          threadHooks.update(key.root, key.thread, () => ({ sessionId: worker }));
           halted = review.stopped || stopped() || !review.ok;
           pass = verdictOf(review.lastText) === "done";
           failure = "the reviewer asked for changes";
@@ -195,5 +202,6 @@ export async function runLoop(config: LoopConfig, prompt: string, workerAgent?: 
   } finally {
     useAgent.setState({ loopRun: undefined });
     useLoop.setState({ running: false, stopRequested: false });
+    bound = undefined;
   }
 }

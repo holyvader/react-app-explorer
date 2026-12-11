@@ -1,7 +1,7 @@
 import type { AgentHistory, ThreadRecord, ThreadState } from "@rae/schema";
 import { create } from "zustand";
 import { useExplorer } from "../store.ts";
-import { type AgentItem, type AgentState, type Conversation, EMPTY_CONVERSATION, threadHooks, toRecord, useAgent } from "./agent.ts";
+import { type AgentItem, type AgentState, type Conversation, EMPTY_CONVERSATION, flushSave, loadedFor, threadHooks, toRecord, useAgent } from "./agent.ts";
 import { applyAiToComposer } from "./aiSettings.ts";
 import { busyRoots, useClaudeTabStates, workspaceLabels } from "./openProjects.ts";
 import { projectName } from "./paths.ts";
@@ -100,6 +100,8 @@ export function syncShown() {
   const st = useThreads.getState();
   if (same(st.shown, want)) return;
   const prev = st.shown;
+  // what's waiting to be saved is the conversation going away: saved before it does (S7)
+  flushSaves();
   if (prev) {
     const cur = pick(useAgent.getState() as unknown as Record<string, unknown>);
     patchProject(prev.root, (p) => ({ conv: { ...p.conv, [prev.thread]: cur } }));
@@ -149,6 +151,10 @@ threadHooks.key = () => screenKey();
 threadHooks.update = (root, thread, fn) => updateConv(root, thread, fn as unknown as (c: Stashed) => Partial<Stashed>);
 threadHooks.get = (root, thread) => (same(useThreads.getState().shown, { root, thread }) ? useAgent.getState() : ({ ...useAgent.getState(), ...(convOf(root, thread) ?? blank(root, thread)) } as AgentState));
 threadHooks.ended = noteTurnEnd;
+threadHooks.cwdOf = (root, thread) => {
+  const rec = useThreads.getState().byProject[root]?.list.find((t) => t.id === thread);
+  return rec?.isolated && rec.dir ? rec.dir : root;
+};
 
 /** A project's threads, asked again (with `self` when the folder is a thread's worktree). */
 export async function loadThreads(dir: string): Promise<void> {
@@ -215,6 +221,33 @@ export async function finishThread(root: string, id: string, action: "apply" | "
   return true;
 }
 
+/** What removing projects means for their threads (Manage projects → Remove: S9): the live ones, and whether any works. */
+export async function threadsOfProjects(dirs: string[]): Promise<{ threads: ThreadRecord[]; running: string[] }> {
+  const threads: ThreadRecord[] = [];
+  for (const dir of dirs) {
+    try {
+      const r = (await (await fetch(`/api/threads?path=${encodeURIComponent(dir)}`)).json()) as { threads?: ThreadRecord[] };
+      threads.push(...(r.threads ?? []).filter((t) => t.id !== "main" && !t.archived));
+    } catch {
+      /* none listed */
+    }
+  }
+  let running: string[] = [];
+  try {
+    const a = (await (await fetch("/api/agent")).json()) as { running?: { root: string; thread: string }[] };
+    running = (a.running ?? []).filter((t) => dirs.includes(t.root)).map((t) => t.root);
+  } catch {
+    /* the server answers again on Remove */
+  }
+  return { threads, running: [...new Set(running)] };
+}
+
+/** Each isolated thread of the projects discarded the safe way (rae/ only, compare-and-swap, `git worktree remove`): false at the first refusal. */
+export async function discardThreadsOf(threads: ThreadRecord[]): Promise<boolean> {
+  for (const t of threads) if (t.isolated && t.dir && !(await finishThread(t.rootDir, t.id, "discard"))) return false;
+  return true;
+}
+
 /** Opens a thread's worktree as a project tab of its own (F2.5): its scripts and preview run there. */
 export async function openWorkspace(root: string, id: string) {
   const rec = useThreads.getState().byProject[root]?.list.find((t) => t.id === id);
@@ -228,20 +261,34 @@ export async function openWorkspace(root: string, id: string) {
 
 // ── Saving a background thread's conversation (the one on screen saves through lib/agent.ts) ──────
 const stashTimers = new Map<string, ReturnType<typeof setTimeout>>();
+function saveStash(root: string, thread: string, keepalive = false) {
+  const k = `${root}\n${thread}`;
+  clearTimeout(stashTimers.get(k));
+  stashTimers.delete(k);
+  const c = useThreads.getState().byProject[root]?.conv[thread];
+  // never an empty past over a history that hasn't been read yet (B1): send loads it first
+  if (!c?.items.length || !loadedFor(c, root, thread)) return;
+  const history: AgentHistory = { current: toRecord(c), past: c.past ?? [] };
+  const body = JSON.stringify({ path: root, thread, history });
+  void fetch("/api/agent/history", { method: "PUT", headers: { "Content-Type": "application/json" }, body, keepalive: keepalive && body.length < 60_000 }).catch(() => {});
+}
 function scheduleStashSave(root: string, thread: string) {
   const k = `${root}\n${thread}`;
   clearTimeout(stashTimers.get(k));
   stashTimers.set(
     k,
-    setTimeout(() => {
-      stashTimers.delete(k);
-      const c = useThreads.getState().byProject[root]?.conv[thread];
-      if (!c?.items.length) return;
-      const history: AgentHistory = { current: toRecord(c), past: c.past ?? [] };
-      void fetch("/api/agent/history", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: root, thread, history }) }).catch(() => {});
-    }, 600),
+    setTimeout(() => saveStash(root, thread), 600),
   );
 }
+/** Everything waiting to be saved, saved now: the screen's conversation and the background ones (S7). */
+export function flushSaves(keepalive = false) {
+  flushSave(keepalive);
+  for (const k of [...stashTimers.keys()]) {
+    const [root, thread] = k.split("\n") as [string, string];
+    saveStash(root, thread, keepalive);
+  }
+}
+if (typeof window !== "undefined") for (const ev of ["pagehide", "beforeunload"]) window.addEventListener(ev, () => stashTimers.size && flushSaves(true));
 
 // ── Derived: every thread's state, the tabs' dots, busy roots, leaving with turns running ─────────
 

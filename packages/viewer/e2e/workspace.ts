@@ -320,6 +320,27 @@ try {
   // F1.1.f a reload keeps both tabs and the active one
   await open();
   check((await tablist().getByRole("tab").count()) === 2 && (await root()) === next, `F1.1.f after a reload both tabs are back and next-app is active (${await root()})`);
+  {
+    // N1 (re-check): a plain mouse wheel over the project strip scrolls it sideways when it overflows
+    const strip = tablist();
+    await strip.evaluate((el) => {
+      el.style.minWidth = "0";
+      el.style.width = "120px";
+      el.scrollLeft = 0;
+    });
+    const box = await strip.boundingBox();
+    await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+    await page.mouse.wheel(0, 200);
+    await page.waitForTimeout(200);
+    const scrolled = await strip.evaluate((el) => ({ left: el.scrollLeft, over: el.scrollWidth > el.clientWidth }));
+    const pageY = await page.evaluate(() => window.scrollY);
+    check(scrolled.over && scrolled.left > 0 && pageY === 0, `N1 a vertical wheel scrolls the overflowing project strip sideways (scrollLeft ${scrolled.left}, overflow ${scrolled.over})`);
+    await strip.evaluate((el) => {
+      el.style.minWidth = "";
+      el.style.width = "";
+    });
+    await open(); // the strip measured afresh
+  }
   // ── Area 2: Claude threads ──────────────────────────────────────────────────────────────────
   const panel = () => page.getByRole("complementary", { name: "Claude" });
   const box = () => panel().getByRole("textbox", { name: "Message to Claude" });
@@ -462,7 +483,8 @@ try {
   await settle();
   check((await root()) === fix!.dir && (await tablist().getByRole("tab").count()) === 3, `F2.5.a a third tab on the thread's folder (${await root()})`);
   check((await tablist().getByRole("tab", { name: /^Fix header, thread of next-app/ }).count()) === 1, "F2.5.a the tab is named after the thread and its project");
-  check((await threadTab("Fix header").getAttribute("aria-selected")) === "true" || !(await box().isVisible()), "F2.5.d the workspace tab's panel shows its thread");
+  await openPanel();
+  check((await threadTab("Fix header").getAttribute("aria-selected")) === "true" && (await logText()).includes("[[sleep 3000]] [[write a.txt]]"), "F2.5.d the workspace tab's panel shows its thread and its conversation");
   await page.evaluate((d) => (window as any).__raeScripts.getState().load(d), fix!.dir);
   const info = await until(async () => !!(await page.evaluate(() => (window as any).__raeScripts.getState().info?.scripts?.["rae-serve"])), 8000);
   check(info, "F2.5.a the Scripts console lists the thread's own rae-serve");
@@ -510,11 +532,49 @@ try {
   check(existsSync(join(next, "src/t.txt")), "F2.4.a Apply put src/t.txt in the working tree");
   await until(async () => (await threadTab("Add note").count()) === 0, 5000);
   check((await threadTab("Add note").count()) === 0, "F2.4.a the applied thread leaves the strip");
-  // F2.3.e after a reload the threads are back, none working
-  await newThread("Later");
+  {
+    // S8: while the git check hasn't answered, the dialog creates nothing (it can't know isolated yet)
+    let release!: () => void;
+    const held = new Promise<void>((ok) => (release = ok));
+    await page.route(/\/api\/git\?/, async (r) => (await held, r.continue().catch(() => {})));
+    const before = (await threadsOf(next)).length;
+    await panel().getByRole("button", { name: "New thread" }).click();
+    const dlg = page.getByRole("dialog", { name: /^New thread/ });
+    await dlg.getByRole("textbox", { name: /^Title/ }).fill("Too quick");
+    const create = dlg.getByRole("button", { name: "Create thread" });
+    const disabled = await create.isDisabled();
+    await page.keyboard.press("Control+Enter");
+    await page.waitForTimeout(500);
+    const after = (await threadsOf(next)).length;
+    release();
+    await page.unroute(/\/api\/git\?/);
+    await until(async () => !(await create.isDisabled()), 5000);
+    check(disabled && after === before && !(await create.isDisabled()), `S8 New thread: Create waits for the git check (disabled ${disabled}, threads ${before} → ${after})`);
+    await page.keyboard.press("Escape");
+    await dlg.waitFor({ state: "hidden" });
+  }
+  // F2.3.e after a reload the threads are back, none working, and their conversations kept (B1: Create and send)
+  await panel().getByRole("button", { name: "New thread" }).click();
+  {
+    const dlg = page.getByRole("dialog", { name: /^New thread/ });
+    await dlg.getByRole("textbox", { name: /^Title/ }).fill("Later");
+    await dlg.getByRole("textbox", { name: /^First message/ }).fill("remember this conversation");
+    const go = dlg.getByRole("button", { name: "Create and send" });
+    await until(async () => !(await go.isDisabled()), 5000);
+    await go.click();
+    await dlg.waitFor({ state: "hidden" });
+  }
+  await until(async () => (await stateOf("Later")) === "done", 10000);
+  await page.waitForTimeout(800); // the save's 600 ms
   await open();
   await openPanel();
   check((await threadTab("Later").count()) === 1 && ["idle", "done", "failed", null].includes(await stateOf("Main")), `F2.3.e after a reload the thread tabs are back (${await stateOf("Main")})`);
+  await threadTab("Later").click();
+  await until(async () => (await logText()).includes("remember this conversation"), 5000);
+  check((await logText()).includes("remember this conversation"), "B1/F2.3.e a thread started with Create and send keeps its conversation after a reload");
+  await threadTab("Main").click();
+  await until(async () => (await logText()).includes("[[sleep 6000]]"), 5000);
+  check((await logText()).includes("[[sleep 6000]]"), "F2.3.e Main keeps its conversation after a reload");
   // ── Area 3: AI settings, mine and the project's (reduced: Model and Default mode) ─────────────
   const lastLine = async (prefix: string) => (await logText()).split("\n").filter((l) => l.startsWith(prefix)).at(-1) ?? "";
   await threadTab("Main").click();

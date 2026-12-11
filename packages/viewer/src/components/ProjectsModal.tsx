@@ -4,6 +4,8 @@ import type { SnapshotList } from "../lib/api.ts";
 import { scannedFolders } from "../lib/folders.ts";
 import { projectName, shortPath } from "../lib/paths.ts";
 import { removeProjects, viewKey } from "../lib/projects.ts";
+import { discardThreadsOf, threadsOfProjects } from "../lib/threads.ts";
+import type { ThreadRecord } from "@rae/schema";
 import { plural } from "../lib/text.ts";
 
 export interface ProjectsModalProps {
@@ -37,6 +39,13 @@ export function ProjectsModal({ open, onOpenChange, list, current, onDeleted }: 
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  // the selected projects' live threads (their worktrees are discarded with them) and whether Claude works there (S9)
+  const [threads, setThreads] = useState<{ threads: ThreadRecord[]; running: string[] }>();
+  const confirm = async () => {
+    setConfirming(true);
+    setThreads(undefined);
+    setThreads(await threadsOfProjects([...selected]));
+  };
 
   const close = (o: boolean) => {
     if (busy) return;
@@ -44,6 +53,7 @@ export function ProjectsModal({ open, onOpenChange, list, current, onDeleted }: 
       setSelected(new Set());
       setConfirming(false);
       setError(undefined);
+      setThreads(undefined);
     }
     onOpenChange(o);
   };
@@ -58,6 +68,8 @@ export function ProjectsModal({ open, onOpenChange, list, current, onDeleted }: 
     setBusy(true);
     setError(undefined);
     try {
+      // their threads first, through Discard: a refusal (Claude started meanwhile, a moved branch) keeps the projects
+      if (threads?.threads.length && !(await discardThreadsOf(threads.threads))) throw new Error("A thread couldn't be discarded (its conversation says why): nothing was removed");
       const removed = await removeProjects([...selected]);
       setSelected(new Set());
       setConfirming(false);
@@ -79,12 +91,16 @@ export function ProjectsModal({ open, onOpenChange, list, current, onDeleted }: 
         confirming ? (
           <HStack w="full">
             <Text fontSize="sm" flex="1">
-              Remove {plural(selected.size, "project")}? Their folders aren't touched: opening one again reads it anew.
+              {!threads
+                ? "Checking their Claude threads…"
+                : threads.running.length
+                  ? `Claude is working in ${threads.running.map(projectName).join(", ")}: stop it first.`
+                  : `Remove ${plural(selected.size, "project")}? Their folders aren't touched: opening one again reads it anew.${threads.threads.length ? ` Their threads are discarded with them: ${threads.threads.map((t) => t.title).join(", ")}.` : ""}`}
             </Text>
             <Button variant="outline" onClick={() => setConfirming(false)} disabled={busy}>
               Keep them
             </Button>
-            <Button colorPalette="red" onClick={() => void remove()} loading={busy}>
+            <Button colorPalette="red" onClick={() => void remove()} loading={busy} disabled={!threads || threads.running.length > 0}>
               Remove
             </Button>
           </HStack>
@@ -94,7 +110,7 @@ export function ProjectsModal({ open, onOpenChange, list, current, onDeleted }: 
             <Button variant="outline" onClick={() => close(false)}>
               Close
             </Button>
-            <Button colorPalette="red" variant="subtle" disabled={!selected.size} onClick={() => setConfirming(true)}>
+            <Button colorPalette="red" variant="subtle" disabled={!selected.size} onClick={() => void confirm()}>
               Remove{selected.size ? ` ${selected.size}` : ""}…
             </Button>
           </HStack>

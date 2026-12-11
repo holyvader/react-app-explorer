@@ -7,6 +7,7 @@ import { readAi } from "../../lib/aiSettings.ts";
 import { createThread, finishThread, openWorkspace, REORDER_LOCK_MS, screenKey, selectThread, stripOrder, threadsWithState, useThreads } from "../../lib/threads.ts";
 import { useExplorer } from "../../store.ts";
 import "../tabs.css";
+import { useWheelScrollX } from "../../lib/wheelScroll.ts";
 
 /** A state in words (design §1.2). */
 const STATE_WORD: Record<ThreadState | "lost", string> = { idle: "Idle", working: "Working", "needs-input": "Needs you", done: "Done", failed: "Failed", lost: "Folder missing" };
@@ -70,6 +71,7 @@ export function ThreadStrip() {
   const [discarding, setDiscarding] = useState<ThreadRecord>();
   const strip = useRef<HTMLDivElement>(null);
   const order = useStripOrder(threads, strip);
+  useWheelScrollX(strip);
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [key?.thread]);
@@ -162,9 +164,11 @@ function NewThread({ onClose }: { onClose: () => void }) {
       .catch(() => setGit({}));
   }, [key?.root]); // eslint-disable-line react-hooks/exhaustive-deps
   const inGit = !!git?.sha;
+  // until the git check answers, whether the thread can be isolated isn't known: nothing is created (S8)
+  const checking = git === undefined;
   const submit = async () => {
     setTried(true);
-    if (!title.trim()) return;
+    if (!title.trim() || checking) return;
     setBusy(true);
     setError(undefined);
     try {
@@ -189,7 +193,7 @@ function NewThread({ onClose }: { onClose: () => void }) {
           <Button size="sm" variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button size="sm" colorPalette="accent" loading={busy} loadingText="Creating…" onClick={() => void submit()}>
+          <Button size="sm" colorPalette="accent" loading={busy} loadingText="Creating…" disabled={checking} onClick={() => void submit()}>
             {first.trim() ? "Create and send" : "Create thread"}
           </Button>
         </Flex>
@@ -203,11 +207,11 @@ function NewThread({ onClose }: { onClose: () => void }) {
           <Textarea size="sm" rows={3} value={first} placeholder="What should Claude do?" onChange={(e) => setFirst(e.target.value)} />
         </FormField>
         <SwitchField
-          checked={isolated && inGit}
+          checked={checking ? isolated : isolated && inGit}
           disabled={!inGit}
           onCheckedChange={setIsolated}
           label="Isolated: its own branch and folder"
-          hint={inGit ? `Claude works on rae/${slug(title)}-… in a separate folder; your working tree is untouched.` : "This project isn't in git, so threads share the working tree."}
+          hint={checking ? "Checking git…" : inGit ? `Claude works on rae/${slug(title)}-… in a separate folder; your working tree is untouched.` : "This project isn't in git, so threads share the working tree."}
         />
         {isolated && inGit && (
           <Text fontSize="xs" color="fg.muted">
@@ -224,7 +228,8 @@ const slug = (t: string) =>
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
-    .slice(0, 32) || "thread";
+    .slice(0, 32)
+    .replace(/-+$/, "") || "thread";
 
 function DiscardConfirm({ rec, onDone }: { rec?: ThreadRecord; onDone: () => void }) {
   const cancel = useRef<HTMLButtonElement>(null);

@@ -1,0 +1,178 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import type { Snapshot, ThreadRecord } from "@rae/schema";
+import { useAgent } from "../src/lib/agent.ts";
+import { runLoop } from "../src/lib/agentLoop.ts";
+import { claudeWorking } from "../src/lib/watch.ts";
+import { discardThreadsOf, selectThread, threadsOfProjects, useThreads } from "../src/lib/threads.ts";
+import { useExplorer } from "../src/store.ts";
+
+/*
+ * B1: a conversation is saved in every path — sent before its history arrived ("Create and send"), sent
+ * to a thread in the background — and the stored history never replaces a live conversation.
+ */
+const store = new Map<string, string>();
+(globalThis as { localStorage?: unknown }).localStorage = { getItem: (k: string) => store.get(k) ?? null, setItem: (k: string, v: string) => void store.set(k, v), removeItem: (k: string) => void store.delete(k), clear: () => store.clear() };
+const realFetch = globalThis.fetch;
+afterAll(() => void (globalThis.fetch = realFetch));
+
+const OLD = { id: "old", startedAt: "2026-12-01T00:00:00.000Z", title: "earlier", items: [{ kind: "user", text: "earlier" }] };
+const puts: { path: string; thread?: string; history: { current?: { items: unknown[] }; past: unknown[] } }[] = [];
+let historyDelay = 50;
+let runningNow: { root: string; thread: string }[] = [];
+const finishes: { path: string; id: string; action: string }[] = [];
+const agentBodies: { thread?: string; path: string; prompt: string }[] = [];
+let turnDelay = 300;
+const threads: ThreadRecord[] = [
+  { id: "main", rootDir: "/p", title: "Main", createdAt: "", isolated: false },
+  { id: "abcd1234", rootDir: "/p", title: "T", createdAt: "", isolated: false },
+  { id: "bbbb2222", rootDir: "/p", title: "U", createdAt: "", isolated: false },
+  { id: "dddd4444", rootDir: "/p", title: "Iso", createdAt: "", isolated: true, dir: "/t/dddd4444/tree", branch: "rae/iso-dddd44" },
+  { id: "eeee5555", rootDir: "/p", title: "Done", createdAt: "", isolated: true, dir: "/t/eeee5555/tree", archived: "kept" },
+];
+const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+globalThis.fetch = (async (url: string, init?: RequestInit) => {
+  const u = String(url);
+  if (u.startsWith("/api/agent/history") && init?.method === "PUT") {
+    puts.push(JSON.parse(String(init.body)));
+    return new Response("{}");
+  }
+  if (u.startsWith("/api/agent/history")) {
+    await wait(historyDelay);
+    // every thread has an earlier conversation kept
+    return new Response(JSON.stringify({ current: OLD, past: [{ ...OLD, id: "older" }] }));
+  }
+  if (u === "/api/agent" && !init?.method) return new Response(JSON.stringify({ running: runningNow }));
+  if (u === "/api/threads/finish") {
+    finishes.push(JSON.parse(String(init?.body)));
+    return new Response(JSON.stringify({ ok: true }));
+  }
+  if (u === "/api/agent") {
+    agentBodies.push(JSON.parse(String(init?.body)));
+    await wait(turnDelay);
+    return new Response('{"type":"text","text":"hi VERDICT: DONE"}\n{"type":"result","ok":true}\n{"type":"done"}\n');
+  }
+  if (u.startsWith("/api/threads")) return new Response(JSON.stringify({ threads }));
+  return new Response("{}");
+}) as unknown as typeof fetch;
+
+const snap = { schemaVersion: 3, createdAt: "x", rootDir: "/p", framework: "react", stats: { files: 0, durationMs: 1, phases: {}, cacheHits: 0, types: false }, nodes: {}, edges: [] } as unknown as Snapshot;
+const lastPut = (thread: string) => puts.filter((p) => (p.thread ?? "main") === thread).at(-1);
+
+describe("conversations are saved in every path (B1)", () => {
+  test("Create and send: sent before the history arrives, the conversation is saved and the earlier one kept", async () => {
+    useExplorer.setState({ snapshot: snap });
+    await wait(100);
+    useThreads.setState((s) => ({ byProject: { ...s.byProject, "/p": { ...(s.byProject["/p"] ?? { conv: {}, unseen: {} }), list: threads, active: "main" } } }));
+    selectThread("abcd1234");
+    await useAgent.getState().send("first message");
+    await wait(900);
+    const st = useAgent.getState();
+    expect(st.historyFor).toBe("/p");
+    expect(st.items.some((it) => it.kind === "user" && it.text === "first message")).toBe(true);
+    const put = lastPut("abcd1234");
+    expect(put?.history.current?.items.some((it) => (it as { text?: string }).text === "first message")).toBe(true);
+    // the conversation kept before is not lost: it goes on (as before B1), and the past is kept
+    expect(put?.history.current?.items.some((it) => (it as { text?: string }).text === "earlier")).toBe(true);
+    expect((put!.history.past as { id: string }[]).map((c) => c.id)).toEqual(["older"]);
+  });
+
+  test("a turn quicker than the history read: the stored conversation never replaces the live one", async () => {
+    historyDelay = 400;
+    turnDelay = 10;
+    selectThread("bbbb2222");
+    await useAgent.getState().send("quick one");
+    await wait(1200);
+    const st = useAgent.getState();
+    expect(st.items.some((it) => it.kind === "user" && it.text === "quick one")).toBe(true);
+    expect(lastPut("bbbb2222")?.history.current?.items.length).toBeGreaterThan(0);
+    expect(lastPut("bbbb2222")?.history.past.length).toBe(1);
+  });
+
+  test("the history arriving under a live conversation adds to its past and never replaces it", async () => {
+    historyDelay = 300;
+    useExplorer.setState({ snapshot: { ...snap, rootDir: "/q" } as Snapshot });
+    await wait(20);
+    // something is going on in Main of /q before its history read lands
+    useAgent.setState((s) => ({ items: [...s.items, { kind: "user", text: "live" }] }));
+    await wait(600);
+    const st = useAgent.getState();
+    expect(st.items.map((it) => (it as { text?: string }).text)).toEqual(["live"]);
+    expect(st.historyFor).toBe("/q");
+    expect(st.past.map((c) => c.id)).toEqual(["old", "older"]);
+    useExplorer.setState({ snapshot: snap });
+    await wait(50);
+  });
+
+  test("a turn sent to a thread in the background never saves an empty past over its history", async () => {
+    historyDelay = 30;
+    turnDelay = 30;
+    puts.length = 0;
+    selectThread("main");
+    await wait(200);
+    // a thread never shown, sent to from elsewhere (the agent loop's target)
+    useThreads.setState((s) => ({ byProject: { ...s.byProject, "/p": { ...s.byProject["/p"]!, list: [...threads, { id: "cccc3333", rootDir: "/p", title: "V", createdAt: "", isolated: false }] } } }));
+    await useAgent.getState().send("in the back", { target: { root: "/p", thread: "cccc3333" } });
+    await wait(900);
+    const put = lastPut("cccc3333");
+    expect(put?.history.current?.items.some((it) => (it as { text?: string }).text === "in the back")).toBe(true);
+    expect(put?.history.past.length).toBe(1);
+  });
+
+  test("a switch of thread saves the conversation going away at once, not the one coming in (S7)", async () => {
+    historyDelay = 10;
+    selectThread("abcd1234");
+    await wait(100);
+    puts.length = 0;
+    useAgent.setState((s) => ({ items: [...s.items, { kind: "note", text: "last words" }] }));
+    selectThread("main");
+    const put = lastPut("abcd1234");
+    expect(put?.history.current?.items.some((it) => (it as { text?: string }).text === "last words")).toBe(true);
+    await wait(800);
+    // and the panel's timer never saved Main's conversation under the thread's name
+    expect(puts.filter((p) => p.thread === "abcd1234").length).toBe(1);
+  });
+
+  test("the agent loop stays with the thread it started in when another is shown (S6)", async () => {
+    historyDelay = 10;
+    turnDelay = 150;
+    selectThread("abcd1234");
+    await wait(100);
+    agentBodies.length = 0;
+    const loop = runLoop({ until: { kind: "review", agent: "reviewer" }, max: 2 }, "loop task");
+    await wait(30);
+    selectThread("main"); // switched away while the loop's first turn runs
+    await loop;
+    expect(agentBodies.length).toBe(2); // the work turn, then the review
+    expect(agentBodies.map((b) => b.thread)).toEqual(["abcd1234", "abcd1234"]);
+    expect(useAgent.getState().items.some((it) => it.kind === "loop")).toBe(false);
+    selectThread("abcd1234");
+    expect(useAgent.getState().items.filter((it) => it.kind === "loop").length).toBeGreaterThan(1);
+  });
+
+  test("the file watcher holds back while any thread works in the folder, not only the one shown (S5)", async () => {
+    turnDelay = 300;
+    selectThread("abcd1234");
+    await wait(50);
+    const main = useAgent.getState().send("main works", { target: { root: "/p", thread: "main" } });
+    await wait(100);
+    expect(useAgent.getState().running).toBe(false); // the thread on screen isn't working…
+    expect(claudeWorking("/p")).toBe(true); // …Main is, in the same folder
+    expect(claudeWorking("/p/app")).toBe(true);
+    expect(claudeWorking("/elsewhere")).toBe(false);
+    await main;
+    expect(claudeWorking("/p")).toBe(false);
+  });
+
+  test("Manage projects → Remove: the project's live threads listed, refused while Claude works, isolated ones discarded (S9)", async () => {
+    runningNow = [{ root: "/p", thread: "main" }];
+    const busy = await threadsOfProjects(["/p"]);
+    expect(busy.running).toEqual(["/p"]);
+    expect(busy.threads.map((t) => t.id)).toEqual(["abcd1234", "bbbb2222", "dddd4444"]);
+    runningNow = [];
+    const calm = await threadsOfProjects(["/p"]);
+    expect(calm.running).toEqual([]);
+    expect(await discardThreadsOf(calm.threads)).toBe(true);
+    // only the isolated live one goes through Discard (the server's safe path), nothing else
+    expect(finishes).toEqual([{ path: "/p", id: "dddd4444", action: "discard" }]);
+  });
+});

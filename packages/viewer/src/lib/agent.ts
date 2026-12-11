@@ -39,7 +39,6 @@ export interface AgentTurn {
   thread?: string;
   effort?: string;
   instructions?: string;
-  attachments?: string[];
 }
 
 /**
@@ -55,12 +54,24 @@ export const threadHooks = {
   get: (_root: string, _thread: string): AgentState => useAgent.getState(),
   /** A turn ended (the thread's tab may become "done, not seen yet"). */
   ended: (_root: string, _thread: string) => {},
+  /** The folder a thread's turns run in (an isolated thread's worktree: lib/threads.ts). */
+  cwdOf: (root: string, _thread: string): string => root,
   /** AI settings for a turn (lib/aiSettings.ts). */
   settings: (_root: string): { model?: string; effort?: string; instructions?: string } => ({}),
 };
 /** The running turns, by `<root>\n<thread>` (each its own stream: a switch never aborts one). */
 const turns = new Map<string, AbortController>();
 export const turnRunning = (root: string, thread: string) => turns.has(`${root}\n${thread}`);
+const within = (a: string, b: string) => a === b || b.startsWith(a.endsWith("/") ? a : `${a}/`);
+/** Whether any turn runs in `dir` (or a folder inside it, or one it's inside): any thread, on screen or not (S5). */
+export function turnWorkingIn(dir: string): boolean {
+  for (const k of turns.keys()) {
+    const [root, thread] = k.split("\n") as [string, string];
+    const cwd = threadHooks.cwdOf(root, thread);
+    if (within(cwd, dir) || within(dir, cwd)) return true;
+  }
+  return false;
+}
 
 /** Runs one turn; resolves when the stream ends (after `done`). Aborting the signal stops the session. */
 export async function runAgentTurn(turn: AgentTurn, onEvent: (e: AgentEvent) => void, signal?: AbortSignal): Promise<void> {
@@ -348,9 +359,8 @@ export interface SendOverrides {
   resume?: string | null;
   mode?: AgentMode;
   agent?: string;
-  /** Another thread than the one on screen (a preview comment): its events go to it in the background. */
+  /** The thread a turn goes to when it isn't the one on screen (the agent loop's, S6): its events go to it wherever it is. */
   target?: { root: string; thread: string };
-  attachments?: string[];
 }
 
 /** How a turn ended, for the loop. */
@@ -377,7 +387,8 @@ export interface AgentState extends Conversation {
   checkStatus: (refresh?: boolean) => Promise<void>;
   /** Sends a message about the open project: a new session, or the same one continued (`over`: one turn's mode, agent, session). */
   send: (prompt: string, over?: SendOverrides) => Promise<TurnOutcome>;
-  stop: () => Promise<void>;
+  /** Stops the turn of the thread on screen, or of `target` (the agent loop's). */
+  stop: (target?: { root: string; thread: string }) => Promise<void>;
   answer: (id: string, allow: boolean) => Promise<void>;
   /** A new conversation (not while a turn runs). */
   reset: () => void;
@@ -515,32 +526,32 @@ export const useAgent = create<AgentState>((set, get) => ({
   addLoopItem: (item) => set((s) => ({ items: [...s.items, { kind: "loop", ...item }] })),
 
   loadHistory: async (rootDir, thread = "main") => {
-    if (get().running) return; // a turn is going on: its conversation stays (loaded once it ends)
     // what's waiting to be saved goes to its own project first
     if (saveTimer) saveNow();
     const onScreen = () => {
       const k = threadHooks.key();
       return k?.root === rootDir && k.thread === thread;
     };
-    try {
-      const res = await fetch(`/api/agent/history?path=${encodeURIComponent(rootDir)}&thread=${encodeURIComponent(thread)}`);
-      const h = (await res.json()) as AgentHistory;
-      if (get().running || !onScreen()) return;
-      const c = h.current;
-      set({
-        ...EMPTY_CONVERSATION,
-        ...(c ? fromRecord(c) : { conversationId: newId(), startedAt: undefined }),
-        past: h.past ?? [],
-        project: rootDir,
-        historyFor: rootDir,
-        historyThread: thread,
-        viewing: undefined,
-        skillsOff: skillsOffFor(rootDir),
-      });
-    } catch {
-      // the history can't be read: a fresh conversation, saved from now on
-      if (onScreen()) set({ ...EMPTY_CONVERSATION, conversationId: newId(), startedAt: undefined, past: [], project: rootDir, historyFor: rootDir, historyThread: thread, skillsOff: skillsOffFor(rootDir) });
+    const h = await fetchHistory(rootDir, thread);
+    if (!onScreen()) return;
+    const s = get();
+    if (loadedFor(s, rootDir, thread)) return; // a send loaded it first
+    // a conversation already going on (sent before the history arrived): it stays, the kept one goes to the past (B1)
+    if (s.items.length || s.running) {
+      set(mergeKept(s, h, rootDir, thread));
+      if (s.items.length) scheduleSave();
+      return;
     }
+    set({
+      ...EMPTY_CONVERSATION,
+      ...(h.current ? fromRecord(h.current) : { conversationId: newId(), startedAt: undefined }),
+      past: h.past ?? [],
+      project: rootDir,
+      historyFor: rootDir,
+      historyThread: thread,
+      viewing: undefined,
+      skillsOff: skillsOffFor(rootDir),
+    });
   },
 
   setOpen: (open) => {
@@ -568,6 +579,9 @@ export const useAgent = create<AgentState>((set, get) => ({
     // the thread's conversation, on screen (useAgent) or kept in the background (lib/threads.ts)
     const cur = () => threadHooks.get(key.root, key.thread);
     const apply = (fn: (c: AgentState) => Partial<AgentState>) => threadHooks.update(key.root, key.thread, fn);
+    // its kept history first: what this turn writes is saved with it, never over it (B1)
+    await ensureHistory(key.root, key.thread);
+    if (turnRunning(key.root, key.thread)) return stopped;
     if (!cur().startedAt) apply(() => ({ startedAt: new Date().toISOString() }));
     // Claude edits the working tree: a branch or a comparison on screen can't show its edits, so the
     // working tree opens first (its cached snapshot at once) and the diagram follows from there
@@ -581,7 +595,8 @@ export const useAgent = create<AgentState>((set, get) => ({
     const turn = new AbortController();
     turns.set(tk, turn);
     // what's attached, then what's selected on the diagram (unless left out), each once (the panel's thread only)
-    const onScreen = !over.target;
+    const shown = threadHooks.key();
+    const onScreen = !over.target || (shown?.root === key.root && shown.thread === key.thread);
     const selection = useExplorer.getState().selection;
     const selected = !onScreen || get().selectionOff === selectionKey(selection) ? [] : selectionRefs(snapshot, selection, get().refs).slice(0, SELECTION_MAX);
     const refs = onScreen ? [...get().refs, ...selected] : [];
@@ -609,7 +624,6 @@ export const useAgent = create<AgentState>((set, get) => ({
           ...(model ? { model } : {}),
           ...(ai.effort ? { effort: ai.effort } : {}),
           ...(ai.instructions ? { instructions: ai.instructions } : {}),
-          ...(over.attachments?.length ? { attachments: over.attachments } : {}),
           ...(skillsOff.length ? { skillsOff } : {}),
           ...(follow && snapshotName ? { snapshot: snapshotName, baseline: cur().baseline?.id } : {}),
         },
@@ -642,8 +656,8 @@ export const useAgent = create<AgentState>((set, get) => ({
   },
 
   // the server stops the session; the stream then ends by itself (cancelled, done)
-  stop: async () => {
-    const key = threadHooks.key();
+  stop: async (target) => {
+    const key = target?.root ? target : threadHooks.key();
     if (!key) return;
     const turn = turns.get(`${key.root}\n${key.thread}`);
     try {
@@ -816,9 +830,39 @@ export function fromRecord(r: AgentConversationRecord) {
   return { conversationId: r.id, startedAt: r.startedAt, items, sessionId: r.sessionId, baseline: r.baseline, changed: r.changed ?? [], todos: r.todos };
 }
 
+/** Whether a conversation holds its thread's kept history (loaded, so it may be saved over it). */
+export const loadedFor = (c: { historyFor?: string; historyThread?: string }, root: string, thread: string) => c.historyFor === root && (c.historyThread ?? "main") === thread;
+
+/** A thread's kept history (none when it can't be read: a fresh conversation, saved from now on). */
+async function fetchHistory(root: string, thread: string): Promise<AgentHistory> {
+  try {
+    const h = (await (await fetch(`/api/agent/history?path=${encodeURIComponent(root)}&thread=${encodeURIComponent(thread)}`)).json()) as AgentHistory;
+    return { ...(h.current ? { current: h.current } : {}), past: Array.isArray(h.past) ? h.past : [] };
+  } catch {
+    return { past: [] };
+  }
+}
+
+/** The kept history under a live conversation: the live one stays on, the kept one goes to the past. */
+function mergeKept(c: { conversationId: string }, h: AgentHistory, root: string, thread: string): Partial<AgentState> {
+  const kept = h.current && h.current.id !== c.conversationId && h.current.items.length ? [h.current] : [];
+  return { past: [...kept, ...h.past].slice(0, HISTORY_KEPT), historyFor: root, historyThread: thread };
+}
+
+/** Loads a thread's kept history into its conversation (on screen or in the background) unless it's there. */
+export async function ensureHistory(root: string, thread: string): Promise<void> {
+  if (loadedFor(threadHooks.get(root, thread), root, thread)) return;
+  const h = await fetchHistory(root, thread);
+  threadHooks.update(root, thread, (c) => {
+    if (loadedFor(c, root, thread)) return {};
+    if (c.items.length || c.running) return mergeKept(c, h, root, thread);
+    return { ...(h.current ? fromRecord(h.current) : {}), past: h.past, historyFor: root, historyThread: thread };
+  });
+}
+
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
-/** Saves the project's conversations now. */
-function saveNow(keepalive = false) {
+/** Saves the conversation on screen now (a switch of thread or project flushes what's waiting: S7). */
+export function saveNow(keepalive = false) {
   clearTimeout(saveTimer);
   saveTimer = undefined;
   const s = useAgent.getState();
@@ -829,7 +873,11 @@ function saveNow(keepalive = false) {
   void fetch("/api/agent/history", { method: "PUT", headers: { "Content-Type": "application/json" }, body, keepalive: keepalive && body.length < 60_000 }).catch(() => {});
 }
 // a reload (or the window closing) right after a turn: what's waiting is saved on the way out
-if (typeof window !== "undefined") window.addEventListener("pagehide", () => saveTimer && saveNow(true));
+if (typeof window !== "undefined") for (const ev of ["pagehide", "beforeunload"]) window.addEventListener(ev, () => saveTimer && saveNow(true));
+/** Saves now what's waiting to be saved, if anything. */
+export function flushSave(keepalive = false) {
+  if (saveTimer) saveNow(keepalive);
+}
 /** Saves a moment after a change (a turn's events come in bursts). */
 function scheduleSave() {
   clearTimeout(saveTimer);
