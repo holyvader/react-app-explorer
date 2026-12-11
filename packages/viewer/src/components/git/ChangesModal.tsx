@@ -59,8 +59,11 @@ const DIAGRAM_MAX = 160;
 /** What every changed file's changes touch, read once the window opens (and again when the list changes). */
 function useAllChanges(snapshot: Snapshot, status: GitStatus | undefined, open: boolean) {
   const sha = status?.compared?.sha;
-  const files = useMemo(() => status?.files ?? [], [status]);
-  const key = `${snapshot.rootDir}|${sha}|${files.map((f) => `${f.path}:${f.status}:${f.additions}/${f.deletions}`).join(",")}`;
+  // git status is asked again every few seconds and comes back as a new object each time: everything
+  // below follows what it says (the key), not the object, or the views would be redrawn on every poll
+  const key = `${snapshot.rootDir}|${sha}|${(status?.files ?? []).map((f) => `${f.path}:${f.from ?? ""}:${f.status}:${f.additions}/${f.deletions}`).join(",")}`;
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` names what's read
+  const files = useMemo(() => status?.files ?? [], [key]);
   const [loaded, setLoaded] = useState<{ key: string; byFile: Map<string, ChangedElement[]> }>();
   useEffect(() => {
     if (!open || !sha) return;
@@ -119,6 +122,22 @@ function useGitStatusSnapshot(): GitStatus | undefined {
 function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: GraphIndex; status: GitStatus | undefined }) {
   const { files, byFile, changes } = useAllChanges(snapshot, status, true);
   const [scope, setScope] = useState<Scope>({ kind: "all" });
+  // the file of each change: a click on an added or changed element in a view goes to it here
+  // (picked in the left tree, the views narrowed to it), staying in the window
+  const fileOfChange = useMemo(() => {
+    const m = new Map<string, { path: string; isFile: boolean }>();
+    for (const f of files) {
+      const fileNode = fileNodeOf(snapshot, f.path);
+      if (fileNode) m.set(fileNode.id, { path: f.path, isFile: true });
+      for (const e of byFile?.get(f.path) ?? []) m.set(e.node.id, { path: f.path, isFile: false });
+    }
+    return m;
+  }, [files, byFile, snapshot]);
+  const openChange = (id: string) => {
+    const at = fileOfChange.get(id);
+    if (!at) return;
+    setScope(at.isFile ? { kind: "file", path: at.path } : { kind: "el", id, path: at.path });
+  };
   const [view, setView] = usePersistentState<ViewKind>("rae.allChangesView", "diagram");
   // the ids the views are about: every change, a file's, or one element
   const scoped = useMemo(() => {
@@ -171,12 +190,12 @@ function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: Gr
             <div className="rae-allch__note">No scanned element changed here (a deleted file, styles, or a file the scan doesn't read).</div>
           ) : view === "diagram" ? (
             <ReactFlowProvider>
-              <ChangesDiagram snapshot={snapshot} index={index} ids={scoped} changes={changes} />
+              <ChangesDiagram snapshot={snapshot} index={index} ids={scoped} changes={changes} onOpen={openChange} />
             </ReactFlowProvider>
           ) : view === "render" ? (
-            <ChangesRenderTree snapshot={snapshot} index={index} ids={scoped} changes={changes} />
+            <ChangesRenderTree snapshot={snapshot} index={index} ids={scoped} changes={changes} onOpen={openChange} />
           ) : (
-            <ChangesCallTree snapshot={snapshot} index={index} ids={scoped} changes={changes} />
+            <ChangesCallTree snapshot={snapshot} index={index} ids={scoped} changes={changes} onOpen={openChange} />
           )}
         </div>
       </section>
@@ -195,9 +214,14 @@ function ChangedFilesTree({ snapshot, files, byFile, scope, onScope }: { snapsho
     return [...m];
   }, [files]);
   const flip = (k: string) => setClosed((c) => (c.has(k) ? new Set([...c].filter((x) => x !== k)) : new Set([...c, k])));
+  // a change picked from a view: its row brought into sight
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    list.current?.querySelector("[data-on]")?.scrollIntoView({ block: "nearest" });
+  }, [scope]);
   const totals = files.reduce((t, f) => ({ add: t.add + f.additions, del: t.del + f.deletions }), { add: 0, del: 0 });
   return (
-    <div className="rae-tree rae-allch__tree" role="tree" aria-label="Changed files">
+    <div className="rae-tree rae-allch__tree" role="tree" aria-label="Changed files" ref={list}>
       <button type="button" role="treeitem" className="rae-tree__row rae-allch__row" aria-selected={scope.kind === "all"} data-on={scope.kind === "all" || undefined} onClick={() => onScope({ kind: "all" })}>
         <span className="rae-tree__icon">
           <IconFiles size={14} />
@@ -216,7 +240,7 @@ function ChangedFilesTree({ snapshot, files, byFile, scope, onScope }: { snapsho
           </div>
           {of.map((f) => {
             const els = byFile?.get(f.path) ?? [];
-            const isOpen = !closed.has(f.path);
+            const isOpen = !closed.has(f.path) || (scope.kind === "el" && scope.path === f.path);
             const gone = f.status === "deleted";
             const on = scope.kind === "file" && scope.path === f.path;
             return (
@@ -300,6 +324,8 @@ const nodeTypes = { card: CardNode, frame: FrameNode };
 const edgeTypes = { condition: ConditionEdge };
 const NO_REVIEW = new Map();
 const NO_IDS: ReadonlySet<string> = new Set();
+/** Before the first layout (one array: a new one each render would redraw forever). */
+const NOTHING_PLACED: PlacedElement[] = [];
 const BIG_FILE = { lines: Number.POSITIVE_INFINITY, functions: Number.POSITIVE_INFINITY };
 
 /** One hop of relations around the changes (not containment): what they use and what uses them. */
@@ -313,7 +339,7 @@ function neighboursOf(snapshot: Snapshot, index: GraphIndex, ids: ReadonlySet<st
   return [...out];
 }
 
-function ChangesDiagram({ snapshot, index, ids, changes }: { snapshot: Snapshot; index: GraphIndex; ids: ReadonlySet<string>; changes: Map<string, ElementChange> }) {
+function ChangesDiagram({ snapshot, index, ids, changes, onOpen }: { snapshot: Snapshot; index: GraphIndex; ids: ReadonlySet<string>; changes: Map<string, ElementChange>; onOpen: (id: string) => void }) {
   const filter = useRelationFilter({ allGroups: true });
   const [around, setAround] = usePersistentState("rae.allChangesAround", false);
   const colorMode = useColorMode();
@@ -332,26 +358,30 @@ function ChangesDiagram({ snapshot, index, ids, changes }: { snapshot: Snapshot;
     const context = new Set(visible.filter((id) => !changes.has(id)));
     return { graph, context, cut };
   }, [snapshot, index, ids, around, filter, changes, folders, routes]);
-  const [laidOut, setLaidOut] = useState<{ graph: DrawnGraph; placed: PlacedElement[] }>();
+  const scope = `${[...ids].sort().join("|")}|${around}`;
+  const [laidOut, setLaidOut] = useState<{ graph: DrawnGraph; placed: PlacedElement[]; scope: string }>();
   useEffect(() => {
     let live = true;
     if (!graph.elements.length) return;
     layoutOffThread(graph, null, "thorough", layoutMode, "allChanges")
-      .then((placed) => live && setLaidOut({ graph, placed }))
+      .then((placed) => live && setLaidOut({ graph, placed, scope }))
       .catch(() => {
         /* superseded by a newer layout */
       });
     return () => {
       live = false;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `scope` goes with `graph`
   }, [graph, layoutMode]);
-  const placed = useMemo(() => (laidOut?.graph === graph ? laidOut.placed : []), [laidOut, graph]);
+  // until a new layout is ready the last one stays drawn (with its own graph), so nothing blinks
+  const shown = laidOut ?? { graph, placed: NOTHING_PLACED };
+  const placed = shown.placed;
   const zoom = useStore((s) => s.transform[2]);
   const lod = lodOf(zoom);
   const collapse = useMemo(() => collapseFrames(placed, "none"), [placed]);
-  const related = useRelated([], graph);
+  const related = useRelated([], shown.graph);
   const flowNodes = useCanvasNodes({ snapshot, index, placed, filter, showDiff: false, collapse, selection: [], related, bigFile: BIG_FILE, review: NO_REVIEW, appearing: NO_IDS });
-  const edges = useCanvasEdges({ graph, placed, showDiff: false, collapse, related, lod, appearing: NO_IDS });
+  const edges = useCanvasEdges({ graph: shown.graph, placed, showDiff: false, collapse, related, lod, appearing: NO_IDS });
   // marked like a comparison: A / M from the working tree's changes; what's only context is dimmed
   const flowLaid = useMemo<ElementFlowNode[]>(
     () => flowNodes.map((n) => ({ ...n, draggable: true, className: context.has(n.id) && n.type === "card" ? "rae-allch__context" : undefined, data: { ...n.data, change: changes.get(n.id) } }) as ElementFlowNode),
@@ -380,7 +410,8 @@ function ChangesDiagram({ snapshot, index, ids, changes }: { snapshot: Snapshot;
         <LabelsContext.Provider value={zoom >= 1}>
           <EdgeLabelLayer.Provider value={labelLayer}>
             <ReactFlow<ElementFlowNode, Edge>
-              key={`${[...ids].join("|")}|${around}|${placed.length > 0}`}
+              // a new scope fits the view once its first layout is in; a re-layout keeps the view
+              key={laidOut?.scope ?? "none"}
               colorMode={colorMode}
               proOptions={{ hideAttribution: true }}
               nodes={nodes}
@@ -389,6 +420,8 @@ function ChangesDiagram({ snapshot, index, ids, changes }: { snapshot: Snapshot;
               edgeTypes={edgeTypes}
               nodesConnectable={false}
               onNodesChange={onNodesChange}
+              // an added or changed card: go to it (a drag isn't a click)
+              onNodeClick={(_, n) => n.type === "card" && changes.has(n.id) && onOpen(n.id)}
               nodesDraggable
               elementsSelectable={false}
               deleteKeyCode={null}
@@ -421,6 +454,23 @@ function ChangeMark({ change }: { change?: ElementChange }) {
   );
 }
 
+/** A branch's chevron: opens or closes it (the row itself may open the change). */
+function Chevron({ branch, open, onFlip }: { branch: boolean; open: boolean; onFlip: () => void }) {
+  return (
+    <span
+      className="rae-rtree__chev"
+      aria-hidden
+      onClick={(e) => {
+        if (!branch) return;
+        e.stopPropagation();
+        onFlip();
+      }}
+    >
+      {branch ? open ? <IconChevronDown size={13} /> : <IconChevronRight size={13} /> : null}
+    </span>
+  );
+}
+
 const guides = (depth: number) => Array.from({ length: depth }, (_, i) => <span key={i} className="rae-rtree__guide" style={{ left: 16 + i * 18 }} aria-hidden />);
 
 /** A tree cut down to the branches holding one of `ids` (the change and the way down to it); undefined if none. */
@@ -444,7 +494,7 @@ function elementName(n: GraphNode | undefined, id: string): ReactNode {
   return name;
 }
 
-function ChangesRenderTree({ snapshot, index, ids, changes }: { snapshot: Snapshot; index: GraphIndex; ids: ReadonlySet<string>; changes: Map<string, ElementChange> }) {
+function ChangesRenderTree({ snapshot, index, ids, changes, onOpen }: { snapshot: Snapshot; index: GraphIndex; ids: ReadonlySet<string>; changes: Map<string, ElementChange>; onOpen: (id: string) => void }) {
   const filter = useRelationFilter();
   const trees = useMemo(() => {
     const forest = renderForest(snapshot, index, filter.libraries);
@@ -472,13 +522,16 @@ function ChangesRenderTree({ snapshot, index, ids, changes }: { snapshot: Snapsh
         data-change={change}
         data-dim={!ids.has(n.id) || undefined}
         style={{ paddingLeft: 8 + depth * 18 }}
-        title={[el ? displayName(el) : n.id, el?.filePath, conds?.length ? `rendered ${conds.map(formatCondition).join(" ∧ ")}` : undefined].filter(Boolean).join(" · ")}
-        onClick={() => branch && flip(key)}
+        title={[el ? displayName(el) : n.id, el?.filePath, change ? `${change}: click to go to it` : undefined, conds?.length ? `rendered ${conds.map(formatCondition).join(" ∧ ")}` : undefined].filter(Boolean).join(" · ")}
+        data-opens={change ? "" : undefined}
+        onClick={() => (change ? onOpen(n.id) : branch && flip(key))}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && change) onOpen(n.id);
+          else if ((e.key === "ArrowRight" && branch && !isOpen) || (e.key === "ArrowLeft" && branch && isOpen)) flip(key);
+        }}
       >
         {guides(depth)}
-        <span className="rae-rtree__chev" aria-hidden>
-          {branch ? isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} /> : null}
-        </span>
+        <Chevron branch={branch} open={isOpen} onFlip={() => flip(key)} />
         <span className="rae-rtree__line">
           <ChangeMark change={change} />
           {Icon && el?.kind !== "component" && <Icon size={13} className="rae-rtree__icon" aria-hidden />}
@@ -505,7 +558,7 @@ function ChangesRenderTree({ snapshot, index, ids, changes }: { snapshot: Snapsh
 
 const CALL_OPEN_DEPTH = 2;
 
-function ChangesCallTree({ snapshot, index, ids, changes }: { snapshot: Snapshot; index: GraphIndex; ids: ReadonlySet<string>; changes: Map<string, ElementChange> }) {
+function ChangesCallTree({ snapshot, index, ids, changes, onOpen }: { snapshot: Snapshot; index: GraphIndex; ids: ReadonlySet<string>; changes: Map<string, ElementChange>; onOpen: (id: string) => void }) {
   const roots = useMemo(
     () =>
       [...ids]
@@ -524,14 +577,30 @@ function ChangesCallTree({ snapshot, index, ids, changes }: { snapshot: Snapshot
     return n.kind === "component" ? `<${name} />` : n.kind === "hook" || n.kind === "function" || n.kind === "serverAction" ? `${name}()` : name;
   };
   const rows: ReactNode[] = [];
-  const row = (key: string, depth: number, branch: boolean, body: ReactNode, extra?: { change?: ElementChange; title?: string }) => {
+  const row = (key: string, depth: number, branch: boolean, body: ReactNode, extra?: { change?: ElementChange; title?: string; id?: string }) => {
     const open = isOpen(key, depth);
+    // an added or changed element: go to it; anything else opens or closes its branch
+    const opens = extra?.change && extra.id ? extra.id : undefined;
     rows.push(
-      <div key={key} role="treeitem" aria-level={depth + 1} aria-expanded={branch ? open : undefined} tabIndex={0} className="rae-rtree__row rae-calls__row" data-change={extra?.change} style={{ paddingLeft: 8 + depth * 18 } as CSSProperties} title={extra?.title} onClick={() => branch && flip(key)}>
+      <div
+        key={key}
+        role="treeitem"
+        aria-level={depth + 1}
+        aria-expanded={branch ? open : undefined}
+        tabIndex={0}
+        className="rae-rtree__row rae-calls__row"
+        data-change={extra?.change}
+        data-opens={opens ? "" : undefined}
+        style={{ paddingLeft: 8 + depth * 18 } as CSSProperties}
+        title={[extra?.title, opens ? `${extra!.change}: click to go to it` : undefined].filter(Boolean).join(" · ")}
+        onClick={() => (opens ? onOpen(opens) : branch && flip(key))}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && opens) onOpen(opens);
+          else if ((e.key === "ArrowRight" && branch && !open) || (e.key === "ArrowLeft" && branch && open)) flip(key);
+        }}
+      >
         {guides(depth)}
-        <span className="rae-rtree__chev" aria-hidden>
-          {branch ? open ? <IconChevronDown size={13} /> : <IconChevronRight size={13} /> : null}
-        </span>
+        <Chevron branch={branch} open={open} onFlip={() => flip(key)} />
         {body}
       </div>,
     );
@@ -559,7 +628,7 @@ function ChangesCallTree({ snapshot, index, ids, changes }: { snapshot: Snapshot
             <ChangeMark change={change} />
             <span className="rae-calls__dim">{n?.filePath.split("/").pop()}</span>
           </>,
-          { change, title: n?.filePath },
+          { change, title: n?.filePath, id: r.id },
         );
         if (open) r.kids.forEach((k, i) => walk(k, `${key}.${i}`, depth + 1));
         return;
@@ -653,7 +722,7 @@ function ChangesCallTree({ snapshot, index, ids, changes }: { snapshot: Snapshot
           {n.filePath} · calls {tree.rows.length} · called by {callers.length}
         </span>
       </>,
-      { change, title: n.filePath },
+      { change, title: n.filePath, id: n.id },
     );
     if (!open) return;
     tree.rows.forEach((r, j) => walk(r, `${key}.${j}`, 1));
@@ -676,7 +745,7 @@ function ChangesCallTree({ snapshot, index, ids, changes }: { snapshot: Snapshot
               <ChangeMark change={cc} />
               <span className="rae-calls__dim">{cn?.filePath.split("/").pop()}</span>
             </>,
-            { change: cc, title: cn?.filePath },
+            { change: cc, title: cn?.filePath, id: c },
           );
         });
     }

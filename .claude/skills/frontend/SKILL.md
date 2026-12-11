@@ -89,6 +89,21 @@ e2e/agent.ts            the Claude panel end to end against the fake agent (sets
 - **Errors** (`components/errors/`): an `ErrorBoundary` wraps the window (main.tsx, kind `app`: plain CSS, renders even if the design-system provider is what broke), each view (kind `view`) and each side panel (kind `panel`) in App.tsx, with `resetKeys` (the snapshot) and ways out from `RECOVERY` (recovery.ts: rescan; reset = forget that view's `rae.*` keys and reload on the diagram). "Clear user data" is `clearUserData()` in lib/storage.ts (also writes the desktop server's copy at once). Errors outside rendering become a notice (lib/uncaughtErrors.ts). A new view or panel gets its own boundary and a `RECOVERY` entry listing its keys.
 - **Code view tabs are project-relative paths** (`projectFile` in lib/codeFiles.ts): `openCode` turns an absolute path inside the project into a relative one and refuses one outside; tabs restored from `rae.codeTabs:<root>` go through the same filter. Every `/api/code/*` call answers 400 for an absolute or `..` path, so never put one in a tab. API helpers check the answer's shape (`fetchFormatter` throws on `{error}`, the caller falls back) rather than casting `res.json()`.
 
+## Navigation stays in its UI context
+- A click inside a self-contained UI context (a dialog such as Show all changes, a panel, a view's own
+  tree) navigates **within that context**: it picks, scopes, reveals or scrolls there. It never closes
+  the dialog, never switches the main view, and never opens the Code view or changes the main
+  diagram's selection, unless the user asked for that. Example: in the Show all changes dialog
+  (components/git/ChangesModal.tsx), clicking an added / changed element in its Call tree, Render
+  tree or Diagram picks it in the dialog's own changed-files tree and narrows the views to it.
+- Leaving the context (an "Open in Code" or "Show on the diagram" jump) is a separate, explicit action
+  with its own control, never what a plain click does.
+
+## When the request is unclear, ask
+- If a request can be read in more than one way (for example "take me there": where?), ask the user
+  which one they mean before building it, rather than guessing and shipping the guess. A one-line
+  question costs less than a PR built on the wrong reading.
+
 ## Toolbar
 - **The title bar** (`Toolbar.tsx`, 38px, an IDE's): left the mark, the folder switcher (borderless, name + chevron; ⌘O in its tooltip, no Kbd chip), git; middle the **command center** (a search-field look-alike: quick open, ⌘P); right Claude, Settings. The view tabs are not there: they're the first tabs of every view's editor tab strip (below). No undo / redo there: they undo diagram changes only, so they're in the diagram's status bar.
 - **Quick open is the window's** (`views/QuickOpen.tsx`, mounted in App): ⌘P / ⌘T / ⌘⇧O / ⌃G open `CodePalette` (fixed under the title bar's middle) in **every view**; the Code view no longer handles those keys. A pick shows in the view you're in (`reach`: Code opens the file at the line; another view `openLinked`s the element / file); a line opens Code. The file for `@` / ⌃G outside Code: the element shown's. A view switch closes a picker left open.

@@ -172,3 +172,8 @@
 /* drawn for context, not changed */
 .rae-allch__diagram .react-flow__node.rae-allch__context { opacity: 0.5; }
 .rae-rtree__row[data-dim] .rae-rtree__name { color: var(--chakra-colors-fg-muted); font-weight: 400; }
+/* an added or changed row opens its diff */
+.rae-allch .rae-rtree__row[data-opens] { cursor: pointer; }
+.rae-allch .rae-rtree__row[data-opens]:hover .rae-rtree__name,
+.rae-allch .rae-rtree__row[data-opens]:hover .rae-calls__name { text-decoration: underline; text-underline-offset: 3px; }
+.rae-allch__diagram .react-flow__node-card { cursor: pointer; }
