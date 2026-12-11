@@ -293,6 +293,8 @@ try {
   {
     await page.evaluate(() => {
       const s = (window as any).__rae.getState();
+      // from a known diagram, so both additions below are steps of their own (earlier checks may have shown them)
+      s.hideNodes(["components/TodoItem.tsx#TodoItem", "components/Header.tsx#Header"]);
       s.addNodes(["components/TodoItem.tsx#TodoItem"], { select: "components/TodoItem.tsx#TodoItem" });
       s.addNodes(["components/Header.tsx#Header"]);
       s.undo();
