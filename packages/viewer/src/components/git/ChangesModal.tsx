@@ -18,6 +18,7 @@ import { KIND_META } from "../../lib/kinds.tsx";
 import { useGitStatus } from "../../lib/gitStatus.ts";
 import { usePersistentState } from "../../lib/settings.ts";
 import { useExplorer, useRelationFilter } from "../../store.ts";
+import { RelationFilters } from "../canvas/CanvasChrome.tsx";
 import { useCanvasEdges } from "../canvas/edges.ts";
 import { EdgeLabelLayer } from "../canvas/edgeLabelLayer.ts";
 import { useCanvasNodes, useRelated } from "../canvas/nodes.ts";
@@ -27,6 +28,7 @@ import { NodeIcon } from "../NodeIcon.tsx";
 import { CardNode } from "../nodes/CardNode.tsx";
 import { FrameNode } from "../nodes/FrameNode.tsx";
 import type { ElementFlowNode } from "../nodes/types.ts";
+import { ChangesCode } from "./ChangesCode.tsx";
 import "../canvas.css";
 import "../picker/picker.css";
 import "../views/views.css";
@@ -39,13 +41,15 @@ import "./git.css";
  * project as last read and marked A / M like a comparison:
  *   Diagram     the changed declarations in their files, drawn and laid out as the diagram draws
  *               a comparison (its cards, its layout in its mode; cards can be dragged here),
- *               optionally with what they use and what uses them, unchanged ones dimmed;
+ *               optionally with what they use and what uses them, unchanged ones dimmed; the
+ *               relations it draws follow the diagram's own filter (the same RelationFilters button);
  *   Render tree every entry point's render tree cut down to the branches that reach a change;
- *   Call tree   what each changed component, hook or function calls, and who calls it.
+ *   Call tree   what each changed component, hook or function calls, and who calls it;
+ *   Code        the files' diffs, each in its own box (ChangesCode.tsx).
  * Nothing here edits, selects on the main diagram or moves the main view.
  */
 
-type ViewKind = "diagram" | "render" | "calls";
+type ViewKind = "diagram" | "render" | "calls" | "code";
 type Scope = { kind: "all" } | { kind: "file"; path: string } | { kind: "el"; id: string; path: string };
 
 const LETTER: Record<GitStatusFile["status"], string> = { modified: "M", added: "A", untracked: "U", deleted: "D", renamed: "R" };
@@ -168,6 +172,7 @@ function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: Gr
               { value: "diagram", label: "Diagram" },
               { value: "render", label: "Render tree" },
               { value: "calls", label: "Call tree" },
+              { value: "code", label: "Code" },
             ]}
           />
           <span className="rae-allch__scope" title="What the view shows: pick a file or an element on the left">
@@ -186,6 +191,14 @@ function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: Gr
             </div>
           ) : !files.length ? (
             <div className="rae-allch__note">No changes.</div>
+          ) : view === "code" ? (
+            <ChangesCode
+              rootDir={snapshot.rootDir}
+              sha={status!.compared!.sha}
+              files={scope.kind === "all" ? files : files.filter((f) => f.path === scope.path)}
+              element={scope.kind === "el" ? snapshot.nodes[scope.id] : undefined}
+              onPickFile={(path) => setScope({ kind: "file", path })}
+            />
           ) : !scoped.size ? (
             <div className="rae-allch__note">No scanned element changed here (a deleted file, styles, or a file the scan doesn't read).</div>
           ) : view === "diagram" ? (
@@ -340,7 +353,8 @@ function neighboursOf(snapshot: Snapshot, index: GraphIndex, ids: ReadonlySet<st
 }
 
 function ChangesDiagram({ snapshot, index, ids, changes, onOpen }: { snapshot: Snapshot; index: GraphIndex; ids: ReadonlySet<string>; changes: Map<string, ElementChange>; onOpen: (id: string) => void }) {
-  const filter = useRelationFilter({ allGroups: true });
+  // the main diagram's relation filter, shared: hiding a relation here hides it there too
+  const filter = useRelationFilter();
   const [around, setAround] = usePersistentState("rae.allChangesAround", false);
   const colorMode = useColorMode();
   // drawn and laid out as the diagram draws a comparison: each change in its file's frame (folders
@@ -404,6 +418,7 @@ function ChangesDiagram({ snapshot, index, ids, changes, onOpen }: { snapshot: S
         <label className="rae-allch__check" title="Also draw what the changed elements use and what uses them (dimmed)">
           <input type="checkbox" checked={around} onChange={(e) => setAround(e.target.checked)} /> Show what they use and what uses them
         </label>
+        <RelationFilters />
         {cut && <span className="rae-allch__dim">First {DIAGRAM_MAX} of {ids.size} changes: pick a file on the left for the rest</span>}
       </div>
       <LodContext.Provider value={lod}>

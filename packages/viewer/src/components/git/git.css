@@ -177,3 +177,21 @@
 .rae-allch .rae-rtree__row[data-opens]:hover .rae-rtree__name,
 .rae-allch .rae-rtree__row[data-opens]:hover .rae-calls__name { text-decoration: underline; text-underline-offset: 3px; }
 .rae-allch__diagram .react-flow__node-card { cursor: pointer; }
+
+/* Show all changes → Code (ChangesCode.tsx): each file's diff in its own rounded box */
+.rae-allch__code { padding: 12px 14px 24px; display: flex; flex-direction: column; gap: 14px; }
+.rae-allch__file { flex-shrink: 0; border: 1px solid var(--chakra-colors-border); border-radius: 10px; overflow: clip; background: var(--chakra-colors-bg-panel, var(--chakra-colors-bg)); }
+.rae-allch__file-head { all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 8px; padding: 8px 12px; cursor: pointer; background: var(--chakra-colors-bg-subtle); border-bottom: 1px solid var(--chakra-colors-border); position: sticky; top: 0; z-index: 1; }
+.rae-allch__file-head:hover { background: var(--chakra-colors-bg-muted); }
+.rae-allch__file-head:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); outline-offset: -1.5px; }
+.rae-allch__file-head > svg { color: var(--chakra-colors-fg-subtle); flex-shrink: 0; }
+.rae-allch__file-name { font: 600 calc(13px * var(--rae-text-scale, 1))/1.2 var(--chakra-fonts-mono); }
+.rae-allch__file-name[data-change="added"] { color: var(--chakra-colors-diff-added-fg); }
+.rae-allch__file-name[data-change="changed"] { color: var(--chakra-colors-diff-changed-fg); }
+.rae-allch__file-name[data-change="removed"] { color: var(--chakra-colors-diff-removed-fg); text-decoration: line-through; }
+.rae-allch__file-dir, .rae-allch__file-el { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: calc(11.5px * var(--rae-text-scale, 1)) var(--chakra-fonts-mono); color: var(--chakra-colors-fg-subtle); }
+.rae-allch__file-el { color: var(--chakra-colors-fg-muted); }
+.rae-allch__file .rae-scm__counts { margin-left: auto; }
+.rae-allch__file-note { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); }
+/* the box has the border and the corners: the diff inside fills it and grows with it (the list scrolls) */
+.rae-cdiff.rae-allch__file-code { border: 0; border-radius: 0; max-height: none; overflow-x: auto; overflow-y: visible; }
