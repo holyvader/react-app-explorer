@@ -353,13 +353,37 @@ try {
   await panel().getByRole("button", { name: /^Allow/ }).first().click();
   await until(async () => (await stateOf("Fix header")) === "done", 8000);
   check((await stateOf("Fix header")) === "done", `F2.3.b Allow → done (${Date.now() - t0}ms)`);
+  // F2.3.f two threads sleeping, a third asking, rae-sleep running: answering and listing stay quick
+  await threadTab("Main").click();
+  await say("[[sleep 6000]]");
+  await threadTab("Fix header").click();
+  await say("[[sleep 6000]]");
+  await newThread("Ask first");
+  await say("[[bash ls]]");
+  await until(async () => (await stateOf("Ask first")) === "needs-input", 8000);
+  await shot("threads");
+  const sleeping = (await page.evaluate(() => (window as any).__raeScripts.getState().runs["rae-sleep"]?.summary.status)) === "running";
+  const working = (await stateOf("Main")) === "working" && (await stateOf("Fix header")) === "working";
+  const t1 = Date.now();
+  await panel().getByRole("button", { name: /^Allow/ }).first().click();
+  await until(async () => (await stateOf("Ask first")) === "done", 3000);
+  const allowMs = Date.now() - t1;
+  const t2 = Date.now();
+  await threadsOf(next);
+  const listMs = Date.now() - t2;
+  check(working && sleeping && (await stateOf("Ask first")) === "done" && allowMs < 1000 && listMs < 1000, `F2.3.f with two threads sleeping and rae-sleep running, Allow completes in ${allowMs}ms and GET /api/threads in ${listMs}ms (working=${working} rae-sleep=${sleeping})`);
+  await until(async () => (await api<{ running?: unknown[] }>("api/agent")).running?.length === 0, 10000);
   await page.evaluate((m) => (window as any).__raeAgent.getState().setMode(m), prevMode);
+  await threadTab("Fix header").click();
   // F2.2.c a turn goes on across a project switch
   await say("[[sleep 3000]] [[write a.txt]]");
   await until(async () => (await stateOf("Fix header")) === "working", 5000);
   await projTab("react-app").click();
   await until(async () => (await root()) === react, 5000);
-  await page.waitForTimeout(3500);
+  // F1.2.c the background project's tab says Claude is working there
+  await until(async () => (await projTab("next-app").getAttribute("data-claude")) === "working", 2000);
+  check((await projTab("next-app").getAttribute("data-claude")) === "working", `F1.2.c next-app's tab says working while react-app is on screen (${await projTab("next-app").getAttribute("data-claude")})`);
+  await page.waitForTimeout(3000);
   await projTab("next-app").click();
   await until(async () => (await root()) === next, 5000);
   await openPanel();
