@@ -1,11 +1,15 @@
 import { ActionIconButton, Button, ContextMenu, type MenuEntry, Select, Spinner } from "@rae/design-system";
-import { IconBack, IconForward, IconInspect, IconPlay, IconRestart, IconViewPreview } from "@rae/design-system/icons";
-import type { PreviewFromPage, PreviewItem, PreviewToPage, Snapshot } from "@rae/schema";
+import { IconBack, IconClose, IconDownload, IconForward, IconInspect, IconPlay, IconRestart, IconScreenshot, IconViewPreview } from "@rae/design-system/icons";
+import { motionMs } from "@rae/design-system/motion";
+import type { PreviewFromPage, PreviewItem, PreviewMark, PreviewShotStep, PreviewToPage, Snapshot } from "@rae/schema";
+import { type ShotAnswer, type ShotPage, shotName, takeShot } from "../../lib/previewShot.ts";
 import { useAgent } from "../../lib/agent.ts";
 import { freshOnScreen } from "../../lib/followClaude.ts";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { checkerAnswers } from "../../lib/codeEditor.ts";
-import { CHANGE_LETTER, CHANGE_WORD, changeOf, sourceOf } from "../../lib/diff.ts";
+import { CHANGE_LETTER, CHANGE_WORD, changeOf, isComparison, sourceOf } from "../../lib/diff.ts";
+import { changedInWorkingTree, type ElementChange } from "../../lib/changedElements.ts";
+import { useGitStatus } from "../../lib/gitStatus.ts";
 import { crumbsOf, marksOf, matchItems, type RouteContext, routeAt } from "../../lib/preview.ts";
 import { PreviewCrumbs } from "./PreviewCrumbs.tsx";
 import { isInstall, useScripts } from "../../lib/scripts.ts";
@@ -72,9 +76,60 @@ function pageUrlOf(target: string, path: string): string | undefined {
   }
 }
 
-/** A component's right-click menu on the page: the shared element menu, DevTools' Inspect first. */
-function previewMenu(id: string): MenuEntry[] {
-  return elementMenu(id, { own: [{ type: "item", value: "inspect", label: "Inspect", icon: <IconInspect size={14} />, onSelect: () => selectInInspector(id) }] });
+/** A component's right-click menu on the page: the shared element menu, DevTools' Inspect first, then Screenshot ▸. */
+function previewMenu(id: string, screenshot: MenuEntry): MenuEntry[] {
+  return elementMenu(id, { own: [{ type: "item", value: "inspect", label: "Inspect", icon: <IconInspect size={14} />, onSelect: () => selectInInspector(id) }, screenshot] });
+}
+
+/** Puts a PNG on the clipboard as soon as it's made (handed over now, while the click still counts). */
+function copyPng(png: Promise<Blob>): Promise<boolean> {
+  try {
+    return navigator.clipboard.write([new ClipboardItem({ "image/png": png })]).then(
+      () => true,
+      () => false,
+    );
+  } catch {
+    return Promise.resolve(false);
+  }
+}
+
+/** A screenshot just taken (its picture, copied or not), or why it couldn't be. */
+type ShotResult = { url: string; name: string; what: string; width: number; height: number; cut: boolean; copied: boolean } | { error: string };
+
+/** Over the page's corner after a screenshot: what was taken, copied or not, Save. */
+function ShotToast({ shot, onClose, onHold }: { shot: ShotResult; onClose: () => void; onHold: () => void }) {
+  if ("error" in shot)
+    return (
+      <div className="rae-preview__shot" role="status" onPointerEnter={onHold}>
+        <div className="rae-preview__shot-text">
+          <strong>Couldn't take the screenshot</strong>
+          <span>{shot.error}</span>
+        </div>
+        <ActionIconButton label="Close" icon={<IconClose />} size="2xs" onClick={onClose} />
+      </div>
+    );
+  const save = () => {
+    const a = document.createElement("a");
+    a.href = shot.url;
+    a.download = shot.name;
+    a.click();
+  };
+  return (
+    <div className="rae-preview__shot" role="status" onPointerEnter={onHold}>
+      <img className="rae-preview__shot-img" src={shot.url} alt="" />
+      <div className="rae-preview__shot-text">
+        <strong>{shot.copied ? "Copied to the clipboard" : "Screenshot taken"}</strong>
+        <span>
+          {shot.what} · {shot.width} × {shot.height}
+          {shot.cut ? " · cut at the bottom (too tall)" : ""}
+        </span>
+      </div>
+      <Button size="xs" variant="outline" onClick={save}>
+        <IconDownload size={13} /> Save
+      </Button>
+      <ActionIconButton label="Close" icon={<IconClose />} size="2xs" onClick={onClose} />
+    </div>
+  );
 }
 
 /**
@@ -118,7 +173,14 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   // route parameters a proxy fills in that the URL doesn't show (name → value), kept per project
   const [hidden, setHidden] = usePersistentState<Record<string, string>>(`rae.hiddenParams:${root}`, {});
   const routeCtx = useMemo<RouteContext>(() => ({ hidden, lang: page.lang }), [hidden, page.lang]);
-  const [menu, setMenu] = useState<{ id: string; at: { x: number; y: number } }>();
+  // a component's menu (`id`: its element, `inst`: that instance on the page), or the bar's Screenshot menu (no id)
+  const [menu, setMenu] = useState<{ id?: string; inst?: number; at: { x: number; y: number } }>();
+  const [shot, setShot] = useState<ShotResult>();
+  const [shooting, setShooting] = useState(false);
+  const shotTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  /** The page's answers to screenshot steps, by request. */
+  const shotReqs = useRef(new Map<number, (a: ShotAnswer) => void>());
+  const shotReq = useRef(0);
   // the component under the pointer while picking: the diagram's tooltip over it (window coordinates)
   const [tip, setTip] = useState<TipState | null>(null);
   // where the frame starts (a reload starts where the page is); the page's own navigation doesn't touch it
@@ -204,7 +266,10 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
         // a right-click on a component: its menu, where it was (the frame's point in the window)
         const nodeId = matchedRef.current.get(m.id);
         const r = frame.current.getBoundingClientRect();
-        if (nodeId) setMenu({ id: nodeId, at: { x: r.left + m.x, y: r.top + m.y } });
+        if (nodeId) setMenu({ id: nodeId, inst: m.id, at: { x: r.left + m.x, y: r.top + m.y } });
+      } else if (m.type === "shot") {
+        shotReqs.current.get(m.req)?.(m);
+        shotReqs.current.delete(m.req);
       }
     };
     addEventListener("message", onMessage);
@@ -229,6 +294,103 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
   useEffect(() => {
     send({ rae: "preview", type: "select", ids: shownIds });
   }, [shownIds]);
+
+  // ── screenshots (lib/previewShot.ts): copied to the clipboard, Save on the toast ──
+  // "What has changed": a comparison's (or Claude's) changed components, as the page marks them; on
+  // the working tree, what the Changes view lists (against HEAD or the base branch)
+  const git = useGitStatus((g) => (g.dir === root ? g.status : undefined));
+  const wtSha = !snapshot.diff && !isComparison(snapshot) && !snapshot.commit ? git?.compared?.sha : undefined;
+  const wtKey = wtSha && git?.files.length ? `${snapshot.createdAt}|${wtSha}|${git.files.map((f) => `${f.path}:${f.status}:${f.additions}/${f.deletions}`).join(",")}` : undefined;
+  const [wt, setWt] = useState<{ key: string; changes: Map<string, ElementChange> }>();
+  useEffect(() => {
+    if (!wtKey || !wtSha || !git || !active) return;
+    let live = true;
+    void changedInWorkingTree(snapshot, wtSha, git.files).then((changes) => live && setWt({ key: wtKey, changes }));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `wtKey` names everything read
+  }, [wtKey, active]);
+  const wtChanges = wt && wt.key === wtKey ? wt.changes : undefined;
+  const changeMarks = useMemo<PreviewMark[]>(() => {
+    if (snapshot.diff) return marks.filter((m) => m.change);
+    if (!wtChanges) return [];
+    return [...matched].flatMap(([id, n]) => {
+      const change = wtChanges.get(n);
+      return change ? [{ id, label: snapshot.nodes[n]?.name ?? "", change }] : [];
+    });
+  }, [snapshot, marks, matched, wtChanges]);
+  const shotPage: ShotPage = {
+    frame: () => frame.current,
+    step: (step: PreviewShotStep) =>
+      new Promise<ShotAnswer>((resolve, reject) => {
+        const req = ++shotReq.current;
+        shotReqs.current.set(req, resolve);
+        send({ rae: "preview", type: "shot", req, ...step });
+        setTimeout(() => shotReqs.current.delete(req) && reject(new Error("the page didn't answer")), 10000);
+      }),
+  };
+  const showShot = (next: ShotResult | undefined) => {
+    clearTimeout(shotTimer.current);
+    setShot((old) => {
+      if (old && "url" in old) URL.revokeObjectURL(old.url);
+      return next;
+    });
+    if (next) shotTimer.current = setTimeout(() => showShot(undefined), 12000);
+  };
+  const shoot = (what: "view" | "page" | "ids", label: string, opts: { ids?: number[]; outline?: PreviewMark[] } = {}) => {
+    if (shooting) return;
+    setShooting(true);
+    setTip(null);
+    showShot(undefined);
+    useExplorer.getState().notify(undefined);
+    let made: (b: Blob) => void = () => {};
+    let failed: (e: unknown) => void = () => {};
+    const png = new Promise<Blob>((res, rej) => {
+      made = res;
+      failed = rej;
+    });
+    png.catch(() => undefined);
+    const copied = copyPng(png);
+    takeShot(shotPage, what, { ids: opts.ids, outline: opts.outline, settleMs: motionMs("popover") + 80 })
+      .then(async (s) => {
+        made(s.blob);
+        showShot({ url: URL.createObjectURL(s.blob), name: shotName(root.split(/[\\/]/).pop() || "app", path, label), what: label, width: s.width, height: s.height, cut: s.cut, copied: await copied });
+      })
+      .catch((e: Error) => {
+        failed(e);
+        showShot({ error: e.name === "NotAllowedError" ? "The capture was cancelled (the tab wasn't shared)." : e.message });
+      })
+      .finally(() => setShooting(false));
+  };
+  /** Screenshot ▸ — `on`: the component right-clicked (its instance on the page). */
+  const screenshotMenu = (on?: { inst: number; id: string }): MenuEntry => {
+    const nameOf = (id: string) => snapshot.nodes[id]?.name ?? "component";
+    const changedIds = changeMarks.map((m) => m.id);
+    // the element shown in the details, when it's on the page and isn't the one right-clicked (its first instance)
+    const selected = shown && shownIds.length && !(on && shownIds.includes(on.inst)) ? shownIds[0] : undefined;
+    const this_: MenuEntry[] = on ? [{ type: "item", value: "shot-this", label: `Component: ${nameOf(on.id)}`, onSelect: () => shoot("ids", nameOf(on.id), { ids: [on.inst] }) }] : [];
+    const selectedEntry: MenuEntry | undefined =
+      selected !== undefined && shown
+        ? { type: "item", value: "shot-selected", label: `Selected: ${nameOf(shown)}`, onSelect: () => shoot("ids", nameOf(shown), { ids: [selected] }) }
+        : on
+          ? undefined
+          : { type: "item", value: "shot-selected", label: "Selected component", hint: "none on the page", disabled: true, onSelect: () => {} };
+    return {
+      type: "submenu",
+      value: "screenshot",
+      label: "Screenshot",
+      icon: <IconScreenshot size={14} />,
+      disabled: shooting || !proxyUrl,
+      entries: [
+        { type: "item", value: "shot-view", label: "Visible area", onSelect: () => shoot("view", "Visible area") },
+        { type: "item", value: "shot-page", label: "Whole page", onSelect: () => shoot("page", "Whole page") },
+        ...this_,
+        selectedEntry,
+        { type: "item", value: "shot-changed", label: "What has changed", hint: changedIds.length ? `${changedIds.length}` : "nothing on the page", disabled: !changedIds.length, onSelect: () => shoot("ids", "Changes", { ids: changedIds, outline: changeMarks }) },
+      ].filter((e): e is MenuEntry => !!e),
+    };
+  };
   useEffect(() => {
     if (!shown) return;
     const ids = [...matchedRef.current].filter(([, n]) => n === shown || snapshot.nodes[n]?.moduleId === shown).map(([id]) => id);
@@ -338,6 +500,16 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
           aria-pressed={inspect}
           onClick={() => setInspect(!inspect)}
         />
+        <ActionIconButton
+          label={shooting ? "Taking a screenshot…" : "Screenshot: the visible area, the whole page, the selected component or what has changed"}
+          icon={<IconScreenshot />}
+          size="2xs"
+          disabled={!proxyUrl || shooting}
+          onClick={(e) => {
+            const b = e.currentTarget.getBoundingClientRect();
+            setMenu({ at: { x: b.left, y: b.bottom + 4 } });
+          }}
+        />
         <Select
           label="Outline: which components are named on the page"
           size="xs"
@@ -410,7 +582,13 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       <div className="rae-preview__tip">
         <NodeTooltip tip={active ? tip : null} snapshot={snapshot} index={index ?? undefined} onOpenDiff={() => {}} onPointerEnter={() => {}} onPointerLeave={() => {}} />
       </div>
-      <ContextMenu at={active ? (menu?.at ?? null) : null} onClose={() => setMenu(undefined)} title={menu ? <ElementMenuTitle id={menu.id} /> : undefined} entries={menu ? previewMenu(menu.id) : []} />
+      <ContextMenu
+        at={active ? (menu?.at ?? null) : null}
+        onClose={() => setMenu(undefined)}
+        title={menu?.id ? <ElementMenuTitle id={menu.id} /> : undefined}
+        entries={!menu ? [] : menu.id ? previewMenu(menu.id, screenshotMenu(menu.inst !== undefined ? { inst: menu.inst, id: menu.id } : undefined)) : (screenshotMenu() as { entries: MenuEntry[] }).entries}
+      />
+      {active && shot && <ShotToast shot={shot} onClose={() => showShot(undefined)} onHold={() => clearTimeout(shotTimer.current)} />}
     </div>
   );
 }

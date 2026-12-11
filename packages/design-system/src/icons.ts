@@ -104,6 +104,7 @@ export {
   Tags as IconLabels,
   Pencil as IconEdit,
   Download as IconDownload,
+  Camera as IconScreenshot,
   Monitor as IconSystem,
   Repeat as IconRepeat,
   ClipboardList as IconPlan,

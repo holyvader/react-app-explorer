@@ -52,3 +52,10 @@ button.rae-crumbs__param:focus-visible { outline: 2px solid var(--sel); outline-
 .rae-preview__empty--mark { position: relative; padding: 0; }
 .rae-preview__scripts { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; max-width: 420px; }
 .rae-preview__branch { display: inline-flex; align-items: center; height: 22px; padding: 0 8px; border-radius: 4px; flex-shrink: 0; white-space: nowrap; font-family: var(--chakra-fonts-mono); font-size: calc(11.5px * var(--rae-text-scale, 1)); color: var(--chakra-colors-diff-added-fg); background: color-mix(in srgb, var(--chakra-colors-diff-added-fg) 12%, transparent); }
+
+/* after a screenshot (PreviewView.tsx ShotToast): its picture, copied or not, Save */
+.rae-preview__shot { position: absolute; right: 14px; bottom: 14px; z-index: 20; display: flex; align-items: center; gap: 10px; max-width: min(440px, calc(100% - 28px)); padding: 8px 8px 8px 10px; border: 1px solid var(--chakra-colors-border); border-radius: 8px; background: var(--chakra-colors-panel-bg); box-shadow: 0 6px 24px rgba(0, 0, 0, .22); font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--fg); }
+.rae-preview__shot-img { width: 56px; height: 40px; object-fit: cover; object-position: top; border-radius: 4px; border: 1px solid var(--chakra-colors-border); background: #fff; flex-shrink: 0; }
+.rae-preview__shot-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rae-preview__shot-text strong { font-weight: 600; }
+.rae-preview__shot-text span { color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

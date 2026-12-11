@@ -41,6 +41,10 @@ export function raePreviewHook(viewers: string[]): void {
   /** The hover last told the viewer (id and box), so it's said once per change. */
   let hoverSaid = "";
   let lastSent = "";
+  /** While the viewer takes a screenshot: the only marks drawn (the changed components' outlines, or none). */
+  let capture: Map<number, { label: string; change?: string }> | undefined;
+  /** The screenshot under way: the scroll to go back to, the fixed / sticky elements hidden after its first slice. */
+  let shot: { x: number; y: number; hid: { el: HTMLElement; was: string; prio: string }[]; hiding: boolean; keep: Node[]; timer: ReturnType<typeof setTimeout> } | undefined;
 
   // only the viewers that started the proxy hear from this page, and only they are listened to
   const post = (msg: Record<string, unknown>) => {
@@ -246,10 +250,15 @@ export function raePreviewHook(viewers: string[]): void {
       painting = false;
       mount();
       const drawn: { id: number; mark?: { label: string; change?: string }; kind: "mark" | "hover" | "flash" | "selected" }[] = [];
-      for (const [id, mark] of marks) if (insts.has(id) && !selected.has(id) && (labels === "all" || (labels === "changed" && mark.change))) drawn.push({ id, mark, kind: "mark" });
-      for (const id of selected) if (insts.has(id) && id !== hover) drawn.push({ id, mark: marks.get(id), kind: "selected" });
-      if (flash && flash.until > Date.now()) for (const id of flash.ids) if (insts.has(id)) drawn.push({ id, mark: marks.get(id), kind: "flash" });
-      if (hover !== undefined && insts.has(hover)) drawn.push({ id: hover, mark: marks.get(hover), kind: "hover" });
+      if (capture) {
+        // a screenshot: the outlines it asked for (whatever Outline says), or nothing
+        for (const [id, mark] of capture) if (insts.has(id) && mark.change) drawn.push({ id, mark, kind: "mark" });
+      } else {
+        for (const [id, mark] of marks) if (insts.has(id) && !selected.has(id) && (labels === "all" || (labels === "changed" && mark.change))) drawn.push({ id, mark, kind: "mark" });
+        for (const id of selected) if (insts.has(id) && id !== hover) drawn.push({ id, mark: marks.get(id), kind: "selected" });
+        if (flash && flash.until > Date.now()) for (const id of flash.ids) if (insts.has(id)) drawn.push({ id, mark: marks.get(id), kind: "flash" });
+        if (hover !== undefined && insts.has(hover)) drawn.push({ id: hover, mark: marks.get(hover), kind: "hover" });
+      }
       const boxes: HTMLElement[] = [];
       // tags of boxes starting at the same corner (a layout and its first child) go side by side
       const placed: { l: number; r: number; t: number }[] = [];
@@ -395,6 +404,93 @@ export function raePreviewHook(viewers: string[]): void {
     { capture: true },
   );
 
+  // ── screenshots ──────────────────────────────────────────────────────────────────────────────────
+  // The viewer captures the window; this side says where things are, scrolls a tall region slice by
+  // slice, and hides what shouldn't be in the picture (the hover / selection marks; fixed and sticky
+  // elements after the first slice, so a header isn't repeated down a whole-page shot).
+  const viewport = () => ({ w: document.documentElement.clientWidth || innerWidth, h: document.documentElement.clientHeight || innerHeight });
+  const pageHeight = () => Math.max((document.scrollingElement ?? document.documentElement).scrollHeight, viewport().h);
+  /** Two frames painted (the marks, a scroll), then a moment for what a scroll loads. */
+  const settle = () => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(done, 80))));
+  const jump = (x: number, y: number) => scrollTo({ left: x, top: y, behavior: "instant" as ScrollBehavior });
+  /** Hides fixed and sticky elements, but not one holding or inside what's being taken (`keep`: a sticky header itself). */
+  const hideFixed = (keep: Node[]) => {
+    if (!shot || shot.hiding) return;
+    shot.hiding = true;
+    for (const el of document.querySelectorAll<HTMLElement>("body *")) {
+      if (el === (host as Element) || keep.some((n) => el.contains(n) || n.contains(el))) continue;
+      const pos = getComputedStyle(el).position;
+      if (pos !== "fixed" && pos !== "sticky") continue;
+      shot.hid.push({ el, was: el.style.getPropertyValue("visibility"), prio: el.style.getPropertyPriority("visibility") });
+      el.style.setProperty("visibility", "hidden", "important");
+    }
+  };
+  const endShot = () => {
+    if (!shot) return;
+    clearTimeout(shot.timer);
+    for (const h of shot.hid) h.el.style.setProperty("visibility", h.was, h.prio);
+    jump(shot.x, shot.y);
+    shot = undefined;
+    capture = undefined;
+    paint();
+  };
+  const shotStep = async (m: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    if (m.op === "begin") {
+      endShot();
+      // never left half done if the viewer goes away mid-shot
+      shot = { x: scrollX, y: scrollY, hid: [], hiding: false, keep: [], timer: setTimeout(endShot, 30000) };
+      const outline = Array.isArray(m.outline) ? (m.outline as { id: unknown; label: unknown; change: unknown }[]) : [];
+      capture = new Map(
+        outline
+          .filter((x) => typeof x?.id === "number" && (x.change === "added" || x.change === "changed"))
+          .map((x) => [x.id as number, { label: String(x.label ?? ""), change: x.change as string }]),
+      );
+      hover = undefined;
+      flash = undefined;
+      paint();
+      await settle();
+      const v = viewport();
+      let region: { x: number; y: number; w: number; h: number } | undefined;
+      if (m.what === "page") region = { x: scrollX, y: 0, w: v.w, h: pageHeight() };
+      else if (m.what === "ids") {
+        let l = Infinity;
+        let t = Infinity;
+        let r = -Infinity;
+        let b = -Infinity;
+        for (const id of Array.isArray(m.ids) ? m.ids : []) {
+          const inst = typeof id === "number" ? insts.get(id) : undefined;
+          if (inst) shot.keep.push(...hostsOf(inst));
+          const box = inst && rectOf(inst);
+          if (!box) continue;
+          l = Math.min(l, box.left);
+          t = Math.min(t, box.top);
+          r = Math.max(r, box.right);
+          b = Math.max(b, box.bottom);
+        }
+        // the outlines' tags sit above their boxes
+        const pad = capture.size ? { side: 3, top: 18 } : { side: 0, top: 0 };
+        const x0 = Math.max(l - pad.side, 0) + scrollX;
+        const x1 = Math.min(r + pad.side, v.w) + scrollX;
+        const y0 = Math.max(t - pad.top + scrollY, 0);
+        const y1 = Math.min(b + pad.side + scrollY, pageHeight());
+        if (l !== Infinity && x1 > x0 && y1 > y0) region = { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+        // components, not what floats over them (a sticky header, a chat bubble)
+        hideFixed(shot.keep);
+        await settle();
+      } else region = { x: scrollX, y: scrollY, w: v.w, h: v.h };
+      return { region, scroll: { x: scrollX, y: scrollY }, view: v };
+    }
+    if (m.op === "scroll" && shot) {
+      if (!m.first) hideFixed(shot.keep);
+      jump(shot.x, typeof m.y === "number" ? m.y : scrollY);
+      await settle();
+      return { scroll: { x: scrollX, y: scrollY }, view: viewport() };
+    }
+    endShot();
+    await settle();
+    return { scroll: { x: scrollX, y: scrollY }, view: viewport() };
+  };
+
   // ── the viewer's answers ─────────────────────────────────────────────────────────────────────────
   addEventListener("message", (e) => {
     if (e.source !== window.parent || !viewers.includes(e.origin)) return;
@@ -411,6 +507,9 @@ export function raePreviewHook(viewers: string[]): void {
       labels = m.labels === "all" || m.labels === "none" ? m.labels : "changed";
       if (!inspect) hover = undefined;
       paint();
+    } else if (m.type === "shot" && typeof m.req === "number") {
+      const req = m.req;
+      void shotStep(m).then((answer) => post({ type: "shot", req, ...answer }));
     } else if (m.type === "history") {
       history.go(m.go === -1 ? -1 : 1);
     } else if (m.type === "select") {
