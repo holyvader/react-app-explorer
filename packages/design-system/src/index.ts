@@ -54,6 +54,7 @@ export { ContextMenu, type ContextMenuProps, type MenuEntry } from "./components
 export { ShortcutList, type Shortcut } from "./components/ShortcutList.tsx";
 export { Popover, type PopoverProps } from "./components/Popover.tsx";
 export { CodeToken, type CodeTokenKind, Eyebrow, KindTile, TagChip } from "./components/Kind.tsx";
+export { type DotState, StateDot, type StateDotProps } from "./components/StateDot.tsx";
 export { tokenVar } from "./tokens.ts";
 export { SegmentedControl, type SegmentOption, SegmentedToggles, type ToggleItem, ToolGroup } from "./components/Toggles.tsx";
 export { ProgressBar, type ProgressBarProps } from "./components/ProgressBar.tsx";

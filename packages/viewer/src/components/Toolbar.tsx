@@ -1,6 +1,8 @@
 import { keyHint } from "../lib/keymap.ts";
 import { ActionIconButton, Box, BrandMark, Flex, Kbd, Spinner, Text, textPx, ToolGroup, Tooltip } from "@rae/design-system";
 import { FolderSwitcher } from "./FolderSwitcher.tsx";
+import { ProjectTabs } from "./ProjectTabs.tsx";
+import { useOpenProjects } from "../lib/openProjects.ts";
 import { GitControls } from "./git/GitControls.tsx";
 import { IconAgent, IconSearch } from "@rae/design-system/icons";
 import { openPalette } from "../lib/codeEditor.ts";
@@ -28,6 +30,7 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
   // a quiet refresh in the background: a small note instead of the progress card
   const updating = useExplorer((s) => !!s.scan?.quiet && (s.scan.phase === "structure" || s.scan.phase === "types"));
   const hasProject = useExplorer((s) => !!s.snapshot);
+  const openCount = useOpenProjects((s) => s.order.length);
 
   return (
     <Flex align="center" gap="2" pl="3" pr="2" h="38px" flexShrink={0} minW="0" bg="panel.bg" borderBottomWidth="1px" borderColor="border">
@@ -40,7 +43,7 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
           </Text>
         </Flex>
         <Divider />
-        <FolderSwitcher list={list} onScanPath={onScanPath} onBrowse={onScan} onManage={onManageSnapshots} />
+        <ProjectTabs switcher={<FolderSwitcher list={list} onScanPath={onScanPath} onBrowse={onScan} onManage={onManageSnapshots} compact={openCount > 1} />} />
         <GitControls />
         {updating && (
           <Tooltip content="Reading the latest changes in the background: they show when it's done">

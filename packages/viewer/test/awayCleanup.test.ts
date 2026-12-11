@@ -31,7 +31,7 @@ describe("a closed comparison's exported commits", () => {
     let cur: Snapshot | undefined = cmp(A, B);
     let kept: Snapshot | undefined;
     let fire = () => {};
-    const stop = watchAway(() => cur, () => kept, (fn) => ((fire = fn), () => {}));
+    const stop = watchAway(() => cur, () => [kept], (fn) => ((fire = fn), () => {}));
     // ⌃⇧G home: kept, nothing deleted
     kept = cur;
     cur = home;

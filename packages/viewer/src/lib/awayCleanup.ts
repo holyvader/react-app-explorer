@@ -20,12 +20,13 @@ export function exportedShas(s: Snapshot | undefined): string[] {
 /** How long a closed comparison's trees wait (its cancelled read lets go of them first). */
 const SETTLE_MS = 1500;
 
-export function watchAway(current: () => Snapshot | undefined, kept: () => Snapshot | undefined, subscribe: (fn: () => void) => () => void): () => void {
+/** `kept`: every snapshot something still holds (the parked / home pair, every open project's slot: A3). */
+export function watchAway(current: () => Snapshot | undefined, kept: () => (Snapshot | undefined)[], subscribe: (fn: () => void) => () => void): () => void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   /** Commits of the comparisons seen open, to delete once they close. */
   const seen = new Set<string>();
   const check = () => {
-    const open = [current(), kept()];
+    const open = [current(), ...kept()];
     const held = new Set(open.flatMap(exportedShas));
     for (const sha of held) seen.add(sha);
     const gone = [...seen].filter((sha) => !held.has(sha));
@@ -33,7 +34,7 @@ export function watchAway(current: () => Snapshot | undefined, kept: () => Snaps
       for (const sha of gone) seen.delete(sha);
       setTimeout(() => {
         // opened again meanwhile: kept
-        const now = new Set([current(), kept()].flatMap(exportedShas));
+        const now = new Set([current(), ...kept()].flatMap(exportedShas));
         const shas = gone.filter((sha) => !now.has(sha));
         if (shas.length) void fetch("/api/git/trees/remove", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ shas }) }).catch(() => {});
       }, SETTLE_MS);

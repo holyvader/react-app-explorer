@@ -140,6 +140,142 @@ try {
   check(status.fake === true, "F0 the fake agent answers");
   check((await root()) === next, `F0 next-app is open (${await root()})`);
   // ── sections are appended below as the features land ──
+
+  // ── Area 1: several projects ───────────────────────────────────────────────────────────────────
+  const tablist = () => page.getByRole("tablist", { name: "Open projects" });
+  const projTab = (name: string) => tablist().getByRole("tab", { name: new RegExp(`^${name}`) });
+  check((await tablist().count()) === 0 && (await page.getByRole("button", { name: /^Folder: .*next-app/ }).count()) === 1, "F1.2.d one project: no tablist, one button named after it");
+  // the diagram: two elements added, one undone; Code: a file with unsaved text
+  await page.evaluate(() => {
+    const s = (window as any).__rae.getState();
+    s.addNodes(["components/TodoItem.tsx#TodoItem"]);
+    s.addNodes(["components/Header.tsx#Header"], { select: "components/Header.tsx#Header" });
+    s.undo();
+  });
+  await page.evaluate(() => (window as any).__rae.getState().setViewMode("code"));
+  await page.evaluate(() => (window as any).__raeCode.openCode({ file: "components/TodoItem.tsx", line: 1, col: 1 }));
+  await page.locator(".cm-content").first().waitFor({ timeout: 10000 });
+  await page.locator(".cm-content").first().click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.type("// x\n");
+  await page.waitForTimeout(400);
+  const snapA = await store<{ visible: string[]; past: number; sel?: string }>("({ visible: s.visible, past: s.past.length, sel: s.selectedId })");
+  const codeA = await page.evaluate(() => { const c = (window as any).__raeCodeStore.getState(); return { tabs: c.tabs, active: c.active, dirty: c.dirty }; });
+  check(!!codeA.dirty["components/TodoItem.tsx"], "F1.1.a the edited file is unsaved before the switch");
+  // open react-app through ⌘O → pick
+  await page.keyboard.press("Control+o");
+  const sw = page.getByRole("dialog", { name: "Switch folder" });
+  await sw.waitFor();
+  await sw.getByText("react-app", { exact: true }).first().click();
+  await until(async () => (await root()) === react, 15000);
+  await settle();
+  check((await root()) === react, "F1.1 react-app opened from the folder switcher");
+  check((await tablist().getByRole("tab").count()) === 2, "F1.2.a two project tabs");
+  check((await projTab("react-app").getAttribute("aria-selected")) === "true", "F1.2.a the active tab is aria-selected");
+  check((await projTab("next-app").getAttribute("data-unsaved")) === "true", "F1.2.b next-app's tab says unsaved");
+  await shot("project-tabs");
+  // back to next-app: nothing fetched, nothing lost
+  let mark = requests.length;
+  let loadingSeen = false;
+  const watchLoading = setInterval(() => void page.locator("[data-loading-screen]").count().then((n) => n && (loadingSeen = true)).catch(() => {}), 30);
+  await projTab("next-app").click();
+  await until(async () => (await root()) === next, 5000);
+  await page.waitForTimeout(300);
+  clearInterval(watchLoading);
+  const after = requests.slice(mark);
+  check(!after.some((r) => /\/api\/snapshots\/[^?]+\.json/.test(r) || r.includes("/api/agent/history")), `F1.1.b the switch back fetched no snapshot and no history (${after.filter((r) => r.includes("/api/snapshots/") || r.includes("history")).join(", ")})`);
+  check(!loadingSeen, "F1.1.b no loading screen");
+  const snapB = await store<{ visible: string[]; past: number; sel?: string }>("({ visible: s.visible, past: s.past.length, sel: s.selectedId })");
+  const codeB = await page.evaluate(() => { const c = (window as any).__raeCodeStore.getState(); return { tabs: c.tabs, active: c.active, dirty: c.dirty }; });
+  check(JSON.stringify(snapA) === JSON.stringify(snapB), `F1.1.a diagram, undo and selection kept (${JSON.stringify(snapA)} vs ${JSON.stringify(snapB)})`);
+  check(JSON.stringify(codeA) === JSON.stringify(codeB), `F1.1.a Code tabs, active tab and dirty kept (${JSON.stringify(codeB)})`);
+  await page.waitForTimeout(500);
+  check((await page.locator(".cm-content").first().innerText()).includes("// x"), "F1.1.a the editor's text still has // x");
+  // ⌃Tab with the editor focused: switches, no tab character typed
+  await page.locator(".cm-content").first().click();
+  const textBefore = await page.locator(".cm-content").first().innerText();
+  await page.keyboard.press("Control+Tab");
+  await until(async () => (await root()) === react, 3000);
+  check((await root()) === react, "F1.3.c ⌃Tab switches the project");
+  await page.keyboard.press("Control+Tab");
+  await until(async () => (await root()) === next, 3000);
+  await page.waitForTimeout(300);
+  check((await page.locator(".cm-content").first().innerText()) === textBefore, "F1.3.c …and inserts no tab in the file");
+  // ⌘2 is still a view
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Control+2");
+  await page.waitForTimeout(200);
+  check((await root()) === next && (await store<string>("s.viewMode")) !== "code", `F1.3.d Ctrl+2 switches the view, not the project (${await store<string>("s.viewMode")})`);
+  // the palette: Switch Project
+  await page.keyboard.press("Control+Shift+P");
+  await page.keyboard.type("Switch Project", { delay: 5 });
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Enter");
+  await until(async () => (await root()) === react, 3000);
+  check((await root()) === react, "F1.3.b ⌘⇧P → Switch Project: react-app");
+  await projTab("next-app").click();
+  await until(async () => (await root()) === next, 3000);
+  // close with unsaved files: a confirm names the file; Cancel keeps everything
+  await projTab("next-app").hover();
+  await tablist().getByRole("button", { name: "Close next-app" }).click({ force: true });
+  const confirm = page.getByRole("dialog", { name: "Close next-app?" });
+  await confirm.waitFor({ timeout: 3000 }).catch(() => {});
+  check((await confirm.innerText().catch(() => "")).includes("components/TodoItem.tsx"), "F1.2.b closing asks, naming the unsaved file");
+  await confirm.getByRole("button", { name: "Cancel" }).click();
+  await page.waitForTimeout(200);
+  check((await tablist().getByRole("tab").count()) === 2 && (await root()) === next, "F1.2.b Cancel leaves everything as it was");
+  // F1.1.d a comparison kept for ⌃⇧G survives a round trip to another project
+  {
+    await page.evaluate((dir) => (window as any).__raeProjects.read(dir, { diff: { base: "main~1", head: "main" } }), next);
+    await until(async () => !!(await store<boolean>("!!s.snapshot?.diff")), 30000);
+    await settle();
+    check(await store<boolean>("!!s.snapshot?.diff"), "F1.1.d a comparison is open in next-app");
+    await page.keyboard.press("Control+Shift+G");
+    await until(async () => !(await store<boolean>("!!s.snapshot?.diff")), 5000);
+    mark = requests.length;
+    await projTab("react-app").click();
+    await page.waitForTimeout(2600);
+    await projTab("next-app").click();
+    await page.waitForTimeout(300);
+    const parked = await page.evaluate(() => !!(window as any).__raeWorkspace.getState().parked);
+    check(parked, "F1.1.d parked is set after the round trip");
+    check(!requests.slice(mark).some((r) => r.includes("/api/git/trees/remove")), "F1.1.d no trees/remove during the round trip");
+    await page.keyboard.press("Control+Shift+G");
+    await until(async () => !!(await store<boolean>("!!s.snapshot?.diff")), 5000);
+    check(await store<boolean>("!!s.snapshot?.diff && Object.keys(s.snapshot.nodes).length > 0"), "F1.1.d ⌃⇧G shows the comparison again with its nodes");
+    await page.keyboard.press("Control+Shift+G");
+    await until(async () => !(await store<boolean>("!!s.snapshot?.diff")), 5000);
+  }
+  // F1.4.a a script keeps running in the background; the console is as it was
+  {
+    await page.evaluate(() => (window as any).__raeScripts.getState().run("rae-sleep"));
+    await until(async () => (await page.evaluate(() => (window as any).__raeScripts.getState().runs["rae-sleep"]?.summary.status)) === "running", 5000);
+    const id = await page.evaluate(() => (window as any).__raeScripts.getState().runs["rae-sleep"]?.summary.id);
+    await projTab("react-app").click();
+    await page.waitForTimeout(500);
+    await projTab("next-app").click();
+    await page.waitForTimeout(800);
+    const back = await page.evaluate(() => (window as any).__raeScripts.getState().runs["rae-sleep"]?.summary);
+    check(back?.id === id && back?.status === "running", `F1.4.a the console lists the same run, still running (${back?.id} ${back?.status})`);
+  }
+  // F1.4.b a change on disk while away is read on return, quietly
+  {
+    await projTab("react-app").click();
+    await page.waitForTimeout(300);
+    writeFileSync(join(next, "components/LateAdded.tsx"), "export function LateAdded() { return <div />; }\n");
+    await page.waitForTimeout(2100);
+    await projTab("next-app").click();
+    let quietSeen = false;
+    const got = await until(async () => {
+      if (await store<boolean>("!!s.scan?.quiet")) quietSeen = true;
+      return await store<boolean>("!!s.snapshot.nodes['components/LateAdded.tsx']");
+    }, 8000);
+    check(got, "F1.4.b the new component is in the snapshot after the switch back");
+    check(quietSeen && (await page.locator("[data-loading-screen]").count()) === 0, "F1.4.b read quietly, no loading screen");
+  }
+  // F1.1.f a reload keeps both tabs and the active one
+  await open();
+  check((await tablist().getByRole("tab").count()) === 2 && (await root()) === next, `F1.1.f after a reload both tabs are back and next-app is active (${await root()})`);
   // @@SECTIONS@@
 } catch (e) {
   fail(`stopped: ${(e as Error).stack ?? e}`);

@@ -8,6 +8,8 @@ import { showSideView } from "./sideViews.ts";
 import { MOD, VIEWS } from "./views.tsx";
 import { canFlip, flipWorkspace, isAway } from "./workspace.ts";
 import { useExplorer } from "../store.ts";
+import { closeProject, nextProject, switchTo, useOpenProjects } from "./openProjects.ts";
+import { projectName } from "./paths.ts";
 
 /**
  * The command palette's commands (⌘⇧P, or `>` in quick open; VS Code's): what the window can do,
@@ -50,6 +52,15 @@ export function listCommands(): Command[] {
     ...(useExplorer.getState().beside ? [{ id: "beside.close", label: "View: Close the Side View", run: () => useExplorer.getState().setBeside(undefined) }] : []),
     { id: "claude", label: "Claude: Open Chat", keys: keyHint("claude"), run: () => useAgent.getState().setOpen(!useAgent.getState().open) },
     { id: "claude.follow", label: "Claude: Follow Claude edits", detail: useAgent.getState().follow ? "on" : "off", run: () => useAgent.getState().setFollow(!useAgent.getState().follow) },
+    // the open projects (F1.3): the browser keeps ⌃Tab for itself, so the palette always switches
+    ...(() => {
+      const { order, mru, active } = useOpenProjects.getState();
+      const nextUp = nextProject(order, mru, active, 1);
+      return [
+        ...order.filter((r) => r !== active).map((r) => ({ id: `project.switch.${r}`, label: `Switch Project: ${projectName(r)}`, detail: r, ...(r === nextUp ? { keys: keyHint("switchProject") } : {}), run: () => void switchTo(r) })),
+        ...(active ? [{ id: "project.close", label: "Close Project", detail: projectName(active), run: () => void closeProject(active) }] : []),
+      ];
+    })(),
     { id: "settings", label: "Preferences: Open Settings", keys: `${MOD},`, run: () => useExplorer.getState().setSettingsOpen(true) },
     // every theme, built in and custom: type "theme" to switch
     ...(() => {

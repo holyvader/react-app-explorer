@@ -84,9 +84,14 @@ async function follow(id: string, gen: number, onText: (text: string) => void): 
     }
   } catch {
     /* stopped, or the page going away */
+  } finally {
+    if (follower === abort) follower = undefined;
   }
   return ended;
 }
+
+/** Run this branch holds a log stream now (A28: the Scripts console then polls instead of opening a second one). */
+export const branchFollowing = () => !!follower;
 
 /** Clones, installs and starts the commit the open comparison (or branch view) shows. */
 export async function runBranch(s: Snapshot): Promise<void> {

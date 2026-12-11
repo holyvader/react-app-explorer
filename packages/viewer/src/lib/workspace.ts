@@ -52,11 +52,12 @@ const EXPLORER_KEYS = [
   "impactOpen",
   "impactFor",
 ] as const;
-const CODE_KEYS = ["tabs", "active", "other", "side", "pinned", "caret", "past", "future", "closed", "diff", "dirty", "problems", "conflict", "closing"] as const;
+// `root` too (A1): restored before the explorer's snapshot, so `loadProject` sees its own root and keeps the tabs and unsaved flags
+const CODE_KEYS = ["root", "tabs", "active", "other", "side", "pinned", "caret", "past", "future", "closed", "diff", "dirty", "problems", "conflict", "closing"] as const;
 
 type ExplorerState = ReturnType<typeof useExplorer.getState>;
 type CodeState = ReturnType<typeof useCodeEditor.getState>;
-interface Stash {
+export interface Stash {
   explorer: Pick<ExplorerState, (typeof EXPLORER_KEYS)[number]>;
   code: Pick<CodeState, (typeof CODE_KEYS)[number]>;
   /** Its files changed on disk while away: read again on the way back. */
@@ -75,8 +76,8 @@ let parked: Stash | undefined;
  */
 export const useWorkspace = create<{ home?: { rootDir: string; name?: string; branch?: string }; parked?: { label: string; compare: boolean } }>(() => ({}));
 
-const stash = (): Stash => ({ explorer: pick(useExplorer.getState(), EXPLORER_KEYS), code: pick(useCodeEditor.getState(), CODE_KEYS), stale: false });
-const restore = (w: Stash) => {
+export const stash = (): Stash => ({ explorer: pick(useExplorer.getState(), EXPLORER_KEYS), code: pick(useCodeEditor.getState(), CODE_KEYS), stale: false });
+export const restore = (w: Stash) => {
   useCodeEditor.setState({ ...w.code, results: undefined, peek: undefined, palette: undefined, rename: undefined });
   useExplorer.setState({ ...w.explorer, menu: null, pending: undefined, focusId: undefined, fitIds: undefined, viewFocus: undefined });
 };
@@ -109,9 +110,14 @@ export const markHomeStale = () => {
 export function beforeLoad(next: Snapshot, name: string): boolean {
   const st = useExplorer.getState();
   const cur = st.snapshot;
+  // another project: the one on screen keeps everything in its slot (lib/openProjects.ts, A27)
+  if (cur && cur.rootDir !== next.rootDir && leaveHook) {
+    leaveHook(cur.rootDir);
+    return false;
+  }
   if (isAway(next)) {
-    // a new comparison replaces the one kept for ⌃⇧G
-    if (parked) park(undefined);
+    // a new comparison of this project replaces the one kept for ⌃⇧G (another project's stays in its slot)
+    if (parked && parked.explorer.snapshot?.rootDir === next.rootDir) park(undefined);
     if (!home && cur && !isAway(cur) && cur.rootDir === next.rootDir) enter();
     else if (home && home.explorer.snapshot?.rootDir !== next.rootDir) drop();
     return false;
@@ -125,6 +131,37 @@ export function beforeLoad(next: Snapshot, name: string): boolean {
   exitWorkspace(next, name);
   return true;
 }
+
+/** The comparison pair of the project on screen (home and parked), carried by its slot (lib/openProjects.ts). */
+export interface Pair {
+  home?: Stash;
+  parked?: Stash;
+  info: ReturnType<typeof useWorkspace.getState>;
+}
+/** Takes the pair out (the module is left empty, tabs persisted again). */
+export function exportPair(): Pair {
+  const pair = { home, parked, info: useWorkspace.getState() };
+  home = undefined;
+  parked = undefined;
+  setTabsPersisted(true);
+  useWorkspace.setState({ home: undefined, parked: undefined });
+  return pair;
+}
+/** Puts a slot's pair back (before its shown workspace is restored). */
+export function importPair(p: Pair | undefined) {
+  home = p?.home;
+  parked = p?.parked;
+  useWorkspace.setState({ home: p?.info.home, parked: p?.info.parked });
+  setTabsPersisted(!home);
+}
+/** The kept home's snapshot of a pair (what the slot still holds). */
+export const pairSnapshots = (p: Pair | undefined) => [p?.home?.explorer.snapshot, p?.parked?.explorer.snapshot];
+
+let leaveHook: ((rootDir: string) => void) | undefined;
+/** lib/openProjects.ts: what to do with the project on screen when another one loads. */
+export const onLeaveProject = (fn: (rootDir: string) => void) => {
+  leaveHook = fn;
+};
 
 function enter() {
   goAway();

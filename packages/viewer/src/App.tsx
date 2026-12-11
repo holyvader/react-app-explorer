@@ -29,7 +29,8 @@ import { viewByKey } from "./lib/views.tsx";
 import { ViewFind } from "./components/views/ViewFind.tsx";
 import { startWatching } from "./lib/watch.ts";
 import { startGitStatus } from "./lib/gitStatus.ts";
-import { beforeLoad, flipWorkspace, isAway, LAST_SNAPSHOT_KEY, parkedSnapshot, useWorkspace } from "./lib/workspace.ts";
+import { beforeLoad, flipWorkspace, homeSnapshot, isAway, LAST_SNAPSHOT_KEY, parkedSnapshot, useWorkspace } from "./lib/workspace.ts";
+import { acceptBackground, isLive, keptSnapshots, nextProject, switchTo, useOpenProjects } from "./lib/openProjects.ts";
 import { watchAway } from "./lib/awayCleanup.ts";
 import { onWorkspaceEscape } from "./lib/leaveWorkspace.ts";
 import { startOutdatedCheck } from "./lib/outdated.ts";
@@ -92,6 +93,10 @@ export function App() {
       try {
         const snap = await fetchSnapshot(file);
         if (seq !== loadSeq.current) return;
+        // a quiet read of a project kept in the background: kept in its slot, not shown (lib/openProjects.ts)
+        if (quiet && acceptBackground(snap, file)) return;
+        // a project kept in a tab opened again from a menu: its slot comes back as it was left
+        if (!quiet && isLive(snap.rootDir) && !isAway(snap) && useExplorer.getState().snapshot?.rootDir !== snap.rootDir) return void switchTo(snap.rootDir);
         // a comparison opens in a workspace of its own (the project kept as it is); the project's
         // working tree again while comparing: back to it as it was (lib/workspace.ts)
         if (beforeLoad(snap, file)) return;
@@ -160,11 +165,12 @@ export function App() {
     () =>
       watchAway(
         () => useExplorer.getState().snapshot,
-        parkedSnapshot,
+        () => keptSnapshots([parkedSnapshot(), homeSnapshot()]),
         (fn) => {
           const a = useExplorer.subscribe((s, p) => s.snapshot !== p.snapshot && fn());
           const b = useWorkspace.subscribe(fn);
-          return () => (a(), b());
+          const c = useOpenProjects.subscribe(fn);
+          return () => (a(), b(), c());
         },
       ),
     [],
@@ -202,6 +208,21 @@ export function App() {
     },
     [load],
   );
+
+  // ⌃Tab / ⌃⇧Tab: the open projects in most-recently-used order, before the editor sees the key (F1.3)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || !e.ctrlKey || e.metaKey || e.altKey) return;
+      const { order, mru, active } = useOpenProjects.getState();
+      const to = nextProject(order, mru, active, e.shiftKey ? -1 : 1);
+      if (!to) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void switchTo(to);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   // ⌘K opens search anywhere (diagram shortcuts live in the Canvas).
   useEffect(() => {
@@ -291,7 +312,7 @@ export function App() {
             <ScanProgress />
             <Notice />
             {loading ? (
-              <Flex h="full" align="center" justify="center">
+              <Flex h="full" align="center" justify="center" data-loading-screen="">
                 <Spinner />
               </Flex>
             ) : !snapshot ? (
