@@ -27,6 +27,7 @@ import { NodeIcon } from "../NodeIcon.tsx";
 import { CardNode } from "../nodes/CardNode.tsx";
 import { FrameNode } from "../nodes/FrameNode.tsx";
 import type { ElementFlowNode } from "../nodes/types.ts";
+import { ChangesCode } from "./ChangesCode.tsx";
 import "../canvas.css";
 import "../picker/picker.css";
 import "../views/views.css";
@@ -41,11 +42,12 @@ import "./git.css";
  *               a comparison (its cards, its layout in its mode; cards can be dragged here),
  *               optionally with what they use and what uses them, unchanged ones dimmed;
  *   Render tree every entry point's render tree cut down to the branches that reach a change;
- *   Call tree   what each changed component, hook or function calls, and who calls it.
+ *   Call tree   what each changed component, hook or function calls, and who calls it;
+ *   Code        the files' diffs, each in its own box (ChangesCode.tsx).
  * Nothing here edits, selects on the main diagram or moves the main view.
  */
 
-type ViewKind = "diagram" | "render" | "calls";
+type ViewKind = "diagram" | "render" | "calls" | "code";
 type Scope = { kind: "all" } | { kind: "file"; path: string } | { kind: "el"; id: string; path: string };
 
 const LETTER: Record<GitStatusFile["status"], string> = { modified: "M", added: "A", untracked: "U", deleted: "D", renamed: "R" };
@@ -168,6 +170,7 @@ function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: Gr
               { value: "diagram", label: "Diagram" },
               { value: "render", label: "Render tree" },
               { value: "calls", label: "Call tree" },
+              { value: "code", label: "Code" },
             ]}
           />
           <span className="rae-allch__scope" title="What the view shows: pick a file or an element on the left">
@@ -186,6 +189,14 @@ function AllChanges({ snapshot, index, status }: { snapshot: Snapshot; index: Gr
             </div>
           ) : !files.length ? (
             <div className="rae-allch__note">No changes.</div>
+          ) : view === "code" ? (
+            <ChangesCode
+              rootDir={snapshot.rootDir}
+              sha={status!.compared!.sha}
+              files={scope.kind === "all" ? files : files.filter((f) => f.path === scope.path)}
+              element={scope.kind === "el" ? snapshot.nodes[scope.id] : undefined}
+              onPickFile={(path) => setScope({ kind: "file", path })}
+            />
           ) : !scoped.size ? (
             <div className="rae-allch__note">No scanned element changed here (a deleted file, styles, or a file the scan doesn't read).</div>
           ) : view === "diagram" ? (
