@@ -7,16 +7,21 @@
 .rae-viewtabs__tab:hover { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-muted); }
 .rae-viewtabs__tab:focus-visible { outline: 2px solid var(--chakra-colors-accent-solid, var(--chakra-colors-blue-solid)); outline-offset: 1px; }
 .rae-viewtabs__tab[data-on] { color: var(--chakra-colors-fg); background: var(--chakra-colors-bg-emphasized); }
-/* in the editor tab strip (`strip`): the views as its first tabs, flat, full height; the current one
-   named, the others an icon (name and key in the tooltip); a rule after them */
-.rae-viewtabs--strip { padding: 0 4px 0 0; gap: 0; background: none; border: 0; border-right: 1px solid var(--chakra-colors-border); border-radius: 0; align-items: stretch; }
-.rae-viewtabs--strip .rae-viewtabs__tab { height: auto; border-radius: 0; padding: 0 9px; color: var(--chakra-colors-fg-subtle); }
-.rae-viewtabs--strip .rae-viewtabs__tab[data-on] { background: none; color: var(--chakra-colors-fg); box-shadow: inset 0 -2px 0 var(--chakra-colors-selection-solid); }
+/* in the editor tab strip (`strip`): the views as a segmented control, not tabs: a rounded inset well
+   with the current view raised as a pill, so the switch never reads as one of the view's own (flat)
+   tabs beside it; the current one named, the others an icon (name and key in the tooltip). D25's
+   one tab shape is for tab strips; this is a switch, like the toolbar's (above). */
+.rae-viewtabs--strip { align-self: center; align-items: stretch; height: calc(26px * var(--rae-text-scale, 1)); margin: 0 10px 0 7px; padding: 2px; gap: 2px; background: var(--chakra-colors-bg-muted); border: 1px solid var(--chakra-colors-border); border-radius: 7px; }
+.rae-viewtabs--strip .rae-viewtabs__tab { height: auto; border-radius: 5px; padding: 0 7px; color: var(--chakra-colors-fg-subtle); }
+.rae-viewtabs--strip .rae-viewtabs__tab:hover { background: var(--chakra-colors-bg-emphasized); }
+.rae-viewtabs--strip .rae-viewtabs__tab[data-on] { padding: 0 9px; background: var(--chakra-colors-panel-bg); color: var(--chakra-colors-fg); box-shadow: 0 1px 2px rgb(0 0 0 / 0.22), 0 0 0 1px var(--chakra-colors-border-emphasized); }
 .rae-viewtabs--strip .rae-viewtabs__tab:not([data-on]) .rae-viewtabs__label { display: none; }
+/* the view's own tabs start after a hairline */
+.rae-viewtabs--strip + .rae-rtree__tablist { border-left: 1px solid var(--chakra-colors-border); }
 /* narrower: only the current view keeps its name */
 @media (max-width: 1599px) {
   .rae-viewtabs__tab:not([data-on]) { padding: 0 8px; }
   .rae-viewtabs__tab:not([data-on]) .rae-viewtabs__label { display: none; }
 }
-/* the view shown beside the main one (store `beside`): marked under its icon; a click swaps the two */
-.rae-viewtabs--strip .rae-viewtabs__tab[data-beside] { color: var(--chakra-colors-fg-muted); box-shadow: inset 0 -2px 0 var(--chakra-colors-border-emphasized); }
+/* the view shown beside the main one (store `beside`): an outlined (not raised) segment; a click swaps the two */
+.rae-viewtabs--strip .rae-viewtabs__tab[data-beside]:not([data-on]) { color: var(--chakra-colors-fg-muted); box-shadow: inset 0 0 0 1px var(--chakra-colors-border-emphasized); }
