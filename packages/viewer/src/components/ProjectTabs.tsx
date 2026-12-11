@@ -8,6 +8,7 @@ import { projectName } from "../lib/paths.ts";
 import { textHash } from "../lib/textHash.ts";
 import { useExplorer } from "../store.ts";
 import "./tabs.css";
+import { useWheelScrollX } from "../lib/wheelScroll.ts";
 
 
 /** Projects with a script running (A7: one GET per open project every 5 s, only while two or more are open). */
@@ -55,6 +56,7 @@ export function ProjectTabs({ switcher }: { switcher: React.ReactNode }) {
   const [closing, setClosing] = useState<string>();
   const strip = useRef<HTMLDivElement>(null);
   const [fade, setFade] = useState<string>();
+  useWheelScrollX(strip);
 
   const unsavedOf = (root: string) => (root === active ? Object.keys(dirty) : (unsavedBg[root] ?? []));
   const stateOf = (root: string) => claude[root] ?? (scripts.has(root) ? ("script" as const) : undefined);
