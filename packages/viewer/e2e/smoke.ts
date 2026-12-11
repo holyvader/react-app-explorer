@@ -502,6 +502,36 @@ await page.locator(".rae-codev").waitFor({ timeout: 5000 }).catch(() => fail("Co
     await row.click({ timeout: 5000 });
     await page.waitForFunction(() => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === "Button.tsx", null, { timeout: 5000 }).catch(() => fail("a Project tree click should open its file in the Code beside"));
     if ((await store<string>("s.viewMode")) !== "calls") fail("the call tree should stay the main view");
+    // …and so does any element picked elsewhere: the one shown (App), Show in · Code,
+    // a render tree row, a row's Show the code (no dialog: it opens in the Code beside)
+    const besideTab = (name: string, why: string) =>
+      page.waitForFunction((n) => document.querySelector(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name")?.textContent === n, name, { timeout: 5000 }).catch(async () => fail(`${why} (shown: ${await page.locator(".rae-codev .rae-rtree__tab[aria-selected=true] .rae-codev__tab-name").textContent()})`));
+    const openFile = (file: string) => page.evaluate((f) => (window as any).__raeCode.openCode({ file: f, line: 1 }), file);
+    await page.evaluate(() => {
+      const st = (window as any).__rae.getState();
+      const app = Object.values(st.snapshot.nodes).find((n: any) => n.kind === "component" && n.name === "App") as { id: string };
+      st.select(undefined);
+      st.inspect(app.id);
+    });
+    await besideTab("App.tsx", "the element shown should open in the Code beside");
+    // (the fixture's App calls nothing of the project's: a call tree row picks through showDetails, as a render tree row does)
+    await openFile("src/main.tsx");
+    await page.getByRole("group", { name: "Show in" }).getByRole("button", { name: "Code", exact: true }).click();
+    await besideTab("App.tsx", "Show in · Code should open the file in the Code beside");
+    if ((await store<string>("s.viewMode")) !== "calls") fail("Show in · Code with Code beside should keep the call tree in front");
+    await pickView("Render tree");
+    if ((await store<string>("s.beside")) !== "code") fail("Code should stay beside the render tree");
+    await openFile("src/App.tsx");
+    await page.getByRole("tree", { name: "Render tree" }).getByRole("treeitem").filter({ hasText: "Button" }).first().click();
+    await besideTab("Button.tsx", "a render tree row should open its file in the Code beside");
+    await openFile("src/App.tsx");
+    // Show the code (a row's code button, an element menu's Show code): as a tree row's would
+    await page.evaluate(() => {
+      const st = (window as any).__rae.getState();
+      st.showCode((Object.values(st.snapshot.nodes) as any[]).find((n) => n.kind === "component" && n.name === "Button").id);
+    });
+    if (await store<unknown>("s.codeView")) fail("Show code with Code beside shouldn't open the code dialog");
+    await besideTab("Button.tsx", "Show code should open in the Code beside");
   }
 }
 await page.evaluate(() => (window as any).__rae.getState().setBeside(undefined));
