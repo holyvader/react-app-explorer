@@ -6,7 +6,7 @@ import { query as sdkQuery, type CanUseTool, type HookCallback, type Options, ty
 import { AGENT_MODES, type AgentEvent, type AgentMode, type AgentStatus, type AgentTodo, type Snapshot } from "@rae/schema";
 import { builtinFor, ENTRY_NAME } from "./agentLibrary.ts";
 import { fakeAgentOn, fakeQuery, INSTRUCTIONS_MARK } from "./fakeAgent.ts";
-import { attachmentsDir, checkAttachments, findThread, resolveThread, THREAD_ID, type ThreadsCtx, updateTip } from "./threads.ts";
+import { findThread, isFinishing, isInside, resolveThread, THREAD_ID, type ThreadsCtx, updateTip } from "./threads.ts";
 import { pickSnapshot, type RefreshResult } from "./refresh.ts";
 import { createBaseline, getBaseline, sessionDiff, type Baseline } from "./sessionDiff.ts";
 import { watchTree } from "./watch.ts";
@@ -98,8 +98,6 @@ export interface AgentRequest {
   effort?: Effort;
   /** The user's extra instructions (AI settings), appended to the system prompt. */
   instructions?: string;
-  /** Screenshots saved for this thread (POST /api/threads/attachment): readable by the turn. */
-  attachments?: string[];
 }
 
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -345,7 +343,6 @@ export interface ResolvedTurn {
   configRoot?: string;
   title?: string;
   isolated: boolean;
-  attachDir?: string;
 }
 
 /**
@@ -371,11 +368,10 @@ export function resolveTurn(req: AgentRequest, ctx?: ThreadsCtx): ResolvedTurn |
     if (!rec || rec.archived) return { error: "No such thread in this project", status: 404 };
     t = rec.isolated && rec.dir ? { root, thread, cwd: realOr(rec.dir), configRoot: root, title: rec.title, isolated: true } : { root, thread, cwd: root, title: rec.title, isolated: false };
   }
-  const bad = checkAttachments(ctx, root, thread, req.attachments);
-  if (bad) return { error: bad, status: 400 };
-  if (req.attachments?.length && ctx) t.attachDir = attachmentsDir(ctx, root, thread);
+  if (thread !== "main" && isFinishing(root, thread)) return { error: "This thread is being finished: no new turn", status: 409 };
   if (sessions.has(keyOf(root, thread))) return { error: "This thread is already working: stop it first", status: 409 };
-  const busy = [...sessions.values()].find((s) => s.dir === t.cwd);
+  // one turn per folder, a folder inside another counted as the same (nested projects: N1)
+  const busy = [...sessions.values()].find((s) => isInside(s.dir, t.cwd) || isInside(t.cwd, s.dir));
   if (busy) return { error: `Claude is already working in ${busy.dir}: stop it first`, status: 409 };
   if (sessions.size >= MAX_RUNNING_TURNS) return { error: `${MAX_RUNNING_TURNS} threads are working: wait for one or stop it`, status: 429 };
   return t;
@@ -662,7 +658,6 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
     // an isolated thread: the project's own settings, hooks, permissions and .mcp.json (the trusted checkout)
     ...(turn.isolated ? { projectConfigRoot: turn.configRoot } : {}),
     ...(turn.title && !req.resume ? { title: turn.title } : {}),
-    ...(turn.attachDir ? { additionalDirectories: [turn.attachDir] } : {}),
     stderr: (line: string) => log(`agent stderr: ${line.trimEnd()}`),
   };
 
@@ -714,8 +709,9 @@ export async function runAgent(req: AgentRequest, emit: (e: AgentEvent) => void,
       else await follower.finish(!session.abort.signal.aborted);
     }
     opts.signal?.removeEventListener("abort", onOuterAbort);
-    sessions.delete(sessionKey);
+    // the tip first, then the session ends: a finish that follows sees the thread's last commit (N10)
     if (turn.isolated && opts.threads) await updateTip(opts.threads, turn.root, turn.thread).catch(() => {});
+    sessions.delete(sessionKey);
     log(`agent: ended after ${Date.now() - t0}ms`);
     emit({ type: "done" });
   }
@@ -736,7 +732,6 @@ export function parseAgentRequest(body: unknown): AgentRequest | { error: string
   if (b.thread !== undefined && (typeof b.thread !== "string" || !THREAD_ID.test(b.thread))) return { error: "thread must be a thread id" };
   if (b.effort !== undefined && !EFFORTS.includes(b.effort as Effort)) return { error: `effort must be one of ${EFFORTS.join(", ")}` };
   if (b.instructions !== undefined && (typeof b.instructions !== "string" || b.instructions.length > INSTRUCTIONS_MAX || b.instructions.includes("\u0000"))) return { error: `instructions must be text of at most ${INSTRUCTIONS_MAX} characters` };
-  if (b.attachments !== undefined && (!Array.isArray(b.attachments) || b.attachments.length > 10 || !b.attachments.every((f) => typeof f === "string" && isAbsolute(f)))) return { error: "attachments must be up to 10 absolute paths" };
   if (b.skillsOff !== undefined && (!Array.isArray(b.skillsOff) || b.skillsOff.length > 100 || !b.skillsOff.every((n) => typeof n === "string" && ENTRY_NAME.test(n)))) return { error: "skillsOff must be up to 100 skill names" };
   return {
     path: b.path,
@@ -751,7 +746,6 @@ export function parseAgentRequest(body: unknown): AgentRequest | { error: string
     ...(b.thread ? { thread: b.thread as string } : {}),
     ...(b.effort ? { effort: b.effort as Effort } : {}),
     ...(typeof b.instructions === "string" && b.instructions.trim() ? { instructions: b.instructions } : {}),
-    ...((b.attachments as string[] | undefined)?.length ? { attachments: b.attachments as string[] } : {}),
   };
 }
 

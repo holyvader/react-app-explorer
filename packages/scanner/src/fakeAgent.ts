@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { HookCallback, Options, query as sdkQuery, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 /*
@@ -16,8 +16,6 @@ import type { HookCallback, Options, query as sdkQuery, SDKMessage } from "@anth
  *   [[sleep <ms>]]                 waits (a stop ends it)
  *   [[where]]                      `fake-where {cwd, worktree, branch, configRoot}` (no git process: `.git` read as a file)
  *   [[settings]]                   `fake-settings {model, permissionMode, effort, instructions}` (the user's settings as sent)
- *   [[attachments]]                `fake-attachment <name> bytes=<n> png=<bool> readable=<bool>` per file under
- *                                  `Attached files:`, then `fake-comment {…}` with the prompt's `[Preview comment]` block
  *
  * `turn=N` acts only when the prompt's `Iteration N of` / `Review round N` marker says N (none = 1).
  */
@@ -112,61 +110,6 @@ export function settingsOf(o: Options): { model: string | null; permissionMode: 
   return { model: o.model ?? null, permissionMode: o.permissionMode ?? null, effort: (o.effort as string | undefined) ?? null, instructions: at < 0 ? "" : append.slice(at + INSTRUCTIONS_MARK.length).trim() };
 }
 
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
-const inside = (root: string, p: string) => {
-  const r = relative(root, p);
-  return r === "" || (!r.startsWith("..") && !isAbsolute(r));
-};
-
-/** `[[attachments]]`: each absolute path listed under `Attached files:` (its size, PNG signature, whether the turn may read it). */
-export function attachmentLines(prompt: string, o: Options): string[] {
-  const out: string[] = [];
-  const at = prompt.indexOf("Attached files:");
-  if (at >= 0) {
-    for (const line of prompt.slice(at).split("\n").slice(1)) {
-      const m = /^- (\/\S+)/.exec(line.trim());
-      if (!m) {
-        if (line.trim()) break;
-        continue;
-      }
-      const file = m[1]!;
-      let bytes = 0;
-      let png = false;
-      let readable = false;
-      try {
-        const buf = readFileSync(file);
-        bytes = buf.length;
-        png = PNG_SIGNATURE.every((b, i) => buf[i] === b);
-        const real = realpathSync(file);
-        const roots = [o.cwd ?? process.cwd(), ...(o.additionalDirectories ?? [])].map((r) => {
-          try {
-            return realpathSync(r);
-          } catch {
-            return r;
-          }
-        });
-        readable = !lstatSync(file).isSymbolicLink() && roots.some((r) => inside(r, real));
-      } catch {
-        /* missing: bytes=0 */
-      }
-      out.push(`fake-attachment ${basename(file)} bytes=${bytes} png=${png} readable=${readable}`);
-    }
-  }
-  const c = prompt.indexOf("[Preview comment]");
-  if (c >= 0) {
-    const block: Record<string, string> = {};
-    for (const line of prompt.slice(c).split("\n").slice(1)) {
-      if (!line.trim()) break;
-      const m = /^([\w ]+):\s?(.*)$/.exec(line);
-      if (m) block[m[1]!.trim().replace(/ /g, "_")] = m[2]!;
-    }
-    // `component: TodoItem (components/TodoItem.tsx:7)` → its name alone, as the e2e asks
-    if (block.component) block.component = block.component.replace(/\s*\(.*$/, "");
-    out.push(`fake-comment ${JSON.stringify(block)}`);
-  }
-  return out;
-}
-
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((ok, fail) => {
     if (signal?.aborted) return fail(new Error("Aborted"));
@@ -256,9 +199,6 @@ async function* run(prompt: string, o: Options): AsyncGenerator<SDKMessage> {
       yield text((last = `fake-where ${JSON.stringify(whereOf(o))}`));
     } else if (d.name === "settings") {
       yield text((last = `fake-settings ${JSON.stringify(settingsOf(o))}`));
-    } else if (d.name === "attachments") {
-      const lines = attachmentLines(prompt, o);
-      if (lines.length) yield text((last = lines.join("\n")));
     } else if (d.name === "sleep") {
       await sleep(Math.min(Number(d.args[0]) || 0, 60_000), signal);
     }

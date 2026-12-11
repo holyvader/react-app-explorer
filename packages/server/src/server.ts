@@ -74,7 +74,7 @@ const branchRunsDir = join(dirname(snapshotsDir), "branch-runs");
 // commits a comparison reads, exported (scanner/src/git.ts exportCommit): in the app's data too
 const treesDir = join(dirname(snapshotsDir), "trees");
 const STORAGE_MAX = 32 * 1024 * 1024;
-// Claude threads: worktrees in the app's data, records and attachments next to the snapshots (scanner/src/threads.ts)
+// Claude threads: worktrees in the app's data, records next to the snapshots (scanner/src/threads.ts)
 const threadsCtx: ThreadsCtx = { threadsRoot: threadsRootFor(dirname(snapshotsDir), true), dataDir: dirname(snapshotsDir), running: threadRunning, workingIn: (d) => !!agentRunning(d), knownRoot: (d) => isIndexedRoot(listIndex(), d) };
 void sweepThreads(threadsCtx).then((r) => (r.removed.length || r.lost.length) && log(`threads: swept ${r.removed.length}, lost ${r.lost.length}`)).catch((e) => log(`threads: sweep failed: ${(e as Error).message}`));
 
@@ -623,7 +623,7 @@ async function api(req: Request, url: URL): Promise<Response> {
       return json({ error: (e as Error).message }, 413);
     }
   }
-  // Claude threads (scanner/src/threads.ts): list, create, finish, attach a screenshot. Same routes as the Vite plugin.
+  // Claude threads (scanner/src/threads.ts): list, create, finish. Same routes as the Vite plugin.
   if (path === "/api/threads" || path.startsWith("/api/threads/")) {
     let body: unknown;
     if (req.method === "POST") {

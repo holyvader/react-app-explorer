@@ -5,11 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentRunning, agentStatus, parseAgentRequest, resolveTurn, runAgent, stopAgent, threadRunning, type AgentEvent } from "../src/agent.ts";
 import { historyFile } from "../src/agentHistory.ts";
-import { createThread, finishThread, historyTarget, isIndexedRoot, isThreadBranch, readRecords, withRecords, resolveThread, saveAttachment, sweepThreads, threadsRequest, type ThreadsCtx, updateTip } from "../src/threads.ts";
+import { createThread, finishThread, historyTarget, isIndexedRoot, isThreadBranch, readRecords, withRecords, resolveThread, sweepThreads, threadsRequest, threadsRootFor, type ThreadsCtx, updateTip } from "../src/threads.ts";
 
 const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 
 let tmp: string;
 let ctx: ThreadsCtx;
@@ -146,11 +145,16 @@ describe("threads: worktrees (F2.1)", () => {
     writeFileSync(join(r, ".git/hooks/pre-commit"), "#!/bin/sh\nexit 1\n");
     chmodSync(join(r, ".git/hooks/post-checkout"), 0o755);
     chmodSync(join(r, ".git/hooks/pre-commit"), 0o755);
+    // a reference-transaction hook (update-ref runs it) and the worktree lock / unlock (S3)
+    const refHook = join(tmp, "REF_HOOK_RAN_f");
+    writeFileSync(join(r, ".git/hooks/reference-transaction"), `#!/bin/sh\necho "$1" >> ${refHook}\n`);
+    chmodSync(join(r, ".git/hooks/reference-transaction"), 0o755);
     const base = git(r, "rev-parse", "HEAD");
     const t = await createThread(ctx, r, "Keep me", true);
     expect(existsSync(join(t.tree!, "HOOK_RAN"))).toBe(false);
     writeFileSync(join(t.tree!, "src/new.txt"), "n\n");
     await finishThread(ctx, r, t.id, "keep");
+    expect(existsSync(refHook)).toBe(false);
     expect(existsSync(t.tree!)).toBe(false);
     const kept = git(r, "rev-parse", t.branch!);
     expect(git(r, "rev-parse", `${kept}^`)).toBe(base);
@@ -166,11 +170,16 @@ describe("threads: worktrees (F2.1)", () => {
     const moved = git(r, "rev-parse", t2.branch!);
     expect(await finishThread(ctx, r, t2.id, "keep").catch((e) => e.status)).toBe(409);
     expect(git(r, "rev-parse", t2.branch!)).toBe(moved);
-    // Discard keeps a branch with a commit the thread didn't make, and says so
+    // Discard of a thread that made nothing: its tree and its rae/ branch go, with no hook run (S3)
+    rmSync(refHook, { force: true }); // the test's own commit above ran it
     const t3 = await createThread(ctx, r, "Extra", true);
-    const out = await finishThread(ctx, r, t3.id, "discard").then(() => "") ;
-    void out;
+    const res3 = await finishThread(ctx, r, t3.id, "discard");
+    expect(res3.note).toBeUndefined();
     expect(git(r, "branch", "--list", t3.branch!)).toBe("");
+    expect(existsSync(t3.tree!)).toBe(false);
+    expect(existsSync(refHook)).toBe(false);
+    rmSync(join(r, ".git/hooks/reference-transaction")); // the test's own update-refs below would run it
+    // Discard keeps a branch with a commit the thread didn't make, and says so
     const t4 = await createThread(ctx, r, "User commit", true);
     git(r, "update-ref", `refs/heads/${t4.branch}`, kept, t4.base!);
     git(t4.tree!, "reset", "-q", "--hard", t4.base!);
@@ -211,11 +220,31 @@ describe("threads: worktrees (F2.1)", () => {
     const r2 = repo("g2");
     const t = await createThread(ctx, r2, "Orphan", true);
     rmSync(r2, { recursive: true, force: true });
-    await import("../src/threads.ts").then((m) => m.withRecords(ctx, r2, (l) => void l.splice(0)));
+    // finished in the records (its clean-up failed): swept
+    await withRecords(ctx, r2, (l) => void (l.find((x) => x.id === t.id)!.archived = "discarded"));
+    // a live tree whose record isn't there (being created, or another server's records): never touched (S1, N11)
+    const r3 = repo("g3");
+    const live = await createThread(ctx, r3, "No record", true);
+    await withRecords(ctx, r3, (l) => void l.splice(0));
+    // a tree of another data folder sharing the threads folder, finished in neither: never touched (S1)
+    const other: ThreadsCtx = { ...ctx, dataDir: join(tmp, "data-other") };
+    const r4 = repo("g4");
+    const theirs = await createThread(other, r4, "Theirs", true);
     const swept = await sweepThreads(ctx);
     expect(existsSync(join(stray, "tree"))).toBe(true);
     expect(existsSync(t.tree!)).toBe(false);
     expect(swept.removed.some((f) => f.endsWith(t.id))).toBe(true);
+    expect(existsSync(live.tree!)).toBe(true);
+    expect(existsSync(theirs.tree!)).toBe(true);
+    expect(git(r4, "status", "--porcelain")).toBe("");
+    // the other server's sweep removes none of ours either, and keeps its own live one
+    await sweepThreads(other);
+    expect(existsSync(live.tree!)).toBe(true);
+    expect(existsSync(theirs.tree!)).toBe(true);
+    // dev: each data folder its own threads folder (S1)
+    expect(threadsRootFor("/a/data", false, {})).not.toBe(threadsRootFor("/b/data", false, {}));
+    expect(threadsRootFor("/a/data", true, {})).toBe("/a/data/threads");
+    expect(threadsRootFor("/a/data", false, { RAE_THREADS_DIR: "/x" })).toBe("/x");
   });
 
   test("F2.1 an altered record never gets a non-rae/ branch deleted: the branch comes from the marker and must be rae/", async () => {
@@ -276,34 +305,6 @@ describe("threads: worktrees (F2.1)", () => {
   });
 });
 
-describe("attachments (F4.2)", () => {
-  test("F4.2.a saveAttachment's gates", () => {
-    const r = repo("att");
-    expect(() => saveAttachment(ctx, r, "main", Buffer.from("not a png").toString("base64"))).toThrow("Not a PNG");
-    expect(() => saveAttachment(ctx, r, "main", Buffer.alloc(5 * 1024 * 1024 + 10, 0x89).toString("base64"))).toThrow("over 5 MB");
-    expect(() => saveAttachment(ctx, r, "nosuch", PNG.toString("base64"))).toThrow("No such thread");
-    const { file } = saveAttachment(ctx, r, "main", PNG.toString("base64"));
-    expect(file.startsWith(realpathSync(ctx.dataDir))).toBe(true);
-    expect(readFileSync(file).equals(PNG)).toBe(true);
-    // a symlinked folder on the way is refused
-    const r2 = repo("att2");
-    const hash = (require("node:crypto") as typeof import("node:crypto")).createHash("sha1").update(r2).digest("hex").slice(0, 20);
-    symlinkSync(join(tmp, "elsewhere"), join(ctx.dataDir, "thread-attachments", hash));
-    expect(() => saveAttachment(ctx, r2, "main", PNG.toString("base64"))).toThrow("symlink");
-  });
-  test("F4.2.b a turn's attachments must be that thread's", async () => {
-    const r = repo("att3");
-    const t = await createThread(ctx, r, "Other", false);
-    const mine = saveAttachment(ctx, r, "main", PNG.toString("base64")).file;
-    const theirs = saveAttachment(ctx, r, t.id, PNG.toString("base64")).file;
-    expect(resolveTurn({ path: r, prompt: "x", attachments: ["/etc/passwd"] }, ctx)).toMatchObject({ status: 400 });
-    expect(resolveTurn({ path: r, prompt: "x", attachments: [theirs] }, ctx)).toMatchObject({ status: 400 });
-    expect(resolveTurn({ path: r, prompt: "x", attachments: [mine] }, ctx)).toMatchObject({ thread: "main" });
-    const ev = await events({ path: r, prompt: `[[attachments]]\n\nAttached files:\n- ${mine} (screenshot)\n`, attachments: [mine] });
-    expect(texts(ev).join("\n")).toMatch(/fake-attachment .+\.png bytes=11 png=true readable=true/);
-  });
-});
-
 describe("request fields (F3.1.b)", () => {
   test("effort and instructions", () => {
     expect(parseAgentRequest({ path: "/p", prompt: "x", effort: "ultra" })).toHaveProperty("error");
@@ -324,5 +325,57 @@ describe("parity (F2.1.h)", () => {
       expect(src).toContain("resolveTurn(");
       expect(src).toContain("historyTarget(");
     }
+  });
+});
+
+describe("finishing (S2) and folders (N1, N2)", () => {
+  test("S2 one finish at a time, and no turn while a thread is being finished", async () => {
+    const r = repo("s2");
+    const t = await createThread(ctx, r, "Twice", true);
+    writeFileSync(join(t.tree!, "src/s.txt"), "s\n");
+    const first = finishThread(ctx, r, t.id, "apply");
+    // marked at once: a second finish and a turn are refused while it runs
+    expect(resolveTurn({ path: r, prompt: "x", thread: t.id }, ctx)).toMatchObject({ status: 409 });
+    const second = await threadsRequest("/finish", "POST", new URLSearchParams(), "application/json", { path: r, id: t.id, action: "apply" }, ctx);
+    expect(second.status).toBe(409);
+    expect(String((second.body as { error: string }).error)).toContain("being finished");
+    await first;
+    expect(readFileSync(join(r, "src/s.txt"), "utf8")).toBe("s\n");
+    expect(readRecords(ctx, r).find((x) => x.id === t.id)?.archived).toBe("applied");
+  });
+
+  test("S2 applied but the clean-up failed: archived as applied, said so, and a retry isn't a false conflict", async () => {
+    const r = repo("s2b");
+    const t = await createThread(ctx, r, "Locked ref", true);
+    writeFileSync(join(t.tree!, "src/l.txt"), "l\n");
+    // the branch's ref is locked: deleting it fails after the files are applied
+    const lock = join(r, ".git/refs/heads", `${t.branch}.lock`);
+    mkdirSync(join(lock, ".."), { recursive: true });
+    writeFileSync(lock, "");
+    const res = await threadsRequest("/finish", "POST", new URLSearchParams(), "application/json", { path: r, id: t.id, action: "apply" }, ctx);
+    expect(res.status).toBe(200);
+    expect(String((res.body as { note?: string }).note)).toContain("couldn't be removed");
+    expect(readFileSync(join(r, "src/l.txt"), "utf8")).toBe("l\n");
+    expect(readRecords(ctx, r).find((x) => x.id === t.id)?.archived).toBe("applied");
+    const again = await threadsRequest("/finish", "POST", new URLSearchParams(), "application/json", { path: r, id: t.id, action: "apply" }, ctx);
+    expect(again.status).toBe(409);
+    expect(String((again.body as { error: string }).error)).toContain("finished already");
+    rmSync(lock);
+  });
+
+  test("N1 a folder inside a folder Claude works in counts as busy (nested projects)", async () => {
+    const r = repo("n1");
+    const run = events({ path: r, prompt: "[[sleep 600]]" });
+    await Bun.sleep(50);
+    expect(resolveTurn({ path: join(r, "src"), prompt: "x" }, ctx)).toMatchObject({ status: 409 });
+    await run;
+    expect(resolveTurn({ path: join(r, "src"), prompt: "x" }, ctx)).toMatchObject({ thread: "main" });
+  });
+
+  test("N2 /api/threads/ is /api/threads", async () => {
+    const r = repo("n2");
+    const a = await threadsRequest("/", "GET", new URLSearchParams({ path: r }), "", undefined, ctx);
+    expect(a.status).toBe(200);
+    expect((a.body as { threads: unknown[] }).threads.length).toBe(1);
   });
 });

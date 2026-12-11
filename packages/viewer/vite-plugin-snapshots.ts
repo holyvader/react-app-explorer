@@ -97,8 +97,8 @@ function json(res: ServerResponse, status: number, body: unknown) {
  *   POST /api/agent/permission {id, allow, message?} / stop {} / discard {path, baseline, files?, snapshot?} → { restored, refresh?: {file, diff} }
  *   GET /api/agent/library?path= → AgentLibrary; POST /api/agent/library/save | delete (agentLibrary.ts)
  *   GET /api/agent/history?path=&thread= / PUT {path, history, thread?}: the Claude panel's conversations, per project and thread
- *   GET /api/threads?path= → {threads, limit, self?}; POST /api/threads {path, title, isolated} / finish {path, id, action} /
- *                    attachment {path, id, png} (scanner/src/threads.ts; bodies capped at 7 MB)
+ *   GET /api/threads?path= → {threads, limit, self?}; POST /api/threads {path, title, isolated} / finish {path, id, action}
+ *                    (scanner/src/threads.ts; bodies capped at 64 KB)
  * Directory comes from RAE_SNAPSHOTS (absolute, or relative to the repo root).
  * Dev-only and local: it exposes the filesystem to the page, so never deploy this server.
  */
@@ -122,7 +122,7 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   };
 
-  // Claude threads: worktrees in the temp folder (RAE_THREADS_DIR), records and attachments beside the snapshots
+  // Claude threads: worktrees in this data folder's own temp folder (or RAE_THREADS_DIR), records beside the snapshots
   const threadsCtx: ThreadsCtx = { threadsRoot: threadsRootFor(dirname(dir), false), dataDir: dirname(dir), running: threadRunning, workingIn: (d) => !!agentRunning(d), knownRoot: (d) => isIndexedRoot(listIndex(), d) };
   void sweepThreads(threadsCtx).catch(() => {});
   const libraryBusy = (body: unknown) => {
