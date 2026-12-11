@@ -384,4 +384,64 @@ describe("the dev server's Node processes (option C)", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("light until needed: no console or async stacks in a process without the project's code; rebuilt chunks read again; steps skip sourceless glue", async () => {
+    const root = mkdtempSync(join(tmpdir(), "rae-node-"));
+    mkdirSync(join(root, "lib"));
+    writeFileSync(join(root, "lib", "a.js"), "export function a() {\n  return 1;\n}\n");
+    const fileUrl = pathToFileURL(join(root, "lib", "a.js")).href;
+    const node = fakeNode();
+    setServerTransport(async () => node.transport);
+    const hooks = (globalThis as { __raeInspectorHooks?: { add: (u: string, d: string) => void; remove: (u: string) => void } }).__raeInspectorHooks!;
+    const depth = () => node.sent.filter((m) => m.method === "Debugger.setAsyncCallStackDepth").map((m) => m.params!.maxDepth);
+    try {
+      await debugRequest({ op: "breakpoints", root, list: [] });
+      hooks.add("ws://127.0.0.1:2/y", root);
+      await tick(50);
+      // nothing to stop at: no async stacks; no project script yet: no Runtime (console) either
+      expect(depth()).toEqual([0]);
+      expect(node.sent.some((m) => m.method === "Runtime.enable")).toBe(false);
+      // packages and Turbopack's chunks of packages don't count as the project's
+      node.event("Debugger.scriptParsed", { scriptId: "1", url: pathToFileURL(join(root, ".next", "server", "chunks", "node_modules_next_dist_x.js")).href });
+      await tick();
+      expect(node.sent.some((m) => m.method === "Runtime.enable")).toBe(false);
+      node.event("Debugger.scriptParsed", { scriptId: "2", url: fileUrl });
+      await tick(50);
+      expect(node.sent.some((m) => m.method === "Runtime.enable")).toBe(true);
+
+      // a breakpoint turns async stacks on; a logpoint alone wouldn't
+      await debugRequest({ op: "breakpoints", root, list: [{ id: "lp", file: "lib/a.js", line: 2, enabled: true, log: "1" }] });
+      expect(depth().at(-1)).toBe(0);
+      await debugRequest({ op: "breakpoints", root, list: [{ id: "b", file: "lib/a.js", line: 2, enabled: true }] });
+      expect(depth().at(-1)).toBe(16);
+
+      // the chunk rebuilt under the same URL, its line moved: bound again from the file as it is now
+      writeFileSync(join(root, "lib", "a.js"), "// moved\nexport function a() {\n  return 1;\n}\n");
+      node.event("Debugger.scriptParsed", { scriptId: "3", url: fileUrl });
+      await tick(50);
+      expect(node.sent.filter((m) => m.method === "Debugger.setBreakpoint").at(-1)!.params!.location).toMatchObject({ scriptId: "3" });
+
+      // a step that lands in code with no source steps on by itself
+      const status = (await debugRequest({ op: "status" })).body as { servers: { key: string }[] };
+      expect(status.servers.length).toBeGreaterThan(0);
+      node.event("Debugger.paused", { reason: "other", hitBreakpoints: ["node-1"], callFrames: [{ callFrameId: "c1", functionName: "a", location: { scriptId: "3", lineNumber: 1 }, scopeChain: [] }] });
+      await tick();
+      await debugRequest({ op: "stepInto" });
+      const steps = () => node.sent.filter((m) => m.method === "Debugger.stepInto").length;
+      const before = steps();
+      node.event("Debugger.paused", { reason: "other", callFrames: [{ callFrameId: "c2", functionName: "", location: { scriptId: "99", lineNumber: 5 }, scopeChain: [] }] });
+      await tick();
+      expect(steps()).toBe(before + 1);
+      // the project's line again: a real stop
+      node.event("Debugger.paused", { reason: "other", callFrames: [{ callFrameId: "c3", functionName: "a", location: { scriptId: "3", lineNumber: 2 }, scopeChain: [] }] });
+      await tick();
+      expect(steps()).toBe(before + 1);
+      expect(((await debugRequest({ op: "status" })).body as { paused?: { frames: { file?: string }[] } }).paused?.frames[0]?.file).toBe("lib/a.js");
+      await debugRequest({ op: "resume" });
+      hooks.remove("ws://127.0.0.1:2/y");
+    } finally {
+      await debugRequest({ op: "breakpoints", list: [] });
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

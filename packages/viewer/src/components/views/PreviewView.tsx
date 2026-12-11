@@ -669,12 +669,11 @@ function Preview({ snapshot, active }: { snapshot: Snapshot; active: boolean }) 
       )}
       {pausedAt && (
         // over the page (not above it: the paused page can't lay itself out again)
-        <div className="rae-pausedbar" role="status" style={{ top: (frame.current?.offsetTop ?? 0) + 8 }}>
+        <div className="rae-pausedbar" role="status" style={{ top: (frame.current?.offsetTop ?? 0) + 8 }} title={pausedOnServer ? "The dev server is paused: the page waits for its answer" : undefined}>
           <span className="rae-pausedbar__text">
             {pausedOnServer ? "Server paused in " : "Paused in "}
             {pausedAt.name}
             {pausedAt.file ? ` (${shortSite(pausedAt.file, pausedAt.line)})` : ""}
-            {pausedOnServer ? ": the page waits for its answer" : ""}
           </span>
           <ActionIconButton label="Resume (F8)" icon={<IconResume />} size="2xs" onClick={() => debugCommand("resume")} />
           <ActionIconButton label="Step over (F10)" icon={<IconStepOver />} size="2xs" onClick={() => debugCommand("stepOver")} />

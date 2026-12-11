@@ -46,6 +46,8 @@ export interface Resolver {
   generated(url: string, file: string, line: number): Promise<{ line: number; col: number }[]>;
   /** The project files a script's map names (its sources, as project paths). */
   sourcesOf(url: string): Promise<string[]>;
+  /** Forgets what's read of a script (rebuilt under the same URL: Turbopack's server chunks). */
+  forget?(url: string): void;
 }
 
 /**
@@ -228,6 +230,10 @@ export function createResolver(upstream: string, self: string, root: string, get
     sourcesOf: async (url) => {
       const map = await mapOf(url).catch(() => null);
       return map ? sourcesIn(map).map(tidy) : [];
+    },
+    forget: (url) => {
+      maps.delete(url);
+      codes.delete(url);
     },
   };
 }

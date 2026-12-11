@@ -1,7 +1,7 @@
 import type { DebugConsoleEntry, DebugFrame, DebugStatus, LiveValue } from "@rae/schema";
 import { ActionIconButton, SegmentedControl, Select } from "@rae/design-system";
 import { IconChevronDown, IconChevronRight, IconClear, IconClose, IconDebug, IconLogpoint, IconServer, IconPause, IconResume, IconStepInto, IconStepOut, IconStepOver } from "@rae/design-system/icons";
-import { type ReactNode, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { openCode } from "../../lib/codeEditor.ts";
 import {
   addWatch,
@@ -10,6 +10,7 @@ import {
   debugCommand,
   debugServer,
   evaluateInConsole,
+  followDebugger,
   loadRef,
   pausedWhere,
   removeAllBreakpoints,
@@ -24,6 +25,7 @@ import {
   useDebugger,
 } from "../../lib/debugger.ts";
 import { useScripts } from "../../lib/scripts.ts";
+import { useExplorer } from "../../store.ts";
 import { usePreviewDebug } from "../../lib/previewDebug.ts";
 import { ValueRow, ValueText } from "./ValueTree.tsx";
 import "./debug.css";
@@ -40,6 +42,8 @@ export function DebugPanel() {
   const preview = useDebugger((s) => s.preview);
   const on = usePreviewDebug((s) => s.on);
   const paused = status?.paused;
+  // the server's state shows as soon as the tab does (a pause from another window, a debug run)
+  useEffect(() => followDebugger(), []);
   return (
     <div className="rae-dbg">
       <div className="rae-dbg__side">
@@ -69,7 +73,7 @@ function Toolbar({ status }: { status?: DebugStatus }) {
       {paused ? (
         <ActionIconButton label="Resume (F8)" icon={<IconResume />} size="2xs" color="green.fg" disabled={!can} onClick={() => debugCommand("resume")} />
       ) : (
-        <ActionIconButton label="Pause the page (F8)" icon={<IconPause />} size="2xs" disabled={!status?.attached} onClick={() => debugCommand("pause")} />
+        <ActionIconButton label="Pause (F8)" icon={<IconPause />} size="2xs" disabled={!anyRuntime} onClick={() => debugCommand("pause")} />
       )}
       <ActionIconButton label="Step over (F10)" icon={<IconStepOver />} size="2xs" disabled={!paused} onClick={() => debugCommand("stepOver")} />
       <ActionIconButton label="Step into (F11)" icon={<IconStepInto />} size="2xs" disabled={!paused} onClick={() => debugCommand("stepInto")} />
@@ -106,13 +110,13 @@ function StatusLine({ status, error, on, preview }: { status?: DebugStatus; erro
   } else if (status && !status.available) {
     text = `Page: ${status.why ?? "breakpoints, logpoints and stepping in the page need the desktop app (values in the live preview work here too)."}`;
     tone = "muted";
-  } else if (!on) text = "Turn Debug on in the live preview to stop at breakpoints.";
-  else if (!preview) text = "Open the live preview: breakpoints stop the page shown there.";
+  } else if (!on) text = "Page: turn Debug on in the live preview to stop the page at breakpoints.";
+  else if (!preview) text = "Page: open the live preview: breakpoints stop the page shown there.";
   else if (error && !status?.attached) {
     text = error;
     tone = "error";
-  } else if (status?.attached) text = "Running. Set a breakpoint in the Code view's gutter (left of the line numbers).";
-  else text = "Connecting to the preview…";
+  } else if (status?.attached) text = "Page: running. Set a breakpoint in the Code view's gutter (left of the line numbers).";
+  else text = "Page: connecting to the preview…";
   return (
     <p className={`rae-dbg__status${tone ? ` rae-dbg__status--${tone}` : ""}`} role="status">
       {text}
@@ -138,10 +142,10 @@ function ServerLine({ status }: { status?: DebugStatus }) {
         <IconServer size={12} />
         <span className="rae-dbg__servertext">
           Server: <code>{server.script}</code> runs with the debugger
-          {processes.length ? ` (${processes.length} process${processes.length === 1 ? "" : "es"}${project ? `, ${project} with your code` : ""})` : ", waiting for its processes…"}
+          {!processes.length ? ": starting…" : project ? ": ready" : ": ready once a page loads your server code"}
         </span>
-        <button type="button" className="rae-dbg__link" onClick={() => void debugServer(false)} title={`Restart ${server.script} without the debugger`}>
-          Stop debugging
+        <button type="button" className="rae-dbg__link" onClick={() => void debugServer(false)} title={`Stops ${server.script} and starts it again without Node's inspector`}>
+          Restart without debugger
         </button>
       </div>
     );
@@ -154,6 +158,14 @@ function ServerLine({ status }: { status?: DebugStatus }) {
       </button>
     </div>
   );
+}
+
+/** A file the scanner found to be server-only (a server component, a route handler, `"use server"`, server-only imports). */
+function isServerFile(file: string): boolean {
+  const snap = useExplorer.getState().snapshot;
+  if (!snap) return false;
+  for (const n of Object.values(snap.nodes)) if (n.filePath === file && n.moduleType === "server") return true;
+  return false;
 }
 
 function Section({ title, count, actions, children, defaultOpen = true }: { title: string; count?: number; actions?: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
@@ -312,6 +324,10 @@ function Breakpoints() {
   const list = useDebugger((s) => s.breakpoints);
   const bindings = useDebugger((s) => s.status?.bindings);
   const attached = useDebugger((s) => !!s.status?.attached);
+  // re-rendered as the dev server starts and stops
+  useScripts((s) => s.runs);
+  const server = serverScript();
+  const serverDebug = !!server?.running && server.debug;
   const bound = useMemo(() => new Map(bindings?.map((b) => [b.id, b]) ?? []), [bindings]);
   const sorted = useMemo(() => [...list].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line), [list]);
   return (
@@ -345,10 +361,16 @@ function Breakpoints() {
                   {b.log && <IconLogpoint size={12} className="rae-dbg__lpicon" aria-label="Logpoint" />}
                   <span>{shortSite(b.file, line)}</span>
                   {(b.log || b.condition) && <code className="rae-dbg__bpexpr">{b.log ?? `when ${b.condition}`}</code>}
-                  {attached && b.enabled && bind && !bind.bound && <span className="rae-dbg__muted"> not in the page yet</span>}
+                  {attached && b.enabled && bind && !bind.bound && !(serverDebug && isServerFile(b.file)) && <span className="rae-dbg__muted"> not in the page yet</span>}
                   {!!bind?.hits && <span className="rae-dbg__count">{bind.hits}×</span>}
                 </button>
                 <ActionIconButton label={`Remove ${shortSite(b.file, line)}`} icon={<IconClose />} size="2xs" color="fg.subtle" onClick={() => removeBreakpoint(b.id)} />
+                {b.enabled && !serverDebug && server && isServerFile(b.file) && (
+                  // server code only stops once the dev server runs with the debugger: say so where it's set
+                  <button type="button" className="rae-dbg__link rae-dbg__bpfix" onClick={() => void debugServer(true)} title={`${b.file} runs on the server: it stops once ${server.script} runs with the debugger`}>
+                    Server code: {server.running ? "restart" : "start"} {server.script} with debugger
+                  </button>
+                )}
               </li>
             );
           })}

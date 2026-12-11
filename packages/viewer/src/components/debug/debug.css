@@ -65,6 +65,8 @@
 .rae-dbg__fold:hover { color: var(--chakra-colors-fg); }
 .rae-dbg__sep { padding: 2px 6px; color: var(--chakra-colors-fg-subtle); font-size: calc(10.5px * var(--rae-text-scale, 1)); text-transform: uppercase; letter-spacing: 0.04em; border-top: 1px dashed var(--chakra-colors-border); margin-top: 2px; }
 .rae-dbg__watch, .rae-dbg__bp { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.rae-dbg__bp { flex-wrap: wrap; }
+.rae-dbg__bpfix { flex-basis: 100%; text-align: left; padding-left: 22px; color: var(--chakra-colors-orange-fg); }
 .rae-dbg__grow { flex: 1; min-width: 0; }
 .rae-dbg__bpsite { flex: 1; }
 .rae-dbg__bpexpr { color: var(--chakra-colors-fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(11px * var(--rae-text-scale, 1)); }

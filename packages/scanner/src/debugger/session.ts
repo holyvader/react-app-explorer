@@ -15,9 +15,26 @@ import type { Resolver } from "../preview/frames.ts";
 /** A logpoint's mark, first in its console.log: the console entry is the logpoint's, not the page's. */
 export const LOGPOINT = "⁣rae-lp:";
 /** Scripts stepping never stops in (regexes on their URLs). */
-export const BLACKBOX = ["/node_modules/", "/\\.vite/deps/", "/@vite/", "/@react-refresh", "/_next/static/chunks/(webpack|framework|main)", "__rae_preview", "^node:", "/next/dist/"];
+export const BLACKBOX = [
+  "/node_modules/",
+  "/\\.vite/deps/",
+  "/@vite/",
+  "/@react-refresh",
+  "/_next/static/chunks/(webpack|framework|main)",
+  "__rae_preview",
+  "^node:",
+  "/next/dist/",
+  // Turbopack's chunks of packages (`node_modules_next_dist_…js`) and its runtime
+  "/node_modules_[^/]*$",
+  "\\[turbopack\\]",
+];
 /** What a pause hands out (scope objects, evaluated values): let go on resume, so the runtime can free them. */
 export const PAUSE_GROUP = "rae-pause";
+
+/** Await parents kept in a pause's call stack. */
+const ASYNC_DEPTH = 16;
+/** Steps taken by themselves through code with no source (a bundler's glue) before giving up. */
+const SMART_STEPS = 40;
 
 export type Send = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
 
@@ -64,6 +81,12 @@ export class ScriptSession {
   /** CDP breakpoint id → ours. */
   private byCdp = new Map<string, string>();
   paused: DebugPaused | undefined;
+  /** Runtime (console) is on. */
+  private runtime = true;
+  private asyncStacks = true;
+  /** The last command was a step (a stop in code with no source steps on: VS Code's smartStep). */
+  private stepping: "stepOver" | "stepInto" | "stepOut" | undefined;
+  private smartSteps = 0;
 
   constructor(o: SessionOptions) {
     this.key = o.key;
@@ -89,14 +112,21 @@ export class ScriptSession {
     return false;
   }
 
-  async enable(pauseOnExceptions: DebugStatus["pauseOnExceptions"]) {
+  /**
+   * `lazyRuntime`: Runtime (console, exceptions) only once the runtime loads a script of the
+   * project (a server's helper processes never do; Runtime.enable slows every request). `asyncStacks`:
+   * async call stacks (await parents) recorded: costly, so only while there's something to stop at.
+   */
+  async enable(pauseOnExceptions: DebugStatus["pauseOnExceptions"], opts: { lazyRuntime?: boolean; asyncStacks?: boolean } = {}) {
     this.scripts.clear();
     this.urls.clear();
     this.byCdp.clear();
+    this.runtime = !opts.lazyRuntime;
+    this.asyncStacks = opts.asyncStacks ?? true;
     await Promise.all([
-      this.send("Runtime.enable"),
+      ...(this.runtime ? [this.send("Runtime.enable")] : []),
       this.send("Debugger.enable"),
-      this.send("Debugger.setAsyncCallStackDepth", { maxDepth: 16 }),
+      this.send("Debugger.setAsyncCallStackDepth", { maxDepth: this.asyncStacks ? ASYNC_DEPTH : 0 }),
       // stepping skips libraries and the bundler's code (DevTools' ignore list, VS Code's skipFiles)
       this.send("Debugger.setBlackboxPatterns", { patterns: BLACKBOX }).catch(() => {}),
       this.send("Debugger.setPauseOnExceptions", { state: pauseOnExceptions }),
@@ -125,9 +155,18 @@ export class ScriptSession {
         if (this.urls.size > 5000) this.urls.clear();
         this.urls.set(id, url);
         if (!url || !this.wants(url)) return;
-        // a module loaded again (HMR's `?t=`, a server chunk rebuilt): the old version's entry goes
+        if (!this.runtime) {
+          this.runtime = true;
+          void this.send("Runtime.enable").catch(() => {});
+        }
+        // a module loaded again (HMR's `?t=`, a server chunk rebuilt): the old version's entry goes;
+        // rebuilt under the same URL (Turbopack's server chunks), what was read of it goes too
         const path = url.replace(/[?#].*$/, "");
-        for (const [oldId, sc] of this.scripts) if (oldId !== id && sc.url.replace(/[?#].*$/, "") === path) this.forgetScript(oldId);
+        for (const [oldId, sc] of this.scripts)
+          if (oldId !== id && sc.url.replace(/[?#].*$/, "") === path) {
+            if (sc.url === url) this.resolver()?.forget?.(url);
+            this.forgetScript(oldId);
+          }
         this.scripts.set(id, { url, bound: new Map() });
         await this.bindScript(id);
         return;
@@ -213,6 +252,13 @@ export class ScriptSession {
     await this.send("Debugger.setPauseOnExceptions", { state });
   }
 
+  /** Async call stacks on or off (on while there are breakpoints or exceptions to stop at). */
+  async setAsyncStacks(on: boolean) {
+    if (on === this.asyncStacks) return;
+    this.asyncStacks = on;
+    await this.send("Debugger.setAsyncCallStackDepth", { maxDepth: on ? ASYNC_DEPTH : 0 }).catch(() => {});
+  }
+
   // ── pausing ───────────────────────────────────────────────────────────────────────────────────
   private async onPaused(p: Record<string, unknown>) {
     const callFrames = (p.callFrames ?? []) as CdpCallFrame[];
@@ -227,6 +273,17 @@ export class ScriptSession {
       void this.send("Debugger.resume").catch(() => {});
       return;
     }
+    // a step that stopped in code with no source (a bundler's glue between modules): on into the
+    // project's next line, as VS Code's smartStep (a step out of the glue: on out)
+    const step = this.stepping;
+    this.stepping = undefined;
+    if (step && !hit && !exception && reason === "other" && !(frames[0]?.file && !frames[0].library) && this.smartSteps < SMART_STEPS) {
+      this.smartSteps++;
+      this.stepping = step;
+      void this.send(`Debugger.${step === "stepOver" ? "stepInto" : step}`).catch(() => {});
+      return;
+    }
+    this.smartSteps = 0;
     const paused: DebugPaused = {
       reason: hit ? "breakpoint" : exception ? "exception" : reason === "other" ? "step" : reason,
       frames,
@@ -281,6 +338,8 @@ export class ScriptSession {
   }
 
   async command(op: "resume" | "pause" | "stepOver" | "stepInto" | "stepOut") {
+    this.stepping = op === "stepOver" || op === "stepInto" || op === "stepOut" ? op : undefined;
+    this.smartSteps = 0;
     await this.send(`Debugger.${op}`);
   }
 
@@ -332,6 +391,8 @@ export class ScriptSession {
       // lines), already in the script's output.
       at = undefined;
       for (const c of stack.slice(0, 30)) {
+        // a package's frame isn't looked up (its map can be megabytes)
+        if (isLibrary(c.url)) continue;
         const site = await this.siteOf(c);
         if (site && !isLibrary(c.url, site.file)) {
           at = site;
@@ -374,8 +435,8 @@ export function conditionOf(b: DebugBreakpoint): string | undefined {
 
 /** A script that isn't the project's: a package, the bundler's runtime, Node's own. */
 export function isLibrary(url: string, file?: string): boolean {
-  const lib = /\/node_modules\/|\/\.vite\/deps\/|\/@vite\/|\/_next\/static\/chunks\/(?:webpack|framework|main)|react-dom|^node:/;
-  return lib.test(url) || (!!file && (lib.test(file) || file.startsWith("../")));
+  const lib = /\/node_modules\/|\/node_modules_[^/]*$|\[turbopack\]|\/\.vite\/deps\/|\/@vite\/|\/_next\/static\/chunks\/(?:webpack|framework|main)|react-dom|^node:/;
+  return lib.test(url) || (!!file && (lib.test(file) || file.startsWith("../") || file.startsWith("node_modules/")));
 }
 
 export interface RemoteObject {

@@ -398,7 +398,8 @@ if (typeof window !== "undefined") {
     "keydown",
     (e) => {
       const s = useDebugger.getState();
-      if (!s.status?.attached || e.metaKey || e.ctrlKey || e.altKey) return;
+      // the page attached, or a server process (paused, or one to pause)
+      if (!s.status || !(s.status.attached || s.status.paused || s.status.servers?.length) || e.metaKey || e.ctrlKey || e.altKey) return;
       const paused = !!s.status.paused;
       const cmd: StepCommand | undefined =
         e.key === "F8" ? (paused ? "resume" : "pause") : !paused ? undefined : e.key === "F10" ? "stepOver" : e.key === "F11" ? (e.shiftKey ? "stepOut" : "stepInto") : undefined;
@@ -454,5 +455,12 @@ export function serverScript(): { script: string; running: boolean; debug: boole
 export async function debugServer(on = true) {
   const s = serverScript();
   if (!s) return fail(new Error("No dev server script (dev / start) in this package.json"));
+  followDebugger();
   await useScripts.getState().restart(s.script, { debug: on, reveal: false });
 }
+
+// A dev server running with the debugger (started here, or by another window): its pauses show in
+// this window too, Debug tab opened or not (a request hanging on a breakpoint must say why)
+useScripts.subscribe((s) => {
+  if (!following && Object.values(s.runs).some((r) => r.summary.debug && r.summary.status === "running")) followDebugger();
+});

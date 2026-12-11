@@ -285,7 +285,7 @@ class Debugger {
       host: this.hostFor(),
     });
     this.bindingsChanged();
-    await this.page.enable(this.pauseOnExceptions);
+    await this.page.enable(this.pauseOnExceptions, { asyncStacks: this.wantsAsync() });
   }
 
   /** SessionHost with `paused` / `resumed` (named apart from the class's own `paused()`). */
@@ -420,7 +420,8 @@ class Debugger {
         } catch {
           return false;
         }
-        const ok = (inside(root, file) || inside(real, file)) && !/[\\/]node_modules[\\/]/.test(file);
+        // a package's file, or a bundler's chunk of packages (Turbopack's `node_modules_…js`): not the project's
+        const ok = (inside(root, file) || inside(real, file)) && !/[\\/]node_modules[\\/]|[\\/]node_modules_[^\\/]*$/.test(file);
         if (ok) server.scripts++;
         return ok;
       },
@@ -435,7 +436,7 @@ class Debugger {
         if (e.method === "rae.closed") return this.removeServer(url);
         void session.onEvent(e.method, e.params).catch(() => {});
       });
-      await session.enable(this.pauseOnExceptions);
+      await session.enable(this.pauseOnExceptions, { lazyRuntime: true, asyncStacks: this.wantsAsync() });
     } catch {
       // gone already (a short-lived helper process): nothing to keep
       this.servers.delete(url);
@@ -477,13 +478,24 @@ class Debugger {
     }
     for (const b of this.breakpointList) if (!this.bindings.has(b.id)) this.bindings.set(b.id, { id: b.id, bound: false, hits: 0 });
     for (const s of sessions) await s.bindAll();
+    await this.syncAsync();
     this.bindingsChanged();
     return this.status();
+  }
+
+  /** Async call stacks cost every request (~3× on a Next.js server): kept only while something can stop. */
+  private wantsAsync(): boolean {
+    return this.pauseOnExceptions !== "none" || this.breakpointList.some((b) => b.enabled && !b.log);
+  }
+  private async syncAsync() {
+    const on = this.wantsAsync();
+    await Promise.all(this.sessions().map((s) => s.setAsyncStacks(on)));
   }
 
   async setPauseOnExceptions(state: DebugStatus["pauseOnExceptions"]): Promise<DebugStatus> {
     this.pauseOnExceptions = state;
     await Promise.all(this.sessions().map((s) => s.setPauseOnExceptions(state).catch(() => {})));
+    await this.syncAsync();
     this.emitStatus();
     return this.status();
   }
@@ -504,7 +516,13 @@ class Debugger {
   }
 
   async command(op: "resume" | "pause" | "stepOver" | "stepInto" | "stepOut"): Promise<DebugStatus> {
-    // Pause with nothing paused: the page (a server is paused by a breakpoint, not by a button)
+    // Pause with nothing paused and no page: the server processes running the project's code
+    if (op === "pause" && !this.pausedIn.length && !this.page) {
+      const running = [...this.servers.values()].filter((s) => s.scripts > 0);
+      if (!running.length) throw new Error("Nothing to pause: open the live preview, or load a page of the server running with the debugger");
+      await Promise.all(running.map((s) => s.session.command("pause")));
+      return this.status();
+    }
     await this.sessionFor().session.command(op);
     return this.status();
   }

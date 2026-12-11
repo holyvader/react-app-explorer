@@ -226,7 +226,7 @@ async function startRun(dir: string, script: string, debug: boolean): Promise<Ru
         const ws = INSPECTOR.exec(line)?.[1];
         if (!ws) continue;
         const list = (summary.inspectors ??= []);
-        if (list.includes(ws) || list.length >= 32) continue;
+        if (list.includes(ws) || list.length >= 64) continue;
         list.push(ws);
         inspectorHooks()?.add(ws, summary.dir);
       }
