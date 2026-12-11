@@ -31,6 +31,7 @@ import { displayName, indexFolderOf } from "../lib/displayName.ts";
 import { contextsProvided, contextsRead, contextUses } from "../lib/contexts.ts";
 import { openElementMenu } from "./menus/elementMenuHost.ts";
 import { copySubmenu } from "./menus/elementMenu.tsx";
+import { LiveValuesSection } from "./debug/LiveValues.tsx";
 
 /**
  * Details of the selected element. Shares its visual language with the canvas and the node
@@ -283,6 +284,9 @@ export function DetailsPanel() {
           </Box>
         </Section>
       )}
+
+      {/* Debug in the live preview: the values of its instance on the page */}
+      {node.kind === "component" && <LiveValuesSection key={node.id} node={node} />}
 
       {/* components: their props (no output: a component always returns an element) */}
       {node.kind === "component" && hasProps ? (

@@ -54,7 +54,14 @@ src/lib/agent.ts        Claude Code client (/api/agent): turns as NDJSON AgentEv
                         `followRefresh` loads a `refresh` event's snapshot into `followSnapshot` (keeps places,
                         drops what's gone, draws what the changed files newly declare; not an undo step)
 src/components/         React components
+src/components/debug/   Debug in the live preview (the preview bar's bug toggle, `rae.previewDebug`): the details' Live
+                        values (LiveValues, ValueTree: props, hooks named by lib/liveValues `labelHooks`, contexts,
+                        why it rendered, copy) and the Edit modal (props + state, fields from `/api/code/propShapes`,
+                        JSON checked by `checkShape`, applied on Save through React's DevTools overrides). The page
+                        script (scanner/src/preview/hook.ts) counts renders and sends the watched instances' values;
+                        PreviewView keeps lib/previewDebug.ts's store and its `bridge` (expand / setProps / setState).
 e2e/smoke.ts            headless smoke test (playwright-core)
+e2e/previewDebug.ts     Debug in the live preview end to end (its own React app + vite + dev server; `bun run e2e:debug`)
 e2e/agent.ts            the Claude panel end to end against the fake agent (sets up its own fixture copy and dev
                         server with RAE_FAKE_AGENT=1; `PW_CHROMIUM_PATH=… bun packages/viewer/e2e/agent.ts [outDir]`)
 ```

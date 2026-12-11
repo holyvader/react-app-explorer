@@ -873,7 +873,85 @@ export type PreviewFromPage =
    * (none: nothing of it on the page), the page's scroll and its viewport (CSS px). `scroll`: where the
    * page really is now (it can't scroll past its end). `end`: put back.
    */
-  | { rae: "preview"; type: "shot"; req: number; region?: PreviewBox; scroll: { x: number; y: number }; view: { w: number; h: number } };
+  | { rae: "preview"; type: "shot"; req: number; region?: PreviewBox; scroll: { x: number; y: number }; view: { w: number; h: number } }
+  /** Debug on: the live values of the watched instances, after each commit that rendered them (and once when watched). */
+  | { rae: "preview"; type: "values"; items: LiveInstance[] }
+  /** Debug on: how many times each instance on screen has rendered since it mounted (only the ones that changed). */
+  | { rae: "preview"; type: "renders"; counts: [id: number, renders: number][] }
+  /** The answer to an `expand` (`value` none: the instance or the path is gone). */
+  | { rae: "preview"; type: "expanded"; req: number; value?: LiveValue }
+  /** The answer to a `setProps` / `setState`: `error` when React refused (production build, gone, not editable). */
+  | { rae: "preview"; type: "applied"; req: number; error?: string };
+
+/*
+ * Debug values (the live preview with Debug on). The page turns a value into this tree with caps
+ * (depth, keys, items, string length); a branch cut short is `more` and is fetched on demand
+ * (`expand` with its path). Nothing in it is code: functions, elements and DOM nodes are only named.
+ */
+export type LiveValue =
+  | { t: "string"; v: string; cut?: number }
+  | { t: "number"; v: number | "NaN" | "Infinity" | "-Infinity" }
+  | { t: "bigint"; v: string }
+  | { t: "boolean"; v: boolean }
+  | { t: "null" }
+  | { t: "undefined" }
+  | { t: "symbol"; v: string }
+  | { t: "function"; name: string }
+  /** A React element (`<Badge />`). */
+  | { t: "element"; name: string }
+  /** A DOM node (`<div>`). */
+  | { t: "dom"; name: string }
+  | { t: "date"; v: string }
+  /** An array (`len`: its full length), a plain object or a class instance (`name`: its constructor), a Map, a Set. */
+  | { t: "array"; len: number; items: LiveValue[] }
+  | { t: "object"; name?: string; entries: [string, LiveValue][]; more?: number }
+  | { t: "map"; size: number; entries: [LiveValue, LiveValue][] }
+  | { t: "set"; size: number; items: LiveValue[] }
+  | { t: "promise" }
+  /** Seen above on the same path. */
+  | { t: "cycle" }
+  /** Not sent (too deep): `expand` it with its path. `hint`: what it is (`Object(3)`, `Array(12)`). */
+  | { t: "more"; hint: string };
+
+/** One of a function component's hooks as React keeps it: what it holds, by its shape. */
+export interface LiveHook {
+  /** `state`: useState / useReducer (editable); `ref`; `memo`: useMemo / useCallback; `effect`: an effect's deps; `other`. */
+  kind: "state" | "ref" | "memo" | "effect" | "other";
+  /** Its index among the component's hooks (what `setState` names). */
+  index: number;
+  value: LiveValue;
+}
+
+/** A watched instance's values. */
+export interface LiveInstance {
+  id: number;
+  /** Its props (a server component's: as React passed them down, read only); none when the page has none. */
+  props?: LiveValue;
+  /** A class component's `this.state`. */
+  state?: LiveValue;
+  hooks?: LiveHook[];
+  renders: number;
+  /** Props whose value changed in the last render (by identity). */
+  changed?: string[];
+  /** Hooks (their index) whose state changed in the last render. */
+  changedHooks?: number[];
+  /** The last render came from an edit in the viewer (Edit: props or state set). */
+  byEdit?: boolean;
+  /** A context it reads changed in the last render. */
+  contextChanged?: boolean;
+  /** The contexts it reads (useContext / use), with their values now. */
+  contexts?: { name: string; value: LiveValue }[];
+  /** Props set from the viewer (Edit props) still in effect: the parent hasn't rendered it again since. */
+  overridden?: string[];
+  /** Why it can't be edited (a server component, a production build). */
+  readOnly?: string;
+}
+
+/** A path into an instance's values: its section, then keys and indexes (a Map's entry: its index). */
+export interface LivePath {
+  section: "props" | "state" | "hooks" | "contexts";
+  keys: (string | number)[];
+}
 
 /** A box in CSS px. */
 export interface PreviewBox {
@@ -905,4 +983,15 @@ export type PreviewToPage =
   /** The element shown in the details: its instances outlined until another (none: `[]`). */
   | { rae: "preview"; type: "select"; ids: number[] }
   /** A screenshot's step (answered by a `shot` with the same `req`). */
-  | ({ rae: "preview"; type: "shot"; req: number } & PreviewShotStep);
+  | ({ rae: "preview"; type: "shot"; req: number } & PreviewShotStep)
+  /** Debug on / off; `watch`: the instances whose values are sent after each commit (the one shown in the details). */
+  | { rae: "preview"; type: "debug"; on: boolean; watch: number[] }
+  /** A value cut short (`more`): sent whole from its path down (answered by `expanded`). */
+  | { rae: "preview"; type: "expand"; req: number; id: number; path: LivePath }
+  /**
+   * Edit props (applied on Save): each prop set to its new value or (`remove`) taken out, through React's
+   * DevTools overrides; it lasts until the parent renders the component again. Answered by `applied`.
+   */
+  | { rae: "preview"; type: "setProps"; req: number; id: number; props: Record<string, unknown>; remove?: string[] }
+  /** A useState / useReducer hook's (by index) or a class's state set. Answered by `applied`. */
+  | { rae: "preview"; type: "setState"; req: number; id: number; hook?: number; value: unknown };

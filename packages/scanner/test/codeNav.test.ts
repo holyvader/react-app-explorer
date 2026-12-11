@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { closeCodeNav, codeRequest, completionsAt, completionDetail, signatureHelp, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
+import { closeCodeNav, codeRequest, completionsAt, completionDetail, signatureHelp, fileProblems, findDefinition, findImplementations, renameSymbol, findTypeDefinition, findUsages, hoverInfo, isCodeOp, parseCodeNavQuery, propShapes, searchFiles, setBuffer, textHash } from "../src/codeNav.ts";
 
 const root = join(import.meta.dir, "../../fixtures/next-app");
 
@@ -306,6 +306,34 @@ describe("code navigation (tsgo)", () => {
       expect(r.incomplete).toBe(true);
     } finally {
       setBuffer(root, "components/ZzTag.tsx", null);
+    }
+  }, 60_000);
+
+  test("prop shapes for Edit props: literal unions through aliases, booleans, numbers, functions, nodes, a package's props last", async () => {
+    const src = [
+      'type Tone = "info" | "warn";',
+      "type P = { tone: Tone; level?: 1 | 2 | null; on: boolean; n: number; label: string; onPick: (id: string) => void; icon?: React.ReactNode; tags: string[]; user: { id: number } } & Pick<React.HTMLAttributes<HTMLDivElement>, \"title\">;",
+      "export function ZzShape(p: P) { return <div>{p.n}</div>; }",
+      "",
+    ].join("\n");
+    setBuffer(root, "components/ZzShape.tsx", src);
+    try {
+      const r = await propShapes(root, "components/ZzShape.tsx", 3, 17, "t1");
+      expect(r.error).toBeUndefined();
+      const by = Object.fromEntries((r.props ?? []).map((p) => [p.name, p]));
+      expect(by.tone).toMatchObject({ kind: "enum", values: ["info", "warn"] });
+      expect(by.level).toMatchObject({ kind: "enum", optional: true, values: [1, 2, null] });
+      expect(by.on?.kind).toBe("boolean");
+      expect(by.n?.kind).toBe("number");
+      expect(by.label?.kind).toBe("string");
+      expect(by.onPick?.kind).toBe("function");
+      expect(by.icon?.kind).toBe("node");
+      expect(by.tags?.kind).toBe("array");
+      expect(by.user?.kind).toBe("object");
+      expect(by.title).toMatchObject({ kind: "string", from: "react" });
+      expect(r.props?.at(-1)?.name).toBe("title");
+    } finally {
+      setBuffer(root, "components/ZzShape.tsx", null);
     }
   }, 60_000);
 
