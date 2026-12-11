@@ -2,7 +2,7 @@ import { ActionIconButton, Alert, Box, Button, ContextMenu, Flex, FormField, Inp
 import { IconBranch, IconOpen, IconPlus } from "@rae/design-system/icons";
 import type { ThreadRecord, ThreadState } from "@rae/schema";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { useAgent } from "../../lib/agent.ts";
+import { stopAgent, useAgent } from "../../lib/agent.ts";
 import { readAi } from "../../lib/aiSettings.ts";
 import { createThread, finishThread, openWorkspace, REORDER_LOCK_MS, screenKey, selectThread, stripOrder, threadsWithState, useThreads } from "../../lib/threads.ts";
 import { useExplorer } from "../../store.ts";
@@ -46,7 +46,7 @@ function useStripOrder(threads: ReturnType<typeof threadsWithState>, strip: Reac
 function threadMenu(root: string, rec: ThreadRecord, state: ThreadState, onDiscard: () => void): MenuEntry[] {
   const out: MenuEntry[] = [];
   if (rec.isolated && !rec.archived) out.push({ type: "item", value: "open", label: "Open workspace", icon: <IconOpen size={14} />, onSelect: () => void openWorkspace(root, rec.id) });
-  if (state === "working") out.push({ type: "item", value: "stop", label: "Stop", onSelect: () => void useAgent.getState().stop() });
+  if (state === "working") out.push({ type: "item", value: "stop", label: "Stop", onSelect: () => void stopAgent(root, rec.id) });
   if (rec.isolated) {
     if (out.length) out.push({ type: "separator" });
     if (!rec.archived) {
