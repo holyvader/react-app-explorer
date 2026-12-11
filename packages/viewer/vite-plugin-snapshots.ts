@@ -7,6 +7,7 @@ import { codeRequest } from "../scanner/src/codeNav.ts";
 import { gitFetch, gitOverview, gitPull, isBranchName, gitRequests, gitReviewThreads, gitSource, gitStatus, gitTools, parseDiffRequest, refreshTools } from "../scanner/src/gitApi.ts";
 import { dismissRun, followRun, listRuns, listScripts, runScript, stopRun } from "../scanner/src/scripts.ts";
 import { startPreview } from "../scanner/src/preview/proxy.ts";
+import { debugRequest, followDebug } from "../scanner/src/debugger/index.ts";
 import { freePort, portListeners } from "../scanner/src/ports.ts";
 import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequest, resolveTurn, runAgent, stopAgent, threadRunning } from "../scanner/src/agent.ts";
 import { historyTarget, isIndexedRoot, sweepThreads, threadsRequest, THREADS_BODY_MAX, threadsRootFor, type ThreadsCtx } from "../scanner/src/threads.ts";
@@ -434,6 +435,35 @@ export function snapshotsPlugin(repoRoot: string): Plugin {
           return;
         }
         json(res, 404, { error: "not found" });
+      });
+
+      // The live preview's debugger (scanner/src/debugger): POST {op, …} commands, GET /events → DebugEvents (NDJSON)
+      server.middlewares.use("/api/debug", async (req, res) => {
+        const url = new URL(req.url ?? "/", "http://localhost");
+        if (url.pathname === "/events") {
+          res.statusCode = 200;
+          res.setHeader("Content-Type", "application/x-ndjson");
+          res.setHeader("Cache-Control", "no-store");
+          const stop = followDebug((e) => {
+            if (!res.writableEnded) res.write(JSON.stringify(e) + "\n");
+          });
+          const ping = setInterval(() => !res.writableEnded && res.write('{"type":"ping"}\n'), 25_000);
+          req.on("close", () => {
+            clearInterval(ping);
+            stop();
+          });
+          return;
+        }
+        if (req.method !== "POST") return json(res, 405, { error: "POST only" });
+        if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return json(res, 415, { error: "Content-Type must be application/json" });
+        let body: unknown;
+        try {
+          body = JSON.parse(await readBody(req));
+        } catch {
+          return json(res, 400, { error: "Invalid JSON body" });
+        }
+        const r = await debugRequest(body);
+        json(res, r.status, r.body);
       });
 
       // Claude Code on the open project (scanner/src/agent.ts): the same routes as the desktop app's server

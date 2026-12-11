@@ -1,0 +1,425 @@
+import type { DebugConsoleEntry, DebugFrame, DebugStatus, LiveValue } from "@rae/schema";
+import { ActionIconButton, SegmentedControl, Select } from "@rae/design-system";
+import { IconChevronDown, IconChevronRight, IconClear, IconClose, IconLogpoint, IconPause, IconResume, IconStepInto, IconStepOut, IconStepOver } from "@rae/design-system/icons";
+import { type ReactNode, useMemo, useState } from "react";
+import { openCode } from "../../lib/codeEditor.ts";
+import {
+  addWatch,
+  type ConsoleFilter,
+  clearConsole,
+  debugCommand,
+  evaluateInConsole,
+  loadRef,
+  pausedReason,
+  removeAllBreakpoints,
+  removeBreakpoint,
+  removeWatch,
+  selectFrame,
+  setAllEnabled,
+  setBreakpoint,
+  setPauseOnExceptions,
+  shortSite,
+  useDebugger,
+} from "../../lib/debugger.ts";
+import { usePreviewDebug } from "../../lib/previewDebug.ts";
+import { ValueRow, ValueText } from "./ValueTree.tsx";
+import "./debug.css";
+
+/*
+ * The bottom panel's Debug tab (DevTools' Sources sidebar + Console, VS Code's Run and Debug):
+ * the toolbar (F8 resume / pause, F10 step over, F11 into, ⇧F11 out), then Scope, Watch, Call
+ * stack and Breakpoints on the left, the page's console (its own logs and the logpoints', told
+ * apart by a badge) with an input on the right.
+ */
+export function DebugPanel() {
+  const status = useDebugger((s) => s.status);
+  const error = useDebugger((s) => s.error);
+  const preview = useDebugger((s) => s.preview);
+  const on = usePreviewDebug((s) => s.on);
+  const paused = status?.paused;
+  return (
+    <div className="rae-dbg">
+      <div className="rae-dbg__side">
+        <Toolbar status={status} />
+        <StatusLine status={status} error={error} on={on} preview={preview} />
+        <div className="rae-dbg__sections">
+          {/* VS Code's order: the variables first, the stack after */}
+          {paused && <Scope />}
+          <Watch />
+          {paused && <CallStack frames={paused.frames} asyncFrom={paused.asyncFrom} />}
+          <Breakpoints />
+        </div>
+      </div>
+      <Console />
+    </div>
+  );
+}
+
+function Toolbar({ status }: { status?: DebugStatus }) {
+  const paused = !!status?.paused;
+  const can = !!status?.attached;
+  return (
+    <div className="rae-dbg__toolbar" role="toolbar" aria-label="Debugger">
+      {paused ? (
+        <ActionIconButton label="Resume (F8)" icon={<IconResume />} size="2xs" color="green.fg" disabled={!can} onClick={() => debugCommand("resume")} />
+      ) : (
+        <ActionIconButton label="Pause (F8)" icon={<IconPause />} size="2xs" disabled={!can} onClick={() => debugCommand("pause")} />
+      )}
+      <ActionIconButton label="Step over (F10)" icon={<IconStepOver />} size="2xs" disabled={!paused} onClick={() => debugCommand("stepOver")} />
+      <ActionIconButton label="Step into (F11)" icon={<IconStepInto />} size="2xs" disabled={!paused} onClick={() => debugCommand("stepInto")} />
+      <ActionIconButton label="Step out (Shift+F11)" icon={<IconStepOut />} size="2xs" disabled={!paused} onClick={() => debugCommand("stepOut")} />
+      <span className="rae-dbg__spacer" />
+      <Select
+        size="xs"
+        label="Pause on exceptions"
+        value={status?.pauseOnExceptions ?? "none"}
+        disabled={!can}
+        options={[
+          { value: "none", label: "Pause on exceptions: never" },
+          { value: "uncaught", label: "Pause on exceptions: uncaught" },
+          { value: "all", label: "Pause on exceptions: all" },
+        ]}
+        onValueChange={(v) => setPauseOnExceptions(v as DebugStatus["pauseOnExceptions"])}
+      />
+    </div>
+  );
+}
+
+function StatusLine({ status, error, on, preview }: { status?: DebugStatus; error?: string; on: boolean; preview?: string }) {
+  let text: ReactNode;
+  let tone = "";
+  if (status?.paused) {
+    const f = status.paused.frames[useDebugger.getState().frame];
+    text = (
+      <>
+        {pausedReason(status.paused)}
+        {f?.file ? ` in ${f.name} (${shortSite(f.file, f.line)})` : ""}
+      </>
+    );
+    tone = "paused";
+  } else if (status && !status.available) {
+    text = status.why ?? "Breakpoints, logpoints and stepping need the desktop app (values in the live preview work here too).";
+    tone = "muted";
+  } else if (!on) text = "Turn Debug on in the live preview to stop at breakpoints.";
+  else if (!preview) text = "Open the live preview: breakpoints stop the page shown there.";
+  else if (error && !status?.attached) {
+    text = error;
+    tone = "error";
+  } else if (status?.attached) text = "Running. Set a breakpoint in the Code view's gutter (left of the line numbers).";
+  else text = "Connecting to the preview…";
+  return (
+    <p className={`rae-dbg__status${tone ? ` rae-dbg__status--${tone}` : ""}`} role="status">
+      {text}
+    </p>
+  );
+}
+
+function Section({ title, count, actions, children, defaultOpen = true }: { title: string; count?: number; actions?: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <section className="rae-dbg__section">
+      <header className="rae-dbg__head">
+        <button type="button" className="rae-dbg__headbtn" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
+          {title}
+          {count !== undefined && <span className="rae-dbg__count">{count}</span>}
+        </button>
+        {open && actions}
+      </header>
+      {open && <div className="rae-dbg__body">{children}</div>}
+    </section>
+  );
+}
+
+function CallStack({ frames, asyncFrom }: { frames: DebugFrame[]; asyncFrom?: number }) {
+  const selected = useDebugger((s) => s.frame);
+  const [showLib, setShowLib] = useState(false);
+  // runs of library frames fold into one row (DevTools' "ignore list"), unless shown
+  const rows: ({ kind: "frame"; f: DebugFrame; i: number } | { kind: "fold"; n: number; at: number } | { kind: "async" })[] = [];
+  frames.forEach((f, i) => {
+    if (asyncFrom !== undefined && i === asyncFrom) rows.push({ kind: "async" });
+    const last = rows[rows.length - 1];
+    if (f.library && !showLib && i !== selected) {
+      if (last?.kind === "fold") last.n++;
+      else rows.push({ kind: "fold", n: 1, at: i });
+    } else rows.push({ kind: "frame", f, i });
+  });
+  return (
+    <Section title="Call stack" count={frames.length}>
+      <ul className="rae-dbg__list" aria-label="Call stack">
+        {rows.map((r) =>
+          r.kind === "async" ? (
+            <li key="async" className="rae-dbg__sep">
+              async
+            </li>
+          ) : r.kind === "fold" ? (
+            <li key={`fold${r.at}`}>
+              <button type="button" className="rae-dbg__fold" onClick={() => setShowLib(true)}>
+                {r.n} library frame{r.n === 1 ? "" : "s"}
+              </button>
+            </li>
+          ) : (
+            <li key={`f${r.i}`}>
+              <button
+                type="button"
+                className="rae-dbg__frame"
+                aria-current={r.i === selected || undefined}
+                disabled={!r.f.id}
+                onClick={() => selectFrame(r.i)}
+                title={r.f.file ? `${r.f.file}:${r.f.line}` : r.f.url}
+              >
+                <span className="rae-dbg__fname">{r.f.name}</span>
+                <span className="rae-dbg__fsite">{r.f.file ? shortSite(r.f.file, r.f.line) : (r.f.url.split("/").pop() ?? "")}</span>
+              </button>
+            </li>
+          ),
+        )}
+      </ul>
+      {showLib && (
+        <button type="button" className="rae-dbg__fold" onClick={() => setShowLib(false)}>
+          Fold library frames
+        </button>
+      )}
+    </Section>
+  );
+}
+
+const SCOPE_NAMES: Record<string, string> = { local: "Local", closure: "Closure", block: "Block", script: "Script", module: "Module", global: "Global", catch: "Catch", with: "With", eval: "Eval" };
+
+function Scope() {
+  const frame = useDebugger((s) => s.status?.paused?.frames[s.frame]);
+  if (!frame) return null;
+  // Local opens (as DevTools), else the first scope that isn't the global one
+  const local = frame.scopes.findIndex((sc) => sc.type === "local");
+  const openScope = local >= 0 ? local : frame.scopes.findIndex((sc) => sc.type !== "global");
+  return (
+    <Section title="Scope">
+      <div role="tree" aria-label="Scope" className="rae-live__tree">
+        {frame.self && frame.self.t !== "undefined" && <ValueRow key={`${frame.id}this`} inst={0} path={{ section: "this", keys: [] }} label="this" value={frame.self} depth={0} load={loadRef} />}
+        {frame.scopes.map((sc, i) => (
+          <ValueRow
+            key={`${frame.id}:${i}`}
+            inst={0}
+            path={{ section: sc.type === "global" ? "window" : "", keys: [] }}
+            label={`${SCOPE_NAMES[sc.type] ?? sc.type}${sc.name && sc.type === "closure" ? ` (${sc.name})` : ""}`}
+            value={sc.value}
+            depth={0}
+            defaultOpen={i === openScope}
+            load={scopeLoad}
+          />
+        ))}
+      </div>
+    </Section>
+  );
+}
+
+/** A scope's variables, sorted as DevTools does (`this` first, then by name). */
+const scopeLoad = async (v: LiveValue): Promise<LiveValue | null> => {
+  const r = await loadRef(v);
+  if (r?.t === "object") r.entries.sort((a, b) => a[0].localeCompare(b[0]));
+  return r;
+};
+
+function Watch() {
+  const watches = useDebugger((s) => s.watches);
+  const values = useDebugger((s) => s.watchValues);
+  const paused = useDebugger((s) => !!s.status?.paused);
+  const [text, setText] = useState("");
+  return (
+    <Section title="Watch" count={watches.length || undefined}>
+      <ul className="rae-dbg__list" aria-label="Watch expressions">
+        {watches.map((w) => {
+          const v = values[w];
+          return (
+            <li key={w} className="rae-dbg__watch">
+              {v?.value ? (
+                <div className="rae-live__tree rae-dbg__grow">
+                  <ValueRow inst={0} path={{ section: w, keys: [] }} label={w} value={v.value} depth={0} load={loadRef} />
+                </div>
+              ) : (
+                <span className="rae-dbg__grow rae-live__row">
+                  <span className="rae-live__k">{w}</span>
+                  <span className="rae-live__colon">:</span>
+                  <span className={v?.error ? "rae-dbg__err" : "rae-dbg__muted"}>{v?.error ?? (paused ? "…" : "not available (not paused)")}</span>
+                </span>
+              )}
+              <ActionIconButton label={`Remove ${w}`} icon={<IconClose />} size="2xs" color="fg.subtle" onClick={() => removeWatch(w)} />
+            </li>
+          );
+        })}
+      </ul>
+      <input
+        className="rae-dbg__input"
+        aria-label="Add a watch expression"
+        placeholder="Add an expression to watch…"
+        spellCheck={false}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && text.trim()) {
+            addWatch(text);
+            setText("");
+          }
+        }}
+      />
+    </Section>
+  );
+}
+
+function Breakpoints() {
+  const list = useDebugger((s) => s.breakpoints);
+  const bindings = useDebugger((s) => s.status?.bindings);
+  const attached = useDebugger((s) => !!s.status?.attached);
+  const bound = useMemo(() => new Map(bindings?.map((b) => [b.id, b]) ?? []), [bindings]);
+  const sorted = useMemo(() => [...list].sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line), [list]);
+  return (
+    <Section
+      title="Breakpoints"
+      count={list.length || undefined}
+      actions={
+        list.length > 0 && (
+          <span className="rae-dbg__actions">
+            <button type="button" className="rae-dbg__link" onClick={() => setAllEnabled(!list.every((b) => b.enabled))}>
+              {list.every((b) => b.enabled) ? "Disable all" : "Enable all"}
+            </button>
+            <button type="button" className="rae-dbg__link" onClick={removeAllBreakpoints}>
+              Remove all
+            </button>
+          </span>
+        )
+      }
+    >
+      {list.length === 0 ? (
+        <p className="rae-dbg__muted rae-dbg__pad">None yet. Click left of a line number in the Code view; right-click there for a condition or a logpoint.</p>
+      ) : (
+        <ul className="rae-dbg__list" aria-label="Breakpoints">
+          {sorted.map((b) => {
+            const bind = bound.get(b.id);
+            const line = bind?.line ?? b.line;
+            return (
+              <li key={b.id} className="rae-dbg__bp">
+                <input type="checkbox" className="rae-dbg__check" checked={b.enabled} onChange={(e) => setBreakpoint(b.file, b.line, { enabled: e.target.checked })} aria-label={`Enabled: ${shortSite(b.file, line)}`} />
+                <button type="button" className="rae-dbg__bpsite" onClick={() => openCode({ file: b.file, line })} title={`${b.file}:${line}`}>
+                  {b.log && <IconLogpoint size={12} className="rae-dbg__lpicon" aria-label="Logpoint" />}
+                  <span>{shortSite(b.file, line)}</span>
+                  {(b.log || b.condition) && <code className="rae-dbg__bpexpr">{b.log ?? `when ${b.condition}`}</code>}
+                  {attached && b.enabled && bind && !bind.bound && <span className="rae-dbg__muted"> not in the page yet</span>}
+                  {!!bind?.hits && <span className="rae-dbg__count">{bind.hits}×</span>}
+                </button>
+                <ActionIconButton label={`Remove ${shortSite(b.file, line)}`} icon={<IconClose />} size="2xs" color="fg.subtle" onClick={() => removeBreakpoint(b.id)} />
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Section>
+  );
+}
+
+/** Rows the console draws (the latest); the rest are kept, counted. */
+const SHOWN_MAX = 300;
+
+const LEVEL_LABEL: Record<DebugConsoleEntry["level"], string> = { log: "", info: "info", warn: "warning", error: "error", debug: "debug", result: "" };
+
+function Console() {
+  const entries = useDebugger((s) => s.console);
+  const filter = useDebugger((s) => s.filter);
+  const paused = useDebugger((s) => s.status?.paused?.frames[s.frame]);
+  const attached = useDebugger((s) => !!s.status?.attached);
+  const verbose = useDebugger((s) => s.verbose);
+  const [text, setText] = useState("");
+  const [past, setPast] = useState<string[]>([]);
+  const [at, setAt] = useState(-1);
+  // console.debug (the dev server's own chatter) only with Verbose, as DevTools' default levels
+  const shown = entries.filter((e) => (verbose || e.level !== "debug") && (filter === "all" || (filter === "logpoints" ? !!e.logpoint : !e.logpoint)));
+  const logpoints = entries.filter((e) => e.logpoint).length;
+  return (
+    <div className="rae-dbg__console">
+      <div className="rae-dbg__ctools">
+        <SegmentedControl
+          label="Show"
+          value={filter}
+          onValueChange={(v) => useDebugger.setState({ filter: v as ConsoleFilter })}
+          options={[
+            { value: "all", label: "All" },
+            { value: "page", label: "Page" },
+            { value: "logpoints", label: `Logpoints${logpoints ? ` (${logpoints})` : ""}` },
+          ]}
+        />
+        <span className="rae-dbg__spacer" />
+        <label className="rae-dbg__verbose">
+          <input type="checkbox" checked={verbose} onChange={(e) => useDebugger.setState({ verbose: e.target.checked })} /> Verbose
+        </label>
+        <ActionIconButton label="Clear the console" icon={<IconClear />} size="2xs" color="fg.subtle" onClick={clearConsole} />
+      </div>
+      <ol className="rae-dbg__log" aria-label="Console">
+        {shown.length === 0 && (
+          <li className="rae-dbg__muted rae-dbg__pad">{filter === "logpoints" ? "No logpoint has logged yet." : "The page's console.log, warnings and errors show here, with your logpoints."}</li>
+        )}
+        {shown.length > SHOWN_MAX && <li className="rae-dbg__muted rae-dbg__pad">{shown.length - SHOWN_MAX} earlier entries not shown</li>}
+        {shown.slice(-SHOWN_MAX).map((e) => (
+          <li key={e.seq} className={`rae-dbg__entry rae-dbg__entry--${e.level}${e.logpoint ? " rae-dbg__entry--lp" : ""}`}>
+            {e.logpoint && (
+              <span className="rae-dbg__lpbadge" title="Logged by your logpoint, not by the page's code">
+                <IconLogpoint size={11} /> logpoint
+              </span>
+            )}
+            {LEVEL_LABEL[e.level] && <span className="rae-dbg__sr">{LEVEL_LABEL[e.level]}: </span>}
+            <span className="rae-dbg__args">
+              {e.args.map((a, i) =>
+                a.t === "string" ? (
+                  <span key={i} className="rae-dbg__str">
+                    {a.v}
+                  </span>
+                ) : a.t === "more" && a.ref ? (
+                  <span key={i} className="rae-live__tree rae-dbg__inline">
+                    <ValueRow inst={0} path={{ section: "", keys: [] }} label="" value={a} depth={0} load={loadRef} />
+                  </span>
+                ) : (
+                  <ValueText key={i} value={a} />
+                ),
+              )}
+            </span>
+            {e.at && (
+              <button type="button" className="rae-dbg__at" onClick={() => openCode({ file: e.at!.file, line: e.at!.line })} title={`${e.at.file}:${e.at.line}`}>
+                {shortSite(e.at.file, e.at.line)}
+              </button>
+            )}
+          </li>
+        ))}
+      </ol>
+      <input
+        className="rae-dbg__input rae-dbg__prompt"
+        aria-label={paused ? `Evaluate in ${paused.name}` : "Evaluate in the page"}
+        placeholder={!attached ? "Evaluate (when the preview is attached)" : paused ? `› evaluate in ${paused.name}…` : "› evaluate in the page…"}
+        disabled={!attached}
+        spellCheck={false}
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && text.trim()) {
+            void evaluateInConsole(text);
+            setPast((p) => [...p.filter((x) => x !== text), text].slice(-50));
+            setAt(-1);
+            setText("");
+          } else if (e.key === "ArrowUp" && past.length) {
+            e.preventDefault();
+            const i = at < 0 ? past.length - 1 : Math.max(0, at - 1);
+            setAt(i);
+            setText(past[i]!);
+          } else if (e.key === "ArrowDown" && at >= 0) {
+            e.preventDefault();
+            const i = at + 1;
+            if (i >= past.length) {
+              setAt(-1);
+              setText("");
+            } else {
+              setAt(i);
+              setText(past[i]!);
+            }
+          }
+        }}
+      />
+    </div>
+  );
+}

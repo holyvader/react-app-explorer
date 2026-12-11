@@ -913,7 +913,96 @@ export type LiveValue =
   /** Seen above on the same path. */
   | { t: "cycle" }
   /** Not sent (too deep): `expand` it with its path. `hint`: what it is (`Object(3)`, `Array(12)`). */
-  | { t: "more"; hint: string };
+  | { t: "more"; hint: string; ref?: string };
+
+/*
+ * The debugger (desktop app: Chrome DevTools Protocol on the live preview's page; scanner/src/debugger).
+ * Breakpoints are set on source lines (project paths) and bound through the page's source maps; values
+ * come as LiveValue, an object as `more` with `ref` (fetched when opened: `properties`).
+ */
+export interface DebugBreakpoint {
+  id: string;
+  /** Project-relative path and 1-based line. */
+  file: string;
+  line: number;
+  enabled: boolean;
+  /** Pause only when this is truthy. */
+  condition?: string;
+  /** A logpoint: these expressions (comma-separated, as DevTools) are logged and it never pauses. */
+  log?: string;
+}
+
+/** A breakpoint as the page took it: where it really is (a blank line moves down), or why not. */
+export interface DebugBinding {
+  id: string;
+  /** Bound in at least one script of the page. */
+  bound: boolean;
+  /** The line it ended up on, when not the one asked. */
+  line?: number;
+  hits: number;
+}
+
+export interface DebugScope {
+  /** `local`, `closure`, `block`, `script`, `module`, `global`, `catch`, `with`. */
+  type: string;
+  name?: string;
+  value: LiveValue;
+}
+
+export interface DebugFrame {
+  /** CDP's call frame id (evaluate in it). */
+  id: string;
+  name: string;
+  file?: string;
+  line?: number;
+  col?: number;
+  /** The script's URL (when no source file is known: a library, a bundle). */
+  url: string;
+  scopes: DebugScope[];
+  /** `this` in the frame. */
+  self?: LiveValue;
+  /** A library's or the bundler's code (not the project's): folded in the call stack. */
+  library?: boolean;
+}
+
+export interface DebugPaused {
+  /** `breakpoint`, `step`, `exception`, `debugCommand` (the Pause button), `other`. */
+  reason: string;
+  frames: DebugFrame[];
+  /** The breakpoint hit (its id). */
+  breakpoint?: string;
+  exception?: LiveValue;
+  /** A frame from an async parent (`await`, a timer): shown after a separator. */
+  asyncFrom?: number;
+}
+
+export interface DebugConsoleEntry {
+  seq: number;
+  level: "log" | "info" | "warn" | "error" | "debug" | "result";
+  args: LiveValue[];
+  /** A logpoint's line (its breakpoint id): told apart from the page's own logs by a badge. */
+  logpoint?: string;
+  at?: { file: string; line: number };
+  time: number;
+}
+
+export interface DebugStatus {
+  /** A browser to debug through: the desktop app, or RAE_CDP. Else why not. */
+  available: boolean;
+  why?: string;
+  /** Attached to the preview's page. */
+  attached: boolean;
+  paused?: DebugPaused;
+  bindings: DebugBinding[];
+  pauseOnExceptions: "none" | "uncaught" | "all";
+}
+
+export type DebugEvent =
+  | { type: "status"; status: DebugStatus }
+  | { type: "paused"; paused: DebugPaused }
+  | { type: "resumed" }
+  | { type: "bindings"; bindings: DebugBinding[] }
+  | { type: "console"; entry: DebugConsoleEntry };
 
 /** One of a function component's hooks as React keeps it: what it holds, by its shape. */
 export interface LiveHook {

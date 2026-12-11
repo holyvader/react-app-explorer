@@ -7,7 +7,7 @@
  *   rae-server [--port 0] [--snapshots <dir>] [--static <viewer dist dir>] [--log <file>]
  * Prints `RAE_SERVER_URL=http://127.0.0.1:<port>` once listening.
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { arch, homedir, release, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
@@ -22,6 +22,8 @@ import { agentRunning, agentStatus, answerPermission, findClaude, parseAgentRequ
 import { historyTarget, isIndexedRoot, sweepThreads, threadsRequest, THREADS_BODY_MAX, threadsRootFor, type ThreadsCtx } from "@rae/scanner/threads";
 import { refreshSnapshot } from "@rae/scanner/refresh";
 import { startPreview } from "@rae/scanner/preview";
+import { debugRequest, followDebug, setTransport } from "@rae/scanner/debugger";
+import { pipeTransport } from "@rae/scanner/debugger/cdp";
 import { freePort, portListeners } from "@rae/scanner/ports";
 import { SCAN_VERSION } from "@rae/scanner/version";
 import { discardAndRefresh, getBaseline, parseDiscardFiles, parseDiscardSnapshot, refreshWithDiff } from "@rae/scanner/session-diff";
@@ -38,6 +40,13 @@ const { values } = parseArgs({
     log: { type: "string" },
   },
 });
+
+// The desktop app passes its window's debugger in on two pipes (we write fd 3, read fd 4): the
+// live preview's breakpoints. No port is opened for it.
+if (process.env.RAE_CDP_PIPE === "3,4") {
+  const transport = pipeTransport(createReadStream("", { fd: 4 }), createWriteStream("", { fd: 3 }));
+  setTransport(async () => transport);
+}
 
 /** Log to stderr and, in the app, to a file the user can send (one previous run kept as .1). */
 const logFile = values.log ? resolve(values.log) : undefined;
@@ -515,6 +524,39 @@ async function api(req: Request, url: URL): Promise<Response> {
         }
         log(`watch: ${root}`);
         send({ type: "watching", path: root });
+        ping = setInterval(() => send({ type: "ping" }), 25_000);
+      },
+      cancel: end,
+    });
+    req.signal.addEventListener("abort", end);
+    return new Response(stream, { headers: { "Content-Type": "application/x-ndjson", "Cache-Control": "no-store" } });
+  }
+  // The live preview's debugger (scanner/src/debugger): commands, and its events as NDJSON
+  if (path === "/api/debug") {
+    if (req.method !== "POST") return json({ error: "POST only" }, 405);
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return json({ error: "Content-Type must be application/json" }, 415);
+    const r = await debugRequest(await req.json().catch(() => null));
+    return json(r.body, r.status);
+  }
+  if (path === "/api/debug/events") {
+    const enc = new TextEncoder();
+    let stop: (() => void) | null = null;
+    let ping: ReturnType<typeof setInterval> | null = null;
+    const end = () => {
+      stop?.();
+      stop = null;
+      if (ping) clearInterval(ping);
+    };
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const send = (e: unknown) => {
+          try {
+            controller.enqueue(enc.encode(JSON.stringify(e) + "\n"));
+          } catch {
+            end();
+          }
+        };
+        stop = followDebug(send);
         ping = setInterval(() => send({ type: "ping" }), 25_000);
       },
       cancel: end,

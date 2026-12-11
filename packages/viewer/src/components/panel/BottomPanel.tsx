@@ -6,6 +6,8 @@ import { keyHint } from "../../lib/keymap.ts";
 import { hidePanel, type PanelTab, setPanelHeight, PANEL_HEIGHT, showPanel, tabOf, usePanel } from "../../lib/panel.ts";
 import { useScripts } from "../../lib/scripts.ts";
 import { ScriptsConsole } from "../scripts/ScriptsConsole.tsx";
+import { DebugPanel } from "../debug/DebugPanel.tsx";
+import { useDebugger } from "../../lib/debugger.ts";
 import { ResultsPanel } from "../views/CodeView.tsx";
 import "./panel.css";
 
@@ -14,6 +16,7 @@ const TABS: { tab: PanelTab; label: string }[] = [
   { tab: "usages", label: "Usages" },
   { tab: "search", label: "Search" },
   { tab: "scripts", label: "Scripts" },
+  { tab: "debug", label: "Debug" },
 ];
 
 /**
@@ -26,17 +29,18 @@ export function BottomPanel() {
   const results = useCodeEditor((s) => s.results);
   const active = useCodeEditor((s) => s.active);
   const running = useScripts((s) => Object.values(s.runs).filter((r) => r.summary.status === "running").length);
+  const paused = useDebugger((s) => !!s.status?.paused);
   const drag = useRef<{ y: number; h: number }>(undefined);
   if (!open) return null;
 
-  const count = (t: PanelTab) => (t === "scripts" ? running : last[t]?.locations?.length) || undefined;
+  const count = (t: PanelTab) => (t === "scripts" ? running : t === "debug" ? undefined : last[t]?.locations?.length) || undefined;
   const pick = (t: PanelTab) => {
     // Problems: the open file's, fresh; Search with nothing searched yet: its field
     if (t === "problems" && active) showProblems(active);
     else if (t === "search" && !last.search) openSearch();
     else showPanel(t);
   };
-  const shown = results && tab !== "scripts" && tabOf(results.kind) === tab ? results : undefined;
+  const shown = results && tab !== "scripts" && tab !== "debug" && tabOf(results.kind) === tab ? results : undefined;
   const clamp = (h: number) => Math.round(Math.min(Math.max(h, 120), window.innerHeight * 0.7));
 
   return (
@@ -63,6 +67,7 @@ export function BottomPanel() {
             <button key={t} type="button" role="tab" aria-selected={t === tab} className="rae-bpanel__tab" onClick={() => pick(t)}>
               {label}
               {count(t) !== undefined && <span className="rae-bpanel__count">{count(t)}</span>}
+              {t === "debug" && paused && <span className="rae-bpanel__count rae-bpanel__count--paused">paused</span>}
             </button>
           ))}
         </div>
@@ -71,6 +76,8 @@ export function BottomPanel() {
       <div className="rae-bpanel__body">
         {tab === "scripts" ? (
           <ScriptsConsole />
+        ) : tab === "debug" ? (
+          <DebugPanel />
         ) : shown ? (
           <ResultsPanel results={shown} />
         ) : (

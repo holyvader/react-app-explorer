@@ -5,6 +5,7 @@ import { sassCompletionSource } from "@codemirror/lang-sass";
 import { acceptCompletion, autocompletion, closeBrackets, closeBracketsKeymap, type Completion, type CompletionContext, type CompletionResult, completionKeymap, completionStatus, snippet, startCompletion } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, codeFolding, foldGutter, foldKeymap, indentOnInput, indentUnit, syntaxHighlighting, syntaxTree } from "@codemirror/language";
+import { breakpointGutter, breakpointTheme } from "./breakpointGutter.ts";
 import { type Diagnostic, forEachDiagnostic, linter, lintKeymap } from "@codemirror/lint";
 import { Chunk, getChunks, goToNextChunk, goToPreviousChunk, unifiedMergeView } from "@codemirror/merge";
 import { highlightSelectionMatches, search, searchKeymap } from "@codemirror/search";
@@ -843,6 +844,8 @@ export function codeExtensions(file: string, readOnly: boolean, hooks: CodeHooks
     indentConf.of(indentExtensions(indent)),
     mergeConf.of([]),
     EditorState.readOnly.of(readOnly),
+    breakpointGutter(file),
+    breakpointTheme,
     lineNumbers(),
     diffGutter,
     foldGutter({

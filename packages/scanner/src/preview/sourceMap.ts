@@ -103,6 +103,39 @@ export function lookup(map: SourceMap, line: number, column: number): { source: 
   return source === undefined ? undefined : { source, line: best[2], column: best[3] };
 }
 
+/** Every source a map names (an index map's sections' too). */
+export function sourcesIn(map: SourceMap): string[] {
+  return "sections" in map ? [...new Set(map.sections.flatMap((s) => sourcesIn(s.map)))] : map.sources;
+}
+
+/**
+ * Where a source line (0-based) runs in the generated code: for each generated line holding a segment
+ * of it, the first such segment's column; the generated lines in order. `isFile` picks the source.
+ * A line with no segment of its own (blank, a comment) takes the next line that has one (as DevTools
+ * moves a breakpoint down), up to 20 lines on.
+ */
+export function generatedFor(map: SourceMap, isFile: (source: string) => boolean, line: number): { line: number; col: number }[] {
+  for (let want = line; want < line + 20; want++) {
+    const out = generatedExact(map, isFile, want);
+    if (out.length) return out;
+  }
+  return [];
+}
+
+function generatedExact(map: SourceMap, isFile: (source: string) => boolean, line: number): { line: number; col: number }[] {
+  if ("sections" in map)
+    return map.sections.flatMap((s) => generatedExact(s.map, isFile, line).map((p) => ({ line: p.line + s.offset.line, col: p.line === 0 ? p.col + s.offset.column : p.col })));
+  const wanted = new Set<number>();
+  map.sources.forEach((src, i) => isFile(src) && wanted.add(i));
+  if (!wanted.size) return [];
+  const out: { line: number; col: number }[] = [];
+  map.lines.forEach((segs, gl) => {
+    const hit = segs.find((s) => wanted.has(s[1]) && s[2] === line);
+    if (hit) out.push({ line: gl, col: hit[0] });
+  });
+  return out;
+}
+
 /** A map's source, made absolute against the map's location when it's relative (no scheme, no leading `/`). */
 function joinSource(base: string, root: string, source: string): string {
   const s = root && !/^[a-z][\w+.-]*:/i.test(source) && !source.startsWith("/") ? `${root.replace(/\/$/, "")}/${source}` : source;

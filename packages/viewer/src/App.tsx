@@ -18,6 +18,7 @@ import { PreviewView } from "./components/views/PreviewView.tsx";
 import { PaneSash, ViewPane } from "./components/views/ViewPane.tsx";
 import { readBesideRatio } from "./lib/pane.ts";
 import { BottomPanel } from "./components/panel/BottomPanel.tsx";
+import { BreakpointMenu } from "./components/debug/BreakpointMenu.tsx";
 import { togglePanel } from "./lib/panel.ts";
 import { showSideView } from "./lib/sideViews.ts";
 import { isMac, keyHint } from "./lib/keymap.ts";
@@ -435,6 +436,7 @@ export function App() {
               <BottomPanel />
             </ErrorBoundary>
           )}
+          <BreakpointMenu />
           </Flex>
           {/* the secondary sidebar: Details, or Claude in its place (its tabs, SidebarTabs) */}
           {agentOpen ? (

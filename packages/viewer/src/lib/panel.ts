@@ -11,8 +11,8 @@ import { useExplorer } from "../store.ts";
  * going back to it shows that again; Scripts is the scripts console (lib/scripts.ts `open`). Both
  * stores open it on their own: a Find usages, ⌘⇧F, the status bar's Scripts.
  */
-export type PanelTab = "problems" | "usages" | "search" | "scripts";
-export type ResultsTab = Exclude<PanelTab, "scripts">;
+export type PanelTab = "problems" | "usages" | "search" | "scripts" | "debug";
+export type ResultsTab = Exclude<PanelTab, "scripts" | "debug">;
 
 export const PANEL_HEIGHT = 260;
 const HEIGHT_KEY = "rae.panelHeight";
@@ -39,6 +39,7 @@ export function showPanel(tab: PanelTab = usePanel.getState().tab) {
     return;
   }
   if (useScripts.getState().open) useScripts.getState().close();
+  if (tab === "debug") return;
   const last = usePanel.getState().last[tab];
   const now = useCodeEditor.getState().results;
   if (last && now !== last) useCodeEditor.setState({ results: last });
@@ -70,7 +71,7 @@ useCodeEditor.subscribe((s, prev) => {
     if (useScripts.getState().open) useScripts.getState().close();
   } else {
     const p = usePanel.getState();
-    if (p.tab !== "scripts" && !(prev.results?.kind === "search" && p.tab !== "search")) usePanel.setState({ open: false });
+    if (p.tab !== "scripts" && p.tab !== "debug" && !(prev.results?.kind === "search" && p.tab !== "search")) usePanel.setState({ open: false });
   }
 });
 

@@ -43,3 +43,4 @@
 @media (prefers-reduced-motion: reduce) {
   .rae-bpanel { animation: none; }
 }
+.rae-bpanel__count--paused { background: var(--chakra-colors-orange-subtle); color: var(--chakra-colors-orange-fg); font-family: inherit; }
