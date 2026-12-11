@@ -323,6 +323,12 @@ try {
     await until(async () => (await threadTab(title).getAttribute("aria-selected")) === "true", 5000);
   };
 
+  {
+    // D11: with only Main, idle, the status bar still says so (always visible idle)
+    const g = page.getByRole("group", { name: "Claude activity" });
+    const text = (await g.first().innerText().catch(() => "")).replace(/\s+/g, " ");
+    check((await g.count()) === 1 && /Claude · idle/.test(text), `D11 Main alone: the status bar says "Claude · idle" (${text})`);
+  }
   await openPanel();
   check((await threadTab("Main").count()) === 1, "F2.3.a the Claude panel's thread strip lists Main");
   await newThread("Fix header");
@@ -351,6 +357,12 @@ try {
     const groups = page.getByRole("group", { name: "Claude activity" });
     const text = (await groups.first().innerText().catch(() => "")).replace(/\s+/g, " ");
     check((await groups.count()) === 1 && /Claude · 2 working/.test(text), `F2.3.a ${v}: one Claude group in the status bar with the summary (${text})`);
+    if (v === "diagram") {
+      const claudeButtons = await groups.getByRole("button", { name: /^Claude/ }).count();
+      const spinners = await page.locator(".rae-status .chakra-spinner").count();
+      const onWorking = await groups.locator('[data-state="working"] .chakra-spinner').count();
+      check(claudeButtons === 1 && spinners === 1 && onWorking === 1, `D2 while working: one Claude control, one spinner in the status bar, on the working count (buttons ${claudeButtons}, spinners ${spinners}, on working ${onWorking})`);
+    }
   }
   await page.evaluate(() => (window as any).__rae.getState().setViewMode("diagram"));
   await until(async () => (await api<{ running?: unknown[] }>("api/agent")).running?.length === 0, 15000);
@@ -363,6 +375,18 @@ try {
   await say("[[bash ls]]");
   await until(async () => (await stateOf("Fix header")) === "needs-input", 8000);
   check((await stateOf("Fix header")) === "needs-input", "F2.3.b [[bash ls]] in Ask before edits → needs-input");
+  {
+    // D11: the summary's click opens the Claude tab on the waiting thread, focus on the strip
+    await threadTab("Main").click();
+    await until(async () => (await threadTab("Main").getAttribute("aria-selected")) === "true", 3000);
+    await page.keyboard.press("Escape");
+    await box().waitFor({ state: "hidden", timeout: 3000 }).catch(() => {});
+    const closed = !(await box().isVisible().catch(() => false));
+    await page.getByRole("group", { name: "Claude activity" }).getByRole("button", { name: /^Claude/ }).click();
+    await until(async () => (await threadTab("Fix header").getAttribute("aria-selected")) === "true", 3000);
+    const focused = await page.evaluate(() => document.activeElement?.closest('[role="tablist"]')?.getAttribute("aria-label") + "|" + document.activeElement?.getAttribute("aria-selected"));
+    check(closed && (await box().isVisible()) && (await threadTab("Fix header").getAttribute("aria-selected")) === "true" && focused === "Claude threads|true", `D11 the summary's click opens the Claude tab on the needs-you thread and focuses the strip (closed before: ${closed}, focus ${focused})`);
+  }
   const t0 = Date.now();
   await panel().getByRole("button", { name: /^Allow/ }).first().click();
   await until(async () => (await stateOf("Fix header")) === "done", 8000);

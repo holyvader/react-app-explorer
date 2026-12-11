@@ -3,7 +3,7 @@ import type { Snapshot } from "@rae/schema";
 import { cleanAi, effectiveAi, readAi, writeAi } from "../src/lib/aiSettings.ts";
 import { type AgentItem, threadHooks, useAgent } from "../src/lib/agent.ts";
 import { scannedFolders } from "../src/lib/folders.ts";
-import { convOf, selectThread, syncShown, threadState, threadSummary, updateConv, useThreads } from "../src/lib/threads.ts";
+import { convOf, longestWaiting, selectThread, summarySegments, syncShown, threadState, threadSummary, updateConv, useThreads } from "../src/lib/threads.ts";
 import { useExplorer } from "../src/store.ts";
 
 // a minimal localStorage (bun has none)
@@ -37,6 +37,23 @@ describe("thread state (F2.2.a)", () => {
   test("the summary counts each state, needs input first, seen done as idle", () => {
     expect(threadSummary([{ state: "working", seen: false }, { state: "idle", seen: false }, { state: "idle", seen: false }, { state: "done", seen: true }])).toBe("Claude · 1 working · 3 idle");
     expect(threadSummary([{ state: "needs-input", seen: false }, { state: "done", seen: false }])).toBe("Claude · 1 needs you · 1 done");
+  });
+
+  test("D11 Main alone and idle: \"Claude · idle\"; Main working alone: its count; the working segment is the one that spins", () => {
+    expect(threadSummary([{ state: "idle", seen: false }])).toBe("Claude · idle");
+    expect(threadSummary([{ state: "done", seen: true }])).toBe("Claude · idle");
+    expect(threadSummary([{ state: "working", seen: false }])).toBe("Claude · 1 working");
+    expect(threadSummary([{ state: "needs-input", seen: false }, { state: "needs-input", seen: false }, { state: "idle", seen: false }])).toBe("Claude · 2 need you · 1 idle");
+    expect(summarySegments([{ state: "working", seen: false }, { state: "idle", seen: false }]).map((x) => x.state)).toEqual(["working", "idle"]);
+  });
+
+  test("D11 the summary's click picks the needs-you thread waiting longest", () => {
+    const t = (id: string, state: "needs-input" | "working" | "idle") => ({ rec: { id }, state });
+    const since: Record<string, number> = { a: 300, b: 100, c: 200 };
+    expect(longestWaiting([t("a", "needs-input"), t("b", "working"), t("c", "needs-input")], (id) => since[id])).toBe("c");
+    expect(longestWaiting([t("a", "needs-input"), t("b", "needs-input")], (id) => since[id])).toBe("b");
+    expect(longestWaiting([t("a", "needs-input"), t("x", "needs-input")], (id) => since[id])).toBe("a");
+    expect(longestWaiting([t("a", "idle"), t("b", "working")], (id) => since[id])).toBeUndefined();
   });
 });
 

@@ -22,6 +22,10 @@
 .rae-status__ai-text:hover { background: var(--chakra-colors-bg-muted); color: var(--chakra-colors-fg); }
 .rae-status__ai-text:focus-visible { outline: 1.5px solid var(--chakra-colors-selection-solid); }
 .rae-status__ai-text[data-waiting] { color: var(--chakra-colors-diff-changed-fg); }
+.rae-status__ai-word { color: var(--chakra-colors-fg); font-weight: 500; }
+.rae-status__ai-seg { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.rae-status__ai-seg[data-state="needs-input"] { color: var(--chakra-colors-diff-changed-fg); }
+.rae-status__ai-seg[data-state="failed"] { color: var(--chakra-colors-diff-removed-fg); }
 .rae-status__parked { display: inline-flex; align-items: center; height: 20px; border-radius: 4px; color: var(--chakra-colors-diff-changed-fg); background: color-mix(in srgb, var(--chakra-colors-diff-changed-fg) 12%, transparent); flex-shrink: 0; }
 .rae-status__parked button { all: unset; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 6px; border-radius: 4px; cursor: pointer; white-space: nowrap; font-size: calc(12px * var(--rae-text-scale, 1)); }
 .rae-status__parked button + button { padding: 0 5px; }

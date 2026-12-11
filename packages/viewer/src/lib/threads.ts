@@ -263,14 +263,56 @@ export function anyRunning(): boolean {
 }
 busyRoots.get = () => new Set(Object.entries(useThreads.getState().byProject).filter(([root]) => threadsWithState(root).some((t) => t.state === "working")).map(([r]) => r));
 
+/** Since when each thread (`root|id`) has needed the user: the summary's click picks the longest waiting (D11). */
+const needsSince = new Map<string, number>();
+
+/** The needs-you thread waiting longest (`since`: when each started waiting); ties keep the strip's creation order. */
+export function longestWaiting(threads: { rec: { id: string }; state: ThreadState }[], since: (id: string) => number | undefined): string | undefined {
+  const waiting = threads.filter((t) => t.state === "needs-input");
+  let best: { id: string; at: number } | undefined;
+  for (const t of waiting) {
+    const at = since(t.rec.id) ?? Number.MAX_SAFE_INTEGER;
+    if (!best || at < best.at) best = { id: t.rec.id, at };
+  }
+  return best?.id;
+}
+
+/**
+ * The status bar summary's click (D11): the Claude tab opens (never closes), on the longest-waiting
+ * needs-you thread of the project on screen if any, with focus on the thread strip.
+ */
+export function openFromSummary() {
+  useAgent.getState().setOpen(true);
+  const key = screenKey();
+  if (key) {
+    const id = longestWaiting(threadsWithState(key.root), (t) => needsSince.get(`${key.root}|${t}`));
+    if (id && id !== key.thread) selectThread(id);
+  }
+  // the strip renders with the panel: focus its selected tab once it's there
+  const focus = (tries: number) => {
+    const tab = document.querySelector<HTMLElement>('[role="tablist"][aria-label="Claude threads"] [role="tab"][aria-selected="true"]');
+    if (tab) tab.focus();
+    else if (tries > 0) setTimeout(() => focus(tries - 1), 50);
+  };
+  if (typeof document !== "undefined") focus(10);
+}
+
 function tabStates() {
   const out: Record<string, "needs-input" | "working" | undefined> = {};
+  const waiting = new Set<string>();
   for (const root of Object.keys(useThreads.getState().byProject)) {
+    for (const t of threadsWithState(root)) {
+      if (t.state !== "needs-input") continue;
+      const k = `${root}|${t.rec.id}`;
+      waiting.add(k);
+      if (!needsSince.has(k)) needsSince.set(k, Date.now());
+    }
     const states = threadsWithState(root).map((t) => t.state);
     const s = states.includes("needs-input") ? "needs-input" : states.includes("working") ? "working" : undefined;
     out[root] = s;
     for (const t of useThreads.getState().byProject[root]!.list) if (t.dir) out[t.dir] = s;
   }
+  for (const k of needsSince.keys()) if (!waiting.has(k)) needsSince.delete(k);
   return out;
 }
 let tabTimer: ReturnType<typeof setTimeout> | undefined;
@@ -311,15 +353,25 @@ if (useExplorer.getState().snapshot) {
 
 /** The status bar's summary of the threads on screen: "Claude · 1 working · 3 idle" (needs input first). */
 export function threadSummary(states: { state: ThreadState; seen: boolean }[]): string {
+  return ["Claude", ...summarySegments(states).map((x) => x.text)].join(" · ");
+}
+
+/**
+ * The summary's segments, in urgency order, zero ones left out (D11): "1 needs you" / "2 need you",
+ * working, failed, done (unseen), idle (done-and-seen too). Main alone and idle: "idle".
+ */
+export function summarySegments(states: { state: ThreadState; seen: boolean }[]): { state: ThreadState; count: number; text: string }[] {
   const n = (s: ThreadState) => states.filter((t) => t.state === s && !(s === "done" && t.seen)).length;
-  const parts = [
-    [n("needs-input"), "need you"],
-    [n("working"), "working"],
-    [n("failed"), "failed"],
-    [n("done"), "done"],
-    [states.length - n("needs-input") - n("working") - n("failed") - n("done"), "idle"],
-  ].filter(([c]) => (c as number) > 0);
-  return ["Claude", ...parts.map(([c, w]) => `${c} ${c === 1 && w === "need you" ? "needs you" : w}`)].join(" · ");
+  const idle = states.length - n("needs-input") - n("working") - n("failed") - n("done");
+  if (states.length === 1 && idle === 1) return [{ state: "idle", count: 1, text: "idle" }];
+  const parts: [ThreadState, number, string][] = [
+    ["needs-input", n("needs-input"), "need you"],
+    ["working", n("working"), "working"],
+    ["failed", n("failed"), "failed"],
+    ["done", n("done"), "done"],
+    ["idle", idle, "idle"],
+  ];
+  return parts.filter(([, c]) => c > 0).map(([state, count, w]) => ({ state, count, text: `${count} ${count === 1 && w === "need you" ? "needs you" : w}` }));
 }
 
 const RANK: Record<ThreadState, number> = { "needs-input": 0, working: 1, failed: 2, done: 3, idle: 4 };
