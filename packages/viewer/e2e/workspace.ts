@@ -176,6 +176,30 @@ try {
   check((await projTab("react-app").getAttribute("aria-selected")) === "true", "F1.2.a the active tab is aria-selected");
   check((await projTab("next-app").getAttribute("data-unsaved")) === "true", "F1.2.b next-app's tab says unsaved");
   await shot("project-tabs");
+  // D8: the tab strip takes the room it needs (tabs never squeeze); short of room it scrolls with an edge
+  // fade and the active tab stays whole
+  {
+    const strip = async () =>
+      page.evaluate(() => {
+        const el = document.querySelector<HTMLElement>('[role="tablist"][aria-label="Open projects"]')!;
+        const r = el.getBoundingClientRect();
+        const tabs = [...el.querySelectorAll<HTMLElement>('[role="tab"]')].map((t) => t.getBoundingClientRect());
+        const a = el.querySelector<HTMLElement>('[aria-selected="true"]')!.getBoundingClientRect();
+        return { allWhole: tabs.every((t) => t.left >= r.left - 1.5 && t.right <= r.right + 1.5), activeWhole: a.left >= r.left - 1.5 && a.right <= r.right + 1.5, clipped: el.scrollWidth > el.clientWidth + 1, fade: el.getAttribute("data-fade") };
+      });
+    for (const w of [1280, 900, 720]) {
+      await page.setViewportSize({ width: w, height: 950 });
+      await page.waitForTimeout(300);
+      const m = await strip();
+      check(m.allWhole && !m.clipped, `D8 at ${w}px both project tabs are shown whole (${JSON.stringify(m)})`);
+    }
+    await page.setViewportSize({ width: 520, height: 950 });
+    await page.waitForTimeout(300);
+    const narrow = await strip();
+    check(narrow.activeWhole && (!narrow.clipped || !!narrow.fade), `D8 at 520px the active tab is whole and a clipped strip fades (${JSON.stringify(narrow)})`);
+    await page.setViewportSize({ width: 1600, height: 950 });
+    await page.waitForTimeout(300);
+  }
   // back to next-app: nothing fetched, nothing lost
   let mark = requests.length;
   let loadingSeen = false;

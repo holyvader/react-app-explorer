@@ -59,19 +59,37 @@ export function ProjectTabs({ switcher }: { switcher: React.ReactNode }) {
   const unsavedOf = (root: string) => (root === active ? Object.keys(dirty) : (unsavedBg[root] ?? []));
   const stateOf = (root: string) => claude[root] ?? (scripts.has(root) ? ("script" as const) : undefined);
 
-  // the active tab scrolled into view on every switch; the clipped edge fades
+  // the active tab scrolled into view on every switch and resize; the clipped edges fade (D8). The strip
+  // never gets narrower than the active tab, so that one is always shown whole.
+  const [size, setSize] = useState<{ min: number; natural: number }>();
   useEffect(() => {
     const el = strip.current;
     if (!el) return;
-    el.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    const measure = () => {
+      const tab = el.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (tab) {
+        const natural = Math.ceil([...el.children].reduce((n, c) => n + c.getBoundingClientRect().width, 0));
+        setSize((p) => (p?.min === tab.offsetWidth && p.natural === natural ? p : { min: tab.offsetWidth, natural }));
+        const left = tab.getBoundingClientRect().left - el.getBoundingClientRect().left + el.scrollLeft;
+        if (left < el.scrollLeft) el.scrollLeft = left;
+        else if (left + tab.offsetWidth > el.scrollLeft + el.clientWidth) el.scrollLeft = left + tab.offsetWidth - el.clientWidth;
+      }
+      onScroll();
+    };
     const onScroll = () => {
       const l = el.scrollLeft > 1;
       const r = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
       setFade(l && r ? "both" : l ? "left" : r ? "right" : undefined);
     };
-    onScroll();
+    measure();
     el.addEventListener("scroll", onScroll);
-    return () => el.removeEventListener("scroll", onScroll);
+    const ro = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measure);
+    ro?.observe(el);
+    for (const t of el.children) ro?.observe(t);
+    return () => {
+      el.removeEventListener("scroll", onScroll);
+      ro?.disconnect();
+    };
   }, [active, order.length]);
 
   const askClose = (root: string) => (unsavedOf(root).length ? setClosing(root) : void closeProject(root));
@@ -92,8 +110,8 @@ export function ProjectTabs({ switcher }: { switcher: React.ReactNode }) {
 
   if (order.length < 2) return <>{switcher}</>;
   return (
-    <Flex align="center" minW="0" flex="0 1 auto">
-      <div ref={strip} className="rae-tabstrip rae-projtabs" role="tablist" aria-label="Open projects" data-fade={fade} onKeyDown={onKey}>
+    <Flex align="center" flex="0 100 auto" minW="0">
+      <div ref={strip} className="rae-tabstrip rae-projtabs" role="tablist" aria-label="Open projects" data-fade={fade} style={size && { minWidth: size.min, width: size.natural }} onKeyDown={onKey}>
         {order.map((root) => {
           const selected = root === active;
           const unsaved = unsavedOf(root);

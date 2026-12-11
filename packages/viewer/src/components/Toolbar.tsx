@@ -35,7 +35,9 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
   return (
     <Flex align="center" gap="2" pl="3" pr="2" h="38px" flexShrink={0} minW="0" bg="panel.bg" borderBottomWidth="1px" borderColor="border">
       {/* the project (switch, refresh, open another), then git (branch, compare); a comparison's controls are on the Git bar under this one */}
-      <Flex flex="1 1 0" minW="0" align="center" gap="1">
+      {/* the left part takes what it needs (the project tabs scroll inside it: D8); the command
+          center gives way first, the right part keeps its size */}
+      <Flex flex="1 1 auto" minW="0" align="center" gap="1">
         <Flex align="center" gap="8px" flexShrink={0} mr="1">
           <BrandMark size={20} />
           <Text fontSize={textPx(12.5)} fontWeight="bold" letterSpacing="0.04em" color="fg" aria-label="React App Explorer" title="React App Explorer" hideBelow="xl">
@@ -57,7 +59,7 @@ export function Toolbar({ list, onScan, onScanPath, onManageSnapshots }: Toolbar
       {/* the command center: quick open in every view */}
       {hasProject && <CommandCenter />}
 
-      <Flex flex="1 1 0" minW="0" justify="flex-end" align="center" gap="2">
+      <Flex flex="1 0 auto" justify="flex-end" align="center" gap="2">
         <ToolGroup>
           <AgentButton />
         </ToolGroup>
@@ -73,7 +75,7 @@ function CommandCenter() {
       as="button"
       align="center"
       gap="2"
-      flex="0 1 360px"
+      flex="0 1000 360px"
       minW="150px"
       h="26px"
       px="2.5"
