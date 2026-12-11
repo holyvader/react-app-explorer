@@ -181,7 +181,8 @@ export function SegmentedControl({
             _hover={on || o.disabled ? undefined : { color: tone ? `${tone}.fg` : "fg", bg: tone ? "blackAlpha.200" : "bg.emphasized" }}
             _disabled={{ opacity: 0.4, cursor: "default" }}
             _focusVisible={{ outline: "1.5px solid var(--chakra-colors-selection-solid)", outlineOffset: "1px" }}
-            css={{ "& svg": { flexShrink: 0 } }}
+            // the label's box trimmed to cap height and baseline, so the text sits in the optical middle
+            css={{ "& svg": { flexShrink: 0 }, "& > span": { textBox: "trim-both cap alphabetic" } }}
           >
             {o.icon}
             {named && <span className={labelClassName}>{o.label}</span>}

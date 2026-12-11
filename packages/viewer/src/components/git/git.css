@@ -191,4 +191,4 @@
 .rae-allch__file-note { display: flex; align-items: center; gap: 8px; padding: 10px 14px; font-size: calc(12px * var(--rae-text-scale, 1)); color: var(--chakra-colors-fg-muted); }
 /* the box has the border and the corners: the diff inside fills it and grows with it (the list scrolls) */
 .rae-cdiff.rae-allch__file-code { border: 0; border-radius: 0; max-height: none; overflow-x: auto; overflow-y: visible; }
-.rae-scm__ref { display: inline-block; max-width: 120px; overflow: hidden; text-overflow: ellipsis; font-family: var(--chakra-fonts-mono); }
+.rae-scm__ref { display: block; text-box: trim-both cap alphabetic; max-width: 120px; overflow: hidden; text-overflow: ellipsis; font-family: var(--chakra-fonts-mono); }
